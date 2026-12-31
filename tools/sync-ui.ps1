@@ -21,13 +21,20 @@ if (-not (Test-Path $SrcPath)) {
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $html = [System.IO.File]::ReadAllText($SrcPath, $utf8NoBom)
-$html = $html.Replace('src="felsic-logo.png"', 'src="/assets/felsic-logo.png"')
+$html = $html.Replace("`r`n", "`n").Replace("`r", "`n")
+$oldLogo = 'src="felsic-logo.png"'
+$newLogo = 'src="/assets/felsic-logo.png"'
+if ($html.Contains($oldLogo)) {
+  $html = $html.Replace($oldLogo, $newLogo)
+} elseif (-not $html.Contains($newLogo)) {
+  throw "Logo path pattern not found in $SrcPath"
+}
 
 $header = @(
   '// Copyright (c) 2026 cobra91.',
   '// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception',
   '// See LICENSE and NOTICE in the repository root.',
-  '// Auto-synced from desktop/ui/index.html via tools/sync-ui.ps1 (UTF-8 no BOM).',
+  '// Auto-synced from desktop/ui/index.html via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).',
   '',
   '#pragma once',
   '',
