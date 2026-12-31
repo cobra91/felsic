@@ -6,6 +6,7 @@
 #include "felsic/image/klein9b_scheduler.hpp"
 #include "felsic/image/lora_loader.hpp"
 #include "felsic/image/png_writer.hpp"
+#include "felsic/image/qwen3_loader.hpp"
 #include "felsic/image/safetensors_reader.hpp"
 #include "felsic/image/vae_decoder.hpp"
 #include "felsic/image/vae_ops.hpp"
@@ -173,6 +174,21 @@ int main() {
       std::cout << "  [real_lora] ok=" << lora.ok << " tensors=" << lora.total_tensors
                 << " pairs=" << lora.pairs.size() << " err=" << lora.error << "\n";
       if (!lora.ok || lora.pairs.size() != 112) return 1;
+    }
+    const std::string te_path = R"(C:\Dev\router\sd_models\text_encoders\flux2-klein-9b-uncensored-q4_k_m.gguf)";
+    if (std::filesystem::exists(te_path, ec)) {
+      felsic::image::Qwen3TextEncoderLoader qwen;
+      std::string qerr;
+      if (!qwen.load_gguf(te_path, qerr)) {
+        std::cerr << "  [real_qwen3] load failed: " << qerr << "\n";
+        return 1;
+      }
+      const auto ids = qwen.encode("a cozy cabin in snowy mountains at sunset");
+      std::cout << "  [real_qwen3] blocks=" << qwen.config().block_count
+                << " vocab=" << qwen.vocab().size()
+                << " tensors=" << qwen.tensors().size()
+                << " encoded_tokens=" << ids.size() << " -> PASS\n";
+      if (qwen.config().block_count != 36 || qwen.tensors().size() != 399 || ids.empty()) return 1;
     }
   }
 
