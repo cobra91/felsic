@@ -33,6 +33,12 @@ void qk_rmsnorm_bf16scale_ref_f32(const float* x, const uint16_t* bf16_scale, fl
 void rope_apply_ref_f32(const float* x, const float* cos_tab, const float* sin_tab, float* y,
                         uint32_t tokens, uint32_t heads, uint32_t head_dim) noexcept;
 
+void swiglu_fused_ref_f32(const float* gate, const float* up, float* y, uint64_t count) noexcept;
+
+void sdpa_noncausal_ref_f32(const float* q, const float* k, const float* v, float* out,
+                            uint32_t seq_len, uint32_t heads, uint32_t head_dim,
+                            float scale) noexcept;
+
 #ifdef FELSIC_KERNELS_CUDA
 // Custom CUDA kernels for Klein 9B DiT (Source-Available — LICENSE-KERNELS).
 int launch_q4_0_gemv_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
@@ -54,6 +60,13 @@ int launch_qk_rmsnorm_bf16scale_f32(const float* d_x, const uint16_t* d_bf16_sca
 
 int launch_rope_apply_f32(const float* d_x, const float* d_cos_tab, const float* d_sin_tab, float* d_y,
                           uint32_t tokens, uint32_t heads, uint32_t head_dim, void* stream = nullptr) noexcept;
+
+int launch_swiglu_fused_f32(const float* d_gate, const float* d_up, float* d_y,
+                            uint64_t count, void* stream = nullptr) noexcept;
+
+int launch_sdpa_noncausal_f32(const float* d_q, const float* d_k, const float* d_v, float* d_out,
+                              uint32_t seq_len, uint32_t heads, uint32_t head_dim,
+                              float scale, void* stream = nullptr) noexcept;
 #endif
 
 } // namespace felsic::kernels

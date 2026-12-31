@@ -292,6 +292,77 @@ int run_on_device(int dev_idx) {
     if (!ok) return 1;
   }
 
+  // 5. Fused SwiGLU (1024 tokens x 12288 FFN intermediate)
+  {
+    constexpr uint64_t count = 1024ULL * 12288ULL;
+    std::vector<float> h_g(count), h_u(count), h_ref(count), h_out(count);
+    for (auto& v : h_g) v = val_dist(rng);
+    for (auto& v : h_u) v = val_dist(rng);
+    felsic::kernels::swiglu_fused_ref_f32(h_g.data(), h_u.data(), h_ref.data(), count);
+
+    float *d_g = nullptr, *d_u = nullptr, *d_y = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_g, count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_u, count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_y, count * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(d_g, h_g.data(), count * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_u, h_u.data(), count * sizeof(float), cudaMemcpyHostToDevice));
+
+    if (felsic::kernels::launch_swiglu_fused_f32(d_g, d_u, d_y, count) != 0) {
+      cudaFree(d_g); cudaFree(d_u); cudaFree(d_y);
+      return 1;
+    }
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_y, count * sizeof(float), cudaMemcpyDeviceToHost));
+    float max_abs = 0.0f, max_rel = 0.0f;
+    const bool ok = check_allclose(h_out, h_ref, 1e-5f, 1e-5f, max_abs, max_rel);
+    const float ms = measure_median_ms([&] { felsic::kernels::launch_swiglu_fused_f32(d_g, d_u, d_y, count); });
+    const double bytes = static_cast<double>(3ULL * count * sizeof(float));
+    std::cout << "  [SwiGLU 1024x12288    ] max_abs=" << std::scientific << std::setprecision(2) << max_abs
+              << " max_rel=" << max_rel << " | median=" << std::fixed << std::setprecision(4) << ms
+              << " ms | " << std::setprecision(1) << ((bytes / (ms * 1e-3)) / 1e9) << " GB/s\n";
+    cudaFree(d_g); cudaFree(d_u); cudaFree(d_y);
+    if (!ok) return 1;
+  }
+
+  // 6. Non-causal online-softmax SDPA (seq=256, heads=32, head_dim=128)
+  {
+    constexpr uint32_t seq_len = 256, heads = 32, head_dim = 128;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+    const size_t total = static_cast<size_t>(seq_len) * heads * head_dim;
+    std::vector<float> h_q(total), h_k(total), h_v(total), h_ref(total), h_out(total);
+    for (auto& x : h_q) x = val_dist(rng);
+    for (auto& x : h_k) x = val_dist(rng);
+    for (auto& x : h_v) x = val_dist(rng);
+    felsic::kernels::sdpa_noncausal_ref_f32(h_q.data(), h_k.data(), h_v.data(), h_ref.data(),
+                                            seq_len, heads, head_dim, scale);
+
+    float *d_q = nullptr, *d_k = nullptr, *d_v = nullptr, *d_o = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_q, total * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_k, total * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_v, total * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_o, total * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(d_q, h_q.data(), total * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_k, h_k.data(), total * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_v, h_v.data(), total * sizeof(float), cudaMemcpyHostToDevice));
+
+    if (felsic::kernels::launch_sdpa_noncausal_f32(d_q, d_k, d_v, d_o, seq_len, heads, head_dim, scale) != 0) {
+      cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
+      return 1;
+    }
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_o, total * sizeof(float), cudaMemcpyDeviceToHost));
+    float max_abs = 0.0f, max_rel = 0.0f;
+    const bool ok = check_allclose(h_out, h_ref, 2e-4f, 2e-4f, max_abs, max_rel);
+    const float ms = measure_median_ms([&] {
+      felsic::kernels::launch_sdpa_noncausal_f32(d_q, d_k, d_v, d_o, seq_len, heads, head_dim, scale);
+    }, 5, 50);
+    const double flops = 4.0 * static_cast<double>(heads) * seq_len * seq_len * head_dim;
+    const double tflops = (flops / (ms * 1e-3)) / 1e12;
+    std::cout << "  [SDPA 256x32x128      ] max_abs=" << std::scientific << std::setprecision(2) << max_abs
+              << " max_rel=" << max_rel << " | median=" << std::fixed << std::setprecision(4) << ms
+              << " ms | " << std::setprecision(2) << tflops << " TFLOPS\n";
+    cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
+    if (!ok) return 1;
+  }
+
   return 0;
 }
 #endif
