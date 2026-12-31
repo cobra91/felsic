@@ -131,6 +131,17 @@ int main() {
     std::vector<uint8_t> vae_png;
     if (!felsic::image::encode_rgb_png(rgb_from_chw.data(), 4, 4, vae_png)) return 1;
     if (vae_png[0] != 0x89 || vae_png[1] != 0x50) return 1;
+
+    // ResNet block with zero conv weights reduces to exact residual skip (y == x)
+    std::vector<float> rx = {0.5f, -0.5f, 1.0f, -1.0f};
+    std::vector<float> w_zero(1 * 1 * 9, 0.0f), tmp1(4, 0.0f), tmp2(4, 0.0f), ry(4, 0.0f);
+    if (felsic::image::vae_resnet_block_f32(rx.data(), 1, 1, 2, 2, 1,
+                                            nullptr, nullptr, w_zero.data(), nullptr,
+                                            nullptr, nullptr, w_zero.data(), nullptr,
+                                            nullptr, nullptr, tmp1.data(), tmp2.data(), ry.data()) != 0) return 1;
+    for (size_t i = 0; i < 4; ++i) {
+      if (std::fabs(ry[i] - rx[i]) > 1e-6f) return 1;
+    }
   }
 
   std::cout << "[PASS] klein9b FlowMatchEulerScheduler, PNG writer, SafeTensors reader & VAE ops tests (" << png.size() << " bytes)\n";

@@ -44,4 +44,23 @@ void chw_f32_to_rgb24(const float* chw,
                       uint32_t height,
                       uint32_t width) noexcept;
 
+// Executes one Flux AutoencoderKL ResNet block (GroupNorm -> SiLU -> Conv3x3 -> GroupNorm -> SiLU -> Conv3x3 + skip).
+// When in_c != out_c, nin_shortcut_w [out_c, in_c] (1x1 conv) and optional nin_shortcut_b [out_c] must be provided.
+// Scratch workspace tmp1/tmp2 must hold max(in_c, out_c) * height * width floats each.
+int vae_resnet_block_f32(const float* x,
+                         uint32_t in_c,
+                         uint32_t out_c,
+                         uint32_t height,
+                         uint32_t width,
+                         uint32_t num_groups,
+                         const float* norm1_g, const float* norm1_b,
+                         const float* conv1_w, const float* conv1_b,
+                         const float* norm2_g, const float* norm2_b,
+                         const float* conv2_w, const float* conv2_b,
+                         const float* shortcut_w, const float* shortcut_b,
+                         float* tmp1,
+                         float* tmp2,
+                         float* y,
+                         float eps = 1e-6f) noexcept;
+
 } // namespace felsic::image

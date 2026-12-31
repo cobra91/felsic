@@ -137,4 +137,57 @@ void chw_f32_to_rgb24(const float* chw,
   }
 }
 
+int vae_resnet_block_f32(const float* x,
+                         uint32_t in_c,
+                         uint32_t out_c,
+                         uint32_t height,
+                         uint32_t width,
+                         uint32_t num_groups,
+                         const float* norm1_g, const float* norm1_b,
+                         const float* conv1_w, const float* conv1_b,
+                         const float* norm2_g, const float* norm2_b,
+                         const float* conv2_w, const float* conv2_b,
+                         const float* shortcut_w, const float* shortcut_b,
+                         float* tmp1,
+                         float* tmp2,
+                         float* y,
+                         float eps) noexcept {
+  if (!x || !conv1_w || !conv2_w || !tmp1 || !tmp2 || !y) return -1;
+  if (in_c == 0 || out_c == 0 || height == 0 || width == 0 || num_groups == 0) return -1;
+  if (in_c != out_c && !shortcut_w) return -1;
+
+  const size_t hw = static_cast<size_t>(height) * width;
+  const size_t in_n = static_cast<size_t>(in_c) * hw;
+  const size_t out_n = static_cast<size_t>(out_c) * hw;
+
+  // norm1 -> silu -> conv1
+  group_norm_f32(x, norm1_g, norm1_b, tmp1, in_c, height, width, num_groups, eps);
+  silu_inplace_f32(tmp1, in_n);
+  conv2d_3x3_pad1_f32(tmp1, conv1_w, conv1_b, tmp2, in_c, out_c, height, width);
+
+  // norm2 -> silu -> conv2
+  group_norm_f32(tmp2, norm2_g, norm2_b, tmp1, out_c, height, width, num_groups, eps);
+  silu_inplace_f32(tmp1, out_n);
+  conv2d_3x3_pad1_f32(tmp1, conv2_w, conv2_b, tmp2, out_c, out_c, height, width);
+
+  // residual skip
+  if (in_c == out_c) {
+    for (size_t i = 0; i < out_n; ++i) {
+      y[i] = x[i] + tmp2[i];
+    }
+  } else {
+    for (uint32_t oc = 0; oc < out_c; ++oc) {
+      const float b = shortcut_b ? shortcut_b[oc] : 0.0f;
+      for (size_t p = 0; p < hw; ++p) {
+        float acc = b;
+        for (uint32_t ic = 0; ic < in_c; ++ic) {
+          acc += x[static_cast<size_t>(ic) * hw + p] * shortcut_w[static_cast<size_t>(oc) * in_c + ic];
+        }
+        y[static_cast<size_t>(oc) * hw + p] = acc + tmp2[static_cast<size_t>(oc) * hw + p];
+      }
+    }
+  }
+  return 0;
+}
+
 } // namespace felsic::image
