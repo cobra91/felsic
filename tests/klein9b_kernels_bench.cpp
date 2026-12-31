@@ -495,7 +495,29 @@ int run_on_device(int dev_idx) {
     cudaFree(drx); cudaFree(drc); cudaFree(drs); cudaFree(dry);
     if (!ok4) return 1;
 
-    std::cout << "  [Boundary guards      ] GEMV(5) QKNorm(11) RoPE(3x5x64) | PASS\n";
+    std::cout << "  [Boundary guards      ] GEMV(5) v1=" << std::scientific << std::setprecision(2) << a1
+              << " v2=" << a2 << " QKNorm(11)=" << a3 << " RoPE(3x5x64)=" << a4 << "\n";
+
+    // SwiGLU vec4 tail (count=1028 -> count4=257, fires idx >= count4 guard in vec4 kernel)
+    constexpr uint64_t sw_count = 1028ULL;
+    std::vector<float> hg(sw_count), hu(sw_count), hsr(sw_count), hso(sw_count);
+    for (auto& v : hg) v = val_dist(rng);
+    for (auto& v : hu) v = val_dist(rng);
+    felsic::kernels::swiglu_fused_ref_f32(hg.data(), hu.data(), hsr.data(), sw_count);
+    float *dg = nullptr, *du = nullptr, *dy_sw = nullptr;
+    CUDA_CHECK(cudaMalloc(&dg, sw_count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&du, sw_count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&dy_sw, sw_count * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(dg, hg.data(), sw_count * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(du, hu.data(), sw_count * sizeof(float), cudaMemcpyHostToDevice));
+    const int e5 = felsic::kernels::launch_swiglu_fused_f32(dg, du, dy_sw, sw_count);
+    CUDA_CHECK(cudaMemcpy(hso.data(), dy_sw, sw_count * sizeof(float), cudaMemcpyDeviceToHost));
+    float a5 = 0.0f, r5 = 0.0f;
+    const bool ok5 = (e5 == 0) && check_allclose(hso, hsr, 1e-5f, 1e-5f, a5, r5);
+    cudaFree(dg); cudaFree(du); cudaFree(dy_sw);
+    std::cout << "  [SwiGLU vec4 tail 1028] max_abs=" << std::scientific << std::setprecision(2) << a5
+              << " max_rel=" << r5 << " | " << (ok5 ? "PASS" : "FAIL") << "\n";
+    if (!ok5) return 1;
   }
 
   return 0;

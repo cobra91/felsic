@@ -62,6 +62,7 @@ int launch_qk_rmsnorm_bf16scale_f32(const float* d_x, const uint16_t* d_bf16_sca
                                     void* stream = nullptr) noexcept;
 
 // RoPE apply: x, y [tokens, heads, head_dim] row-major; cos_tab, sin_tab [tokens, head_dim/2].
+// Pairing convention: interleaved adjacent pairs (x[2*p], x[2*p+1]) rotated by (cos[p], sin[p]).
 // Requires even head_dim > 0, heads > 0, and 1 <= tokens <= 65535 (blockIdx.y grid limit).
 int launch_rope_apply_f32(const float* d_x, const float* d_cos_tab, const float* d_sin_tab, float* d_y,
                           uint32_t tokens, uint32_t heads, uint32_t head_dim, void* stream = nullptr) noexcept;
