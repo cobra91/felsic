@@ -1089,6 +1089,7 @@ function bindEvents() {
   const on = (id, ev, fn) => {
     const el = document.getElementById(id);
     if (el) el.addEventListener(ev, fn);
+    else console.warn('[Felsic] bindEvents: missing element #' + id);
   };
   on('brandHome', 'click', e => { e.preventDefault(); showView('home'); });
   on('closeSbBtn', 'click', toggleSidebar);
