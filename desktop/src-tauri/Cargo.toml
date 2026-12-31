@@ -1,0 +1,24 @@
+# Copyright (c) 2026 cobra91.
+# SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+# See LICENSE and NOTICE in the repository root.
+
+[package]
+name = "felsic-studio"
+version = "0.1.0"
+description = "Felsic Studio — Native Dual-GPU Multimodal Desktop App"
+authors = ["cobra91"]
+license = "AGPL-3.0-only"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

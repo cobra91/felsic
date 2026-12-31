@@ -1,0 +1,16 @@
+{
+  "name": "felsic-desktop",
+  "productName": "Felsic Studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Felsic Studio — Native Dual-GPU Multimodal Desktop App (Windows & Linux)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build --no-bundle",
+    "bundle": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

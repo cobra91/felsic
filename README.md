@@ -68,7 +68,8 @@ Verified empirically on Windows 11 with **MSVC 19.51**, **CUDA 13.5.79**, and `c
 | Check | Measured Result |
 | --- | --- |
 | Unit tests (`ctest -C Release`) | `1/1 felsic_core_tests Passed` (`0.22 sec`) |
-| Studio Web UI (`GET /`) | `200 OK` (`13691` bytes) + `/assets/felsic-logo.png` (`600704` bytes) |
+| Native Desktop App (`felsic-studio.exe`, Tauri v2) | **`3.63 MiB`** (`3804672` bytes), auto-spawns `felsicd.exe` sidecar (`/health -> ok`, `klein-9b -> ready`) |
+| Studio UI (`GET /`) | `200 OK` + `/assets/felsic-logo.png` (`600704` bytes) |
 | Real `Klein 9B` render (`512x512`, `4 steps`, `seed 42`, `cfg 1.0`, `GPU 1`) | `completed` in **`8061 ms`** (`357866` bytes PNG via `GET /v1/outputs/klein9b_job1.png`) |
 | VRAM lease lifecycle during render | Acquired `8589934592` bytes (8 GiB) on `GPU 1`, released cleanly to `0` after render |
 | Concurrent Chat proxy (`POST /v1/chat/completions` while `GPU 1` busy) | `200 OK` (`StrataBridge proxy OK`) |
@@ -94,7 +95,19 @@ Felsic enforces clear licensing boundaries to protect original engineering work 
 
 Prerequisites: **CMake 3.24+**, **C++20 compiler (MSVC / GCC)**, and **NVIDIA CUDA Toolkit**.
 
-**Windows (auto-detects local `sd-cli.exe` and `Klein 9B` models):**
+**Build & Run the Native Desktop App (Tauri v2 — Windows & Linux):**
+```powershell
+# Windows
+.\tools\build-desktop.ps1
+.\desktop\src-tauri\target\release\felsic-studio.exe
+```
+```bash
+# Linux
+./tools/build-desktop.sh
+./desktop/src-tauri/target/release/felsic-studio
+```
+
+**Windows daemon launcher (auto-detects local `sd-cli.exe` and `Klein 9B` models):**
 ```powershell
 .\tools\run-poc.ps1
 # Optional: attach a live Strata server for Chat
@@ -120,10 +133,10 @@ ctest --test-dir build -C Release --output-on-failure
 ## Roadmap
 
 - [x] **Phase 0 — Foundations**: Repository layout, dual-zone licensing (`LICENSE` + `LICENSE-KERNELS`), brand identity, CMake CUDA build, `felsicd` GPU probe & `split`/`cross` scheduler skeleton.
-- [x] **Phase 1 — Testable POC Daemon & Studio UI**: Submodule aligned on `Niko1221/Strata` `v0.2.47` (`cobra91/Strata-DualGPU`), thread-safe VRAM leases, `StrataBridge` HTTP proxy, async `Klein 9B` POC adapter pinned to Media GPU, embedded Felsic Studio Web UI, CTest suite, and Windows/Linux launchers.
-- [ ] **Phase 2 — Native Image Engine (`Klein 9B`)**: In-process C++/CUDA loader & reference DiT/VAE pipeline inside `engines/image/` with deterministic benchmark baseline (`ms/step`, peak VRAM).
-- [ ] **Phase 3 — Custom CUDA Kernels**: Profile `Klein 9B` hotspots and land empirically verified kernels in `kernels/`.
-- [ ] **Phase 4 — Tauri Desktop App & Video (`H3`)**: Native Tauri desktop wrapper, inline Chat → Media cross-calls, and `H3` video pipeline.
+- [x] **Phase 1 — Testable POC Daemon & Native Desktop App**: Submodule aligned on `Niko1221/Strata` `v0.2.47` (`cobra91/Strata-DualGPU`), thread-safe VRAM leases, `StrataBridge` HTTP proxy, async `Klein 9B` POC adapter pinned to Media GPU, calm beginner-friendly **Tauri v2 Desktop App** (`felsic-studio.exe`, `3.63 MiB`, Windows & Linux), CTest suite, and `.ps1`/`.sh` build/launch scripts.
+- [ ] **Phase 2 — `MiniCPM-o 5.5` Custom Omni Engine (Priority #1)**: Native `35B-A3B` full-duplex engine (`engines/omni/`, `AGPL-3.0 + Sec. 7(b)`) + custom MoE / `LES 2.0` CUDA kernels strictly inside `kernels/` (`LICENSE-KERNELS`, zero MIT code).
+- [ ] **Phase 3 — Native Image Engine (`Klein 9B`)**: In-process C++/CUDA DiT/VAE pipeline (`engines/image/`) + custom kernels replacing the POC `sd-cli` adapter.
+- [ ] **Phase 4 — Video (`H3`) & Full-Duplex Cross-Calls**: `H3` video pipeline (`engines/video/`) triggered inline from voice/text agent on `GPU 0` while rendering on `GPU 1`.
 
 ---
 

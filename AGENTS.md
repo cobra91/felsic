@@ -39,10 +39,10 @@ Single source of truth for any AI agent or contributor working on **Felsic** (`c
 - Check for official prebuilt releases before compiling third-party dependencies from source, unless testing unpublished commits or local changes.
 - Target rollout order:
   1. **Phase 0**: Foundations & build (done)
-  2. **Phase 1**: Unified `felsicd` daemon, VRAM leases, HTTP/WS API, Strata LLM bridge
-  3. **Phase 2**: `Klein 9B` reference image pipeline + deterministic benchmark baseline
-  4. **Phase 3**: Profile `Klein 9B` hotspots → custom CUDA kernels in `kernels/` (empirically verified vs baseline)
-  5. **Phase 4**: Tauri Desktop Studio (`Chat` / `Image` / `Video` + live Dual-GPU bar + cross-calls) & `H3` video pipeline
+  2. **Phase 1**: Unified `felsicd` daemon, VRAM leases, HTTP API, Strata bridge, native Tauri v2 desktop app (`desktop/`) (done)
+  3. **Phase 2 (Priority #1 Custom Engine)**: **`engines/omni/` — `MiniCPM-o 5.5` (35B-A3B full-duplex omni-modal)** + custom MoE / `LES 2.0` CUDA kernels strictly inside `kernels/` (`LICENSE-KERNELS`, zero MIT code!)
+  4. **Phase 3**: Native `Klein 9B` image pipeline (`engines/image/`) + custom DiT/VAE CUDA kernels in `kernels/` (replacing POC `sd-cli` adapter)
+  5. **Phase 4**: `H3` video pipeline (`engines/video/`) & inline voice/chat -> media cross-calls in Tauri Desktop Studio
 
 ## 5. Never Commit
 - Model weights (`*.gguf`, `*.safetensors`, `*.bin`, `*.pt`, `*.pth`, `models/`), secrets, tokens, or build artifacts (`build/`).
