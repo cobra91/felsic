@@ -530,6 +530,18 @@ window.FELSIC_LOCALES.en = {
     strata_desc_missing: 'Strata is not installed yet. Install it to enable local chat.',
     strata_connecting: 'Looking for Strata…',
     strata_not_found: 'No running Strata server found.',
+    models_sub: 'Live status of local models detected by Felsic on this computer.',
+    klein_title: 'Klein 9B (Image)',
+    klein_desc_ready: 'Ready to generate images locally.',
+    klein_desc_missing: 'Image model not configured yet. Use Models → Discover to download or import it.',
+    h3_title: 'H3 (Video)',
+    h3_desc: 'Local video generation coming in a future release.',
+    send_title: 'Send',
+    preset_fast: 'Square (Fast)',
+    preset_sharp: 'Square (Sharp)',
+    preset_hd: 'Square (HD)',
+    preset_land: 'Landscape',
+    preset_port: 'Portrait',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
 };
@@ -586,6 +598,18 @@ window.FELSIC_LOCALES.fr = {
     strata_desc_missing: 'Strata n’est pas encore installé. Installez-le pour activer le chat local.',
     strata_connecting: 'Recherche de Strata…',
     strata_not_found: 'Aucun serveur Strata actif trouvé.',
+    models_sub: 'État en direct des modèles locaux détectés par Felsic sur cet ordinateur.',
+    klein_title: 'Klein 9B (Image)',
+    klein_desc_ready: 'Prêt à générer des images localement.',
+    klein_desc_missing: 'Modèle image non configuré. Utilisez Modèles → Découvrir pour le télécharger ou l’importer.',
+    h3_title: 'H3 (Vidéo)',
+    h3_desc: 'Génération vidéo locale prévue dans une prochaine version.',
+    send_title: 'Envoyer',
+    preset_fast: 'Carré (Rapide)',
+    preset_sharp: 'Carré (Net)',
+    preset_hd: 'Carré (HD)',
+    preset_land: 'Paysage',
+    preset_port: 'Portrait',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
 };
@@ -642,6 +666,18 @@ window.FELSIC_LOCALES.es = {
     strata_desc_missing: 'Strata aún no está instalado. Instálalo para activar el chat local.',
     strata_connecting: 'Buscando Strata…',
     strata_not_found: 'No se encontró un servidor Strata activo.',
+    models_sub: 'Estado en directo de los modelos locales detectados por Felsic en este equipo.',
+    klein_title: 'Klein 9B (Imagen)',
+    klein_desc_ready: 'Listo para generar imágenes localmente.',
+    klein_desc_missing: 'Modelo de imagen sin configurar. Usa Modelos → Descubrir para descargarlo o importarlo.',
+    h3_title: 'H3 (Vídeo)',
+    h3_desc: 'Generación de vídeo local prevista en una próxima versión.',
+    send_title: 'Enviar',
+    preset_fast: 'Cuadrado (Rápido)',
+    preset_sharp: 'Cuadrado (Nítido)',
+    preset_hd: 'Cuadrado (HD)',
+    preset_land: 'Horizontal',
+    preset_port: 'Vertical',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'
 };
@@ -706,6 +742,20 @@ function applyLanguage(lang) {
   if (hintEl) hintEl.innerHTML = i18n('hint_line');
   setTxt('pillImage', 'img_chip');
   setTxt('pillChat', 'chat_chip');
+  const sendBtn = document.getElementById('sendBtn');
+  if (sendBtn) sendBtn.title = i18n('send_title');
+  const ps = document.getElementById('presetSelect');
+  if (ps && ps.options.length === 5) {
+    ps.options[0].textContent = i18n('preset_fast');
+    ps.options[1].textContent = i18n('preset_sharp');
+    ps.options[2].textContent = i18n('preset_hd');
+    ps.options[3].textContent = i18n('preset_land');
+    ps.options[4].textContent = i18n('preset_port');
+  }
+  const modelsH = document.querySelector('#view-models h1');
+  if (modelsH) modelsH.textContent = i18n('models');
+  const modelsSub = document.querySelector('#view-models .sub');
+  if (modelsSub) modelsSub.textContent = i18n('models_sub');
   const sbLabel = document.querySelector('.sb-label');
   if (sbLabel) sbLabel.textContent = i18n('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
@@ -778,9 +828,18 @@ function showView(name) {
   document.querySelectorAll('.nav-item').forEach(b => {
     b.classList.toggle('active', b.dataset.view === name);
   });
-  if (name === 'tasks') refreshTasks();
-  if (name === 'models') refreshModels();
-  if (name === 'monitor') refreshGpus();
+  if (name === 'tasks') {
+    setTxt('topTitle', 'tasks');
+    refreshTasks();
+  } else if (name === 'models') {
+    setTxt('topTitle', 'models');
+    refreshModels();
+  } else if (name === 'monitor') {
+    setTxt('topTitle', 'monitor');
+    refreshGpus();
+  } else if (!activeSessionId) {
+    setTxt('topTitle', 'top_new');
+  }
 }
 
 function renderHistory() {
@@ -1276,8 +1335,8 @@ async function refreshModels() {
 
     const labels = {
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
-      'klein-9b': { title: 'Klein 9B (Image)', desc: modelState.klein ? 'Ready to generate images locally.' : 'Configure sd-cli and Klein 9B model paths.' },
-      'h3': { title: 'H3 (Video)', desc: 'Planned in a future release (Issue #7).' }
+      'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
+      'h3': { title: i18n('h3_title'), desc: i18n('h3_desc') }
     };
     const grid = document.getElementById('modelsGrid');
     grid.innerHTML = list.map(m => {

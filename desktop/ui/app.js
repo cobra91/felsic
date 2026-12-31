@@ -58,6 +58,20 @@ function applyLanguage(lang) {
   if (hintEl) hintEl.innerHTML = i18n('hint_line');
   setTxt('pillImage', 'img_chip');
   setTxt('pillChat', 'chat_chip');
+  const sendBtn = document.getElementById('sendBtn');
+  if (sendBtn) sendBtn.title = i18n('send_title');
+  const ps = document.getElementById('presetSelect');
+  if (ps && ps.options.length === 5) {
+    ps.options[0].textContent = i18n('preset_fast');
+    ps.options[1].textContent = i18n('preset_sharp');
+    ps.options[2].textContent = i18n('preset_hd');
+    ps.options[3].textContent = i18n('preset_land');
+    ps.options[4].textContent = i18n('preset_port');
+  }
+  const modelsH = document.querySelector('#view-models h1');
+  if (modelsH) modelsH.textContent = i18n('models');
+  const modelsSub = document.querySelector('#view-models .sub');
+  if (modelsSub) modelsSub.textContent = i18n('models_sub');
   const sbLabel = document.querySelector('.sb-label');
   if (sbLabel) sbLabel.textContent = i18n('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
@@ -130,9 +144,18 @@ function showView(name) {
   document.querySelectorAll('.nav-item').forEach(b => {
     b.classList.toggle('active', b.dataset.view === name);
   });
-  if (name === 'tasks') refreshTasks();
-  if (name === 'models') refreshModels();
-  if (name === 'monitor') refreshGpus();
+  if (name === 'tasks') {
+    setTxt('topTitle', 'tasks');
+    refreshTasks();
+  } else if (name === 'models') {
+    setTxt('topTitle', 'models');
+    refreshModels();
+  } else if (name === 'monitor') {
+    setTxt('topTitle', 'monitor');
+    refreshGpus();
+  } else if (!activeSessionId) {
+    setTxt('topTitle', 'top_new');
+  }
 }
 
 function renderHistory() {
@@ -628,8 +651,8 @@ async function refreshModels() {
 
     const labels = {
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
-      'klein-9b': { title: 'Klein 9B (Image)', desc: modelState.klein ? 'Ready to generate images locally.' : 'Configure sd-cli and Klein 9B model paths.' },
-      'h3': { title: 'H3 (Video)', desc: 'Planned in a future release (Issue #7).' }
+      'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
+      'h3': { title: i18n('h3_title'), desc: i18n('h3_desc') }
     };
     const grid = document.getElementById('modelsGrid');
     grid.innerHTML = list.map(m => {
