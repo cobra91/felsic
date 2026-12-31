@@ -149,6 +149,8 @@ function applyLanguage(lang) {
   if (modelsH) modelsH.textContent = i18n('models');
   const modelsSub = document.querySelector('#view-models .desc');
   if (modelsSub) modelsSub.textContent = i18n('models_sub');
+  const discH = document.getElementById('discoverHeading');
+  if (discH) discH.textContent = i18n('discover_title');
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
     attachBtn.title = i18n('attach_img');
@@ -820,6 +822,31 @@ async function refreshModels() {
     if (connectBtn) {
       connectBtn.addEventListener('click', connectStrata);
     }
+    refreshCatalog();
+  } catch (e) {}
+}
+
+async function refreshCatalog() {
+  const grid = document.getElementById('catalogGrid');
+  if (!grid) return;
+  try {
+    const r = await fetch(API_BASE + '/v1/catalog');
+    if (!r.ok) return;
+    const data = await r.json();
+    const list = Array.isArray(data.data) ? data.data : [];
+    grid.innerHTML = list.map(m => {
+      const gib = m.estimated_bytes ? (m.estimated_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GiB' : '—';
+      const fitsCls = m.fits_in_vram ? 'completed' : '';
+      const fitsTxt = m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.fits_in_vram ? i18n('fits_yes') : i18n('fits_no'));
+      const stTxt = m.status === 'installed' ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <h3>${escapeHtml(m.id)}</h3>
+          <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
+      </div>`;
+    }).join('');
   } catch (e) {}
 }
 

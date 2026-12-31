@@ -462,6 +462,8 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
         <h2>Models</h2>
         <p class="desc">Live status of local models detected by Felsic on this computer.</p>
         <div class="card-grid" id="modelsGrid"></div>
+        <h3 id="discoverHeading" style="margin:26px 0 10px;font-size:15px;font-weight:600">Discover</h3>
+        <div class="card-grid" id="catalogGrid"></div>
       </div>
     </div>
 
@@ -565,6 +567,11 @@ window.FELSIC_LOCALES.en = {
     preset_hd: 'Square (HD)',
     preset_land: 'Landscape',
     preset_port: 'Portrait',
+    discover_title: 'Discover',
+    fits_yes: 'Fits in VRAM',
+    fits_no: 'Too large for current mode',
+    cat_installed: 'Installed',
+    cat_not_installed: 'Not installed',
     attach_img: 'Attach image',
     attach_remove: 'Remove image',
     attach_too_large: 'Image too large (max 1 MB).',
@@ -637,6 +644,11 @@ window.FELSIC_LOCALES.fr = {
     preset_hd: 'Carré (HD)',
     preset_land: 'Paysage',
     preset_port: 'Portrait',
+    discover_title: 'Découvrir',
+    fits_yes: 'Compatible VRAM',
+    fits_no: 'Trop grand pour ce mode',
+    cat_installed: 'Installé',
+    cat_not_installed: 'Non installé',
     attach_img: 'Joindre une image',
     attach_remove: 'Retirer l’image',
     attach_too_large: 'Image trop lourde (max 1 Mo).',
@@ -709,6 +721,11 @@ window.FELSIC_LOCALES.es = {
     preset_hd: 'Cuadrado (HD)',
     preset_land: 'Horizontal',
     preset_port: 'Vertical',
+    discover_title: 'Descubrir',
+    fits_yes: 'Cabe en VRAM',
+    fits_no: 'Demasiado grande para este modo',
+    cat_installed: 'Instalado',
+    cat_not_installed: 'No instalado',
     attach_img: 'Adjuntar imagen',
     attach_remove: 'Quitar imagen',
     attach_too_large: 'Imagen demasiado grande (máx. 1 MB).',
@@ -868,6 +885,8 @@ function applyLanguage(lang) {
   if (modelsH) modelsH.textContent = i18n('models');
   const modelsSub = document.querySelector('#view-models .desc');
   if (modelsSub) modelsSub.textContent = i18n('models_sub');
+  const discH = document.getElementById('discoverHeading');
+  if (discH) discH.textContent = i18n('discover_title');
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
     attachBtn.title = i18n('attach_img');
@@ -1539,6 +1558,31 @@ async function refreshModels() {
     if (connectBtn) {
       connectBtn.addEventListener('click', connectStrata);
     }
+    refreshCatalog();
+  } catch (e) {}
+}
+
+async function refreshCatalog() {
+  const grid = document.getElementById('catalogGrid');
+  if (!grid) return;
+  try {
+    const r = await fetch(API_BASE + '/v1/catalog');
+    if (!r.ok) return;
+    const data = await r.json();
+    const list = Array.isArray(data.data) ? data.data : [];
+    grid.innerHTML = list.map(m => {
+      const gib = m.estimated_bytes ? (m.estimated_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GiB' : '—';
+      const fitsCls = m.fits_in_vram ? 'completed' : '';
+      const fitsTxt = m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.fits_in_vram ? i18n('fits_yes') : i18n('fits_no'));
+      const stTxt = m.status === 'installed' ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <h3>${escapeHtml(m.id)}</h3>
+          <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
+      </div>`;
+    }).join('');
   } catch (e) {}
 }
 
