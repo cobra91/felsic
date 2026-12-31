@@ -9,6 +9,7 @@ set(FELSIC_KERNEL_SOURCES
 if(FELSIC_ENABLE_CUDA)
   list(APPEND FELSIC_KERNEL_SOURCES
     src/omni_ops.cu
+    src/klein9b_ops.cu
     src/omni_kquant.cu
   )
 endif()

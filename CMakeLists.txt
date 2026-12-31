@@ -90,6 +90,10 @@ if(FELSIC_BUILD_TESTS)
     target_link_libraries(felsic_kernels_bench PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_kernels_parity COMMAND felsic_kernels_bench)
 
+    add_executable(felsic_klein9b_bench tests/klein9b_kernels_bench.cpp)
+    target_link_libraries(felsic_klein9b_bench PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_klein9b_parity COMMAND felsic_klein9b_bench)
+
     add_executable(felsic_kquant_bench tests/kquant_bench.cpp)
     target_link_libraries(felsic_kquant_bench PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_kquant_parity COMMAND felsic_kquant_bench)
