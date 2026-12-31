@@ -595,8 +595,11 @@ function i18n(key) {
 
 function gpuModeLabel(mode) {
   const expert = document.body.classList.contains('expert');
-  const label = mode === 'cross' ? i18n('mode_cross') : i18n('mode_split');
-  return expert ? `${label} (${mode})` : label;
+  let label;
+  if (mode === 'cross') label = i18n('mode_cross');
+  else if (mode === 'split') label = i18n('mode_split');
+  else label = mode ? String(mode) : 'Unknown';
+  return expert ? `${label} (${mode || 'unknown'})` : label;
 }
 
 function updateGpuModeButtons() {
@@ -644,7 +647,7 @@ function applyLanguage(lang) {
     if (navMap[v]) btn.textContent = navIcon[v] + i18n(navMap[v]);
   });
   updateGpuModeButtons();
-  if (activeSessionId && activeView === 'home') openSession(activeSessionId); else renderHistory();
+  renderHistory();
   setTaskMode(taskMode);
 }
 
