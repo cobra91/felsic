@@ -4,6 +4,7 @@
 
 add_library(felsic_image STATIC
   src/klein9b_scheduler.cpp
+  src/klein9b_loader.cpp
   src/png_writer.cpp
   src/safetensors_reader.cpp
 )

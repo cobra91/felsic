@@ -1,0 +1,61 @@
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace felsic::image {
+
+struct Klein9BBlockBindings {
+  uint32_t block_index = 0;
+  bool has_img_qkv = false;
+  bool has_img_proj = false;
+  bool has_img_mlp0 = false;
+  bool has_img_mlp2 = false;
+  bool has_img_qnorm = false;
+  bool has_img_knorm = false;
+  bool has_txt_qkv = false;
+  bool has_txt_proj = false;
+  bool has_txt_mlp0 = false;
+  bool has_txt_mlp2 = false;
+  bool has_txt_qnorm = false;
+  bool has_txt_knorm = false;
+
+  bool is_double_complete() const noexcept {
+    return has_img_qkv && has_img_proj && has_img_mlp0 && has_img_mlp2 &&
+           has_img_qnorm && has_img_knorm &&
+           has_txt_qkv && has_txt_proj && has_txt_mlp0 && has_txt_mlp2 &&
+           has_txt_qnorm && has_txt_knorm;
+  }
+};
+
+struct Klein9BSingleBinding {
+  uint32_t block_index = 0;
+  bool has_linear1 = false;
+  bool has_linear2 = false;
+  bool has_qnorm = false;
+  bool has_knorm = false;
+
+  bool is_single_complete() const noexcept {
+    return has_linear1 && has_linear2 && has_qnorm && has_knorm;
+  }
+};
+
+struct Klein9BGgufReport {
+  bool ok = false;
+  std::string error;
+  uint64_t total_tensors = 0;
+  uint32_t complete_double_blocks = 0;
+  uint32_t complete_single_blocks = 0;
+  std::vector<Klein9BBlockBindings> double_blocks;
+  std::vector<Klein9BSingleBinding> single_blocks;
+};
+
+// Parses a real flux-2-klein-9b-Q4_0.gguf header and verifies all 8 double_blocks + 24 single_blocks bindings.
+Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path);
+
+} // namespace felsic::image
