@@ -21,6 +21,9 @@ static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
 // CPU FP32 golden references
 void q4_0_gemv_ref_f32(const BlockQ4_0* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept;
 
+void q4_0_gemm_ref_f32(const BlockQ4_0* w, const float* x, float* y,
+                       uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols) noexcept;
+
 void adaln_modulate_ref_f32(const float* x, const float* shift, const float* scale, float* y,
                             uint32_t rows, uint32_t dim, float eps = 1e-6f) noexcept;
 
@@ -34,6 +37,13 @@ void rope_apply_ref_f32(const float* x, const float* cos_tab, const float* sin_t
 // Custom CUDA kernels for Klein 9B DiT (Source-Available — LICENSE-KERNELS).
 int launch_q4_0_gemv_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
                          uint32_t rows, uint32_t cols, void* stream = nullptr) noexcept;
+
+int launch_q4_0_gemv_coalesced_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
+                                   uint32_t rows, uint32_t cols, void* stream = nullptr) noexcept;
+
+int launch_q4_0_gemm_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
+                         uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols,
+                         void* stream = nullptr) noexcept;
 
 int launch_adaln_modulate_f32(const float* d_x, const float* d_shift, const float* d_scale, float* d_y,
                               uint32_t rows, uint32_t dim, float eps = 1e-6f, void* stream = nullptr) noexcept;

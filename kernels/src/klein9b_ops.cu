@@ -101,6 +101,108 @@ __global__ void q4_0_gemv_f32_kernel(const BlockQ4_0* __restrict__ w,
   if (lane == 0) y[row] = acc;
 }
 
+// ---- Q4_0 Coalesced GEMV v2 (8 lanes/block -> 4 contiguous blocks/warp step, 0B smem) ----
+__global__ void q4_0_gemv_coalesced_f32_kernel(const BlockQ4_0* __restrict__ w,
+                                               const float* __restrict__ x,
+                                               float* __restrict__ y,
+                                               uint32_t rows,
+                                               uint32_t blocks_per_row) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31;
+  const uint32_t row = blockIdx.x * 4u + warp_in_block;
+  if (row >= rows) return;
+
+  const uint32_t sub = lane & 7u;     // 0..7 (each lane handles 2 packed bytes = 4 nibbles)
+  const uint32_t b_off = lane >> 3;   // 0..3 (4 contiguous blocks per warp iteration)
+  const BlockQ4_0* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  float acc = 0.0f;
+
+  for (uint32_t b_base = 0; b_base < blocks_per_row; b_base += 4u) {
+    const uint32_t b = b_base + b_off;
+    if (b < blocks_per_row) {
+      const BlockQ4_0& blk = row_ptr[b];
+      const float d = fp16_to_f32_dev(blk.d);
+      const float* xb = x + static_cast<size_t>(b) * kQk40;
+      const uint8_t qbyte0 = blk.qs[sub * 2u];
+      const uint8_t qbyte1 = blk.qs[sub * 2u + 1u];
+
+      const float w0_lo = static_cast<float>(static_cast<int>(qbyte0 & 0x0Fu) - 8);
+      const float w1_lo = static_cast<float>(static_cast<int>(qbyte1 & 0x0Fu) - 8);
+      const float w0_hi = static_cast<float>(static_cast<int>(qbyte0 >> 4) - 8);
+      const float w1_hi = static_cast<float>(static_cast<int>(qbyte1 >> 4) - 8);
+
+      const float s = w0_lo * xb[sub * 2u] +
+                      w1_lo * xb[sub * 2u + 1u] +
+                      w0_hi * xb[sub * 2u + 16u] +
+                      w1_hi * xb[sub * 2u + 17u];
+      acc += d * s;
+    }
+  }
+
+  acc = warp_reduce_sum(acc);
+  if (lane == 0) y[row] = acc;
+}
+
+// ---- Q4_0 Batched DiT GEMM (y[M, N] = x[M, K] * W[N, K]^T) ----
+// 1 warp computes 1 output row x 8 tokens (weights loaded & dequantized once per 8 tokens).
+__global__ void q4_0_gemm_f32_kernel(const BlockQ4_0* __restrict__ w,
+                                     const float* __restrict__ x,
+                                     float* __restrict__ y,
+                                     uint32_t m_tokens,
+                                     uint32_t n_rows,
+                                     uint32_t k_cols,
+                                     uint32_t blocks_per_row) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31;
+  const uint32_t row = blockIdx.x * 4u + warp_in_block;
+  const uint32_t m_base = blockIdx.y * 8u;
+  if (row >= n_rows || m_base >= m_tokens) return;
+
+  const uint32_t sub = lane & 7u;
+  const uint32_t b_off = lane >> 3;
+  const BlockQ4_0* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  const uint32_t valid_m = (m_tokens - m_base < 8u) ? (m_tokens - m_base) : 8u;
+
+  float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+  for (uint32_t b_base = 0; b_base < blocks_per_row; b_base += 4u) {
+    const uint32_t b = b_base + b_off;
+    if (b < blocks_per_row) {
+      const BlockQ4_0& blk = row_ptr[b];
+      const float d = fp16_to_f32_dev(blk.d);
+      const uint8_t qbyte0 = blk.qs[sub * 2u];
+      const uint8_t qbyte1 = blk.qs[sub * 2u + 1u];
+
+      const float w0_lo = d * static_cast<float>(static_cast<int>(qbyte0 & 0x0Fu) - 8);
+      const float w1_lo = d * static_cast<float>(static_cast<int>(qbyte1 & 0x0Fu) - 8);
+      const float w0_hi = d * static_cast<float>(static_cast<int>(qbyte0 >> 4) - 8);
+      const float w1_hi = d * static_cast<float>(static_cast<int>(qbyte1 >> 4) - 8);
+
+      const uint32_t k_off = b * kQk40 + sub * 2u;
+      if (valid_m == 8u) {
+        #pragma unroll
+        for (int tm = 0; tm < 8; ++tm) {
+          const float* xm = x + static_cast<size_t>(m_base + tm) * k_cols + k_off;
+          acc[tm] += w0_lo * xm[0] + w1_lo * xm[1] + w0_hi * xm[16] + w1_hi * xm[17];
+        }
+      } else {
+        for (uint32_t tm = 0; tm < valid_m; ++tm) {
+          const float* xm = x + static_cast<size_t>(m_base + tm) * k_cols + k_off;
+          acc[tm] += w0_lo * xm[0] + w1_lo * xm[1] + w0_hi * xm[16] + w1_hi * xm[17];
+        }
+      }
+    }
+  }
+
+  #pragma unroll
+  for (int tm = 0; tm < 8; ++tm) {
+    const float sum = warp_reduce_sum(acc[tm]);
+    if (lane == 0 && static_cast<uint32_t>(tm) < valid_m) {
+      y[static_cast<size_t>(m_base + tm) * n_rows + row] = sum;
+    }
+  }
+}
+
 // ---- Fused AdaLN Modulation: y = (x - mean) / sqrt(var + eps) * (1 + scale) + shift ----
 __global__ void adaln_modulate_f32_kernel(const float* __restrict__ x,
                                           const float* __restrict__ shift,
@@ -234,6 +336,14 @@ void q4_0_gemv_ref_f32(const BlockQ4_0* w, const float* x, float* y, uint32_t ro
   }
 }
 
+void q4_0_gemm_ref_f32(const BlockQ4_0* w, const float* x, float* y,
+                       uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols) noexcept {
+  for (uint32_t m = 0; m < m_tokens; ++m) {
+    q4_0_gemv_ref_f32(w, x + static_cast<size_t>(m) * k_cols,
+                      y + static_cast<size_t>(m) * n_rows, n_rows, k_cols);
+  }
+}
+
 void adaln_modulate_ref_f32(const float* x, const float* shift, const float* scale, float* y,
                             uint32_t rows, uint32_t dim, float eps) noexcept {
   for (uint32_t r = 0; r < rows; ++r) {
@@ -297,6 +407,29 @@ int launch_q4_0_gemv_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
   }
   const uint32_t grid = (rows + 3u) / 4u;
   q4_0_gemv_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(d_w, d_x, d_y, rows, cols / kQk40);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_q4_0_gemv_coalesced_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
+                                   uint32_t rows, uint32_t cols, void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQk40) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t grid = (rows + 3u) / 4u;
+  q4_0_gemv_coalesced_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_w, d_x, d_y, rows, cols / kQk40);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_q4_0_gemm_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
+                         uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols,
+                         void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || m_tokens == 0 || n_rows == 0 || k_cols == 0 || (k_cols % kQk40) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const dim3 grid((n_rows + 3u) / 4u, (m_tokens + 7u) / 8u);
+  q4_0_gemm_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_w, d_x, d_y, m_tokens, n_rows, k_cols, k_cols / kQk40);
   return static_cast<int>(cudaGetLastError());
 }
 
