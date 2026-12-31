@@ -784,7 +784,11 @@ async function runImageTurn(session, turnEl, prompt) {
         if (fullUrl) {
           const safeUrl = escapeHtml(fullUrl);
           const expert = document.body.classList.contains('expert');
-          const label = expert ? `Klein 9B &middot; GPU ${j.gpu_index} &middot; ${(j.elapsed_ms/1000).toFixed(1)}s` : `Done in ${(j.elapsed_ms/1000).toFixed(1)}s`;
+          const elapsed = Number(j.elapsed_ms);
+          const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
+          const label = expert
+            ? (timeStr ? `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)}`)
+            : (timeStr ? `Done in ${timeStr}` : 'Done');
           card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
             <div class="media-meta"><span>${label}</span>
             <a href="${safeUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
