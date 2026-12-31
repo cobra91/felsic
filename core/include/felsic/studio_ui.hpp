@@ -502,8 +502,13 @@ const I18N = {
     role_shared: 'Combined (VRAM)',
     lang_label: 'Language',
     click_switch: 'Click to switch.',
-    hint_line: '100% local on your GPU · Toggle Expert mode in the sidebar for VRAM & Dual-GPU controls.',
-    split_err: 'Combined mode is active. Switch to Parallel mode in Expert mode to generate images.'
+    hint_line: '100% local on your GPU &middot; Toggle <strong>Expert mode</strong> in the sidebar for VRAM &amp; Dual-GPU controls.',
+    split_err: 'Combined mode is active. Switch to Parallel mode in Expert mode to generate images.',
+    no_creations: 'No creations yet',
+    creating_img: 'Creating your image…',
+    done_in: 'Done in',
+    done_lbl: 'Done',
+    save_png: 'Save PNG'
   },
   fr: {
     new_creation: '+ Nouvelle création',
@@ -536,8 +541,13 @@ const I18N = {
     role_shared: 'Combiné (VRAM)',
     lang_label: 'Langue',
     click_switch: 'Cliquez pour changer.',
-    hint_line: '100 % local sur votre GPU · Activez le Mode expert dans la barre latérale pour les réglages Dual-GPU.',
-    split_err: 'Le mode Combiné est actif. Passez en mode Parallèle dans le Mode expert pour générer des images.'
+    hint_line: '100 % local sur votre GPU &middot; Activez le <strong>Mode expert</strong> dans la barre latérale pour les réglages Dual-GPU.',
+    split_err: 'Le mode Combiné est actif. Passez en mode Parallèle dans le Mode expert pour générer des images.',
+    no_creations: 'Aucune création',
+    creating_img: 'Création de votre image…',
+    done_in: 'Terminé en',
+    done_lbl: 'Terminé',
+    save_png: 'Enregistrer PNG'
   },
   es: {
     new_creation: '+ Nueva creación',
@@ -570,25 +580,30 @@ const I18N = {
     role_shared: 'Combinado (VRAM)',
     lang_label: 'Idioma',
     click_switch: 'Haz clic para cambiar.',
-    hint_line: '100 % local en tu GPU · Activa el Modo experto en la barra lateral para los controles Dual-GPU.',
-    split_err: 'El modo Combinado está activo. Cambia al modo Paralelo en el Modo experto para generar imágenes.'
+    hint_line: '100 % local en tu GPU &middot; Activa el <strong>Modo experto</strong> en la barra lateral para los controles Dual-GPU.',
+    split_err: 'El modo Combinado está activo. Cambia al modo Paralelo en el Modo experto para generar imágenes.',
+    no_creations: 'Aún no hay creaciones',
+    creating_img: 'Creando tu imagen…',
+    done_in: 'Listo en',
+    done_lbl: 'Listo',
+    save_png: 'Guardar PNG'
   }
 };
 
 let currentLang = 'en';
-function tr(key) {
+function i18n(key) {
   return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
 }
 
 function gpuModeLabel(mode) {
   const expert = document.body.classList.contains('expert');
-  const label = mode === 'cross' ? tr('mode_cross') : tr('mode_split');
+  const label = mode === 'cross' ? i18n('mode_cross') : i18n('mode_split');
   return expert ? `${label} (${mode})` : label;
 }
 
 function updateGpuModeButtons() {
   const label = gpuModeLabel(gpuMode);
-  const title = (gpuMode === 'cross' ? tr('mode_cross_desc') : tr('mode_split_desc')) + ' ' + tr('click_switch');
+  const title = (gpuMode === 'cross' ? i18n('mode_cross_desc') : i18n('mode_split_desc')) + ' ' + i18n('click_switch');
   const pill = document.getElementById('gpuModePill');
   if (pill) {
     pill.textContent = label;
@@ -610,24 +625,25 @@ function applyLanguage(lang) {
   const sel = document.getElementById('langSelect');
   if (sel) {
     sel.value = currentLang;
-    sel.setAttribute('aria-label', tr('lang_label'));
+    sel.setAttribute('aria-label', i18n('lang_label'));
   }
-  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = tr(key); };
+  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = i18n(key); };
   setTxt('newSessionBtn', 'new_creation');
   if (!activeSessionId) setTxt('topTitle', 'top_new');
   setTxt('heroTitle', 'hero_title');
-  setTxt('hintLine', 'hint_line');
+  const hintEl = document.getElementById('hintLine');
+  if (hintEl) hintEl.innerHTML = i18n('hint_line');
   setTxt('pillImage', 'img_chip');
   setTxt('pillChat', 'chat_chip');
   const sbLabel = document.querySelector('.sb-label');
-  if (sbLabel) sbLabel.textContent = tr('recent');
+  if (sbLabel) sbLabel.textContent = i18n('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
-  if (expSpan) expSpan.textContent = tr('expert_mode');
+  if (expSpan) expSpan.textContent = i18n('expert_mode');
   const navMap = { models: 'models', tasks: 'tasks', monitor: 'monitor' };
   const navIcon = { models: '\u25A3 ', tasks: '\u25F7 ', monitor: '\u25C9 ' };
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
     const v = btn.dataset.view;
-    if (navMap[v]) btn.textContent = navIcon[v] + tr(navMap[v]);
+    if (navMap[v]) btn.textContent = navIcon[v] + i18n(navMap[v]);
   });
   updateGpuModeButtons();
   setTaskMode(taskMode);
@@ -662,6 +678,7 @@ function saveSessions() {
 function toggleExpertMode() {
   const on = !document.body.classList.contains('expert');
   document.body.classList.toggle('expert', on);
+  updateGpuModeButtons();
   const sw = document.getElementById('expertSwitch');
   if (sw) sw.setAttribute('aria-checked', on ? 'true' : 'false');
   try { localStorage.setItem(EXPERT_KEY, on ? '1' : '0'); } catch (e) {}
@@ -699,7 +716,7 @@ function renderHistory() {
   if (!sessions.length) {
     const empty = document.createElement('div');
     empty.style.cssText = 'padding:8px 10px;font-size:12px;color:var(--subtle)';
-    empty.textContent = 'No creations yet';
+    empty.textContent = i18n('no_creations');
     list.appendChild(empty);
     return;
   }
@@ -754,7 +771,7 @@ function newSession() {
   document.getElementById('hero').classList.remove('hidden');
   document.getElementById('hintLine').classList.remove('hidden');
   document.getElementById('centerStage').classList.remove('has-messages');
-  document.getElementById('topTitle').textContent = tr('top_new');
+  document.getElementById('topTitle').textContent = i18n('top_new');
   document.getElementById('promptInput').value = '';
   renderHistory();
   showView('home');
@@ -801,7 +818,7 @@ function openSession(id) {
         dl.href = fullUrl;
         dl.download = 'felsic-image.png';
         dl.style.cssText = 'color:var(--cyan);text-decoration:none';
-        dl.textContent = 'Save PNG';
+        dl.textContent = i18n('save_png');
         dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
         metaRow.appendChild(labelSpan);
         metaRow.appendChild(dl);
@@ -861,13 +878,12 @@ function updateModelSub() {
   if (taskMode === 'image') {
     document.getElementById('modelSub').textContent = expert
       ? 'Flux.2 Q4_0 · Media GPU'
-      : tr('sub_image');
+      : i18n('sub_image');
   } else {
     document.getElementById('modelSub').textContent = expert
       ? 'Strata HTTP bridge · LLM GPU'
-      : (modelState.strata ? tr('sub_chat_ready') : tr('sub_chat_off'));
+      : (modelState.strata ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
   }
-  updateGpuModeButtons();
 }
 
 function setTaskMode(m) {
@@ -880,9 +896,9 @@ function setTaskMode(m) {
   if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
 
   document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
-  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : tr('chat_chip');
-  document.getElementById('heroSub').textContent = isImg ? tr('hero_image') : tr('hero_chat');
-  document.getElementById('promptInput').placeholder = isImg ? tr('ph_image') : tr('ph_chat');
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : i18n('chat_chip');
+  document.getElementById('heroSub').textContent = isImg ? i18n('hero_image') : i18n('hero_chat');
+  document.getElementById('promptInput').placeholder = isImg ? i18n('ph_image') : i18n('ph_chat');
   updateModelSub();
   updateModelChip();
 }
@@ -890,10 +906,10 @@ function setTaskMode(m) {
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
   if (taskMode === 'image') {
-    chip.textContent = modelState.klein ? tr('st_ready') : tr('st_setup');
+    chip.textContent = modelState.klein ? i18n('st_ready') : i18n('st_setup');
     chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
   } else {
-    chip.textContent = modelState.strata ? tr('st_connected') : tr('st_not_connected');
+    chip.textContent = modelState.strata ? i18n('st_connected') : i18n('st_not_connected');
     chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
   }
 }
@@ -944,7 +960,7 @@ async function runImageTurn(session, turnEl, prompt) {
 
   const card = document.createElement('div');
   card.className = 'media-card';
-  card.innerHTML = `<div class="media-loading"><span>Creating your image…</span></div>`;
+  card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n('creating_img'))}</span></div>`;
   turnEl.appendChild(card);
 
   const payload = {
@@ -974,7 +990,7 @@ async function runImageTurn(session, turnEl, prompt) {
 
   if (!r.ok) {
     const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
-      ? tr('split_err')
+      ? i18n('split_err')
       : (job.message || job.error || 'Could not start generation.');
     record.error = friendly;
     saveSessions();
@@ -1007,10 +1023,10 @@ async function runImageTurn(session, turnEl, prompt) {
           const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
           const label = expert
             ? (timeStr ? `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)}`)
-            : (timeStr ? `Done in ${timeStr}` : 'Done');
+            : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
           card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
             <div class="media-meta"><span>${label}</span>
-            <a href="${safeUrl}" download="felsic-image.png" style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+            <a href="${safeUrl}" download="felsic-image.png" style="color:var(--cyan);text-decoration:none">${escapeHtml(i18n('save_png'))}</a></div>`;
           const dlLink = card.querySelector('a[download]');
           if (dlLink) dlLink.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
         } else {
@@ -1136,7 +1152,7 @@ async function refreshGpus() {
     document.getElementById('gpuGrid').innerHTML = data.gpus.map(g => {
       const used = Math.max(0, g.total_vram_bytes - g.free_vram_bytes) + g.leased_vram_bytes;
       const pct = Math.min(100, (used / Math.max(1, g.total_vram_bytes)) * 100);
-      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? tr('role_chat') : tr('role_media')) : tr('role_shared');
+      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? i18n('role_chat') : i18n('role_media')) : i18n('role_shared');
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <h3>GPU ${g.index} · ${role}</h3>
