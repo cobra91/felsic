@@ -4,6 +4,7 @@
 
 #include "felsic/image/klein9b_loader.hpp"
 #include "felsic/image/klein9b_scheduler.hpp"
+#include "felsic/image/lora_loader.hpp"
 #include "felsic/image/png_writer.hpp"
 #include "felsic/image/safetensors_reader.hpp"
 #include "felsic/image/vae_decoder.hpp"
@@ -129,6 +130,64 @@ int main() {
       if (!felsic::image::encode_rgb_png(rgb.data(), out_w, out_h, out_png)) return 1;
       std::cout << "  [real_vae_decode] " << out_w << "x" << out_h
                 << " PNG=" << out_png.size() << " bytes (ZERO sd-cli!) -> PASS\n";
+    }
+    const std::string lora_path = R"(C:\Dev\router\sd_models\lora\KLEIN-Unchained-V2.safetensors)";
+    if (std::filesystem::exists(lora_path, ec)) {
+      const auto lora = felsic::image::inspect_lora_safetensors(lora_path);
+      std::cout << "  [real_lora] ok=" << lora.ok << " tensors=" << lora.total_tensors
+                << " pairs=" << lora.pairs.size() << " err=" << lora.error << "\n";
+      if (!lora.ok || lora.pairs.size() != 112) return 1;
+    }
+  }
+
+  // Portable temporary SafeTensors LoRA parser test
+  {
+    const auto tmp = std::filesystem::temp_directory_path() / "felsic_test_lora.safetensors";
+    const std::string hdr =
+        R"({"lora_unet_double_blocks_0_img_attn_qkv.lora_down.weight":{"dtype":"F16","shape":[2,4],"data_offsets":[0,16]},)"
+        R"("lora_unet_double_blocks_0_img_attn_qkv.lora_up.weight":{"dtype":"F16","shape":[6,2],"data_offsets":[16,40]},)"
+        R"("lora_unet_single_blocks_3_linear1.lora_down.weight":{"dtype":"F16","shape":[2,4],"data_offsets":[40,56]},)"
+        R"("lora_unet_single_blocks_3_linear1.lora_up.weight":{"dtype":"F16","shape":[8,2],"data_offsets":[56,88]},)"
+        R"("lora_unet_bad_mismatch.lora_down.weight":{"dtype":"F16","shape":[2,4],"data_offsets":[88,104]},)"
+        R"("lora_unet_bad_mismatch.lora_up.weight":{"dtype":"F16","shape":[4,3],"data_offsets":[104,128]}})";
+    uint64_t len = static_cast<uint64_t>(hdr.size());
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(&len), 8);
+      out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+    }
+    const auto lora = felsic::image::inspect_lora_safetensors(tmp.string());
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    if (!lora.ok || lora.pairs.size() != 2) return 1;
+    if (lora.pairs[0].target_tensor != "double_blocks.0.img_attn.qkv.weight") return 1;
+    if (lora.pairs[1].target_tensor != "single_blocks.3.linear1.weight") return 1;
+    if (felsic::image::inspect_lora_safetensors("nonexistent_lora.safetensors").ok) return 1;
+  }
+
+  // LoRA delta math parity & negative argument checks
+  {
+    std::vector<float> w = {1.0f, 2.0f, 3.0f, 4.0f};   // [2, 2]
+    std::vector<float> down = {1.0f, 2.0f};            // [1, 2]
+    std::vector<float> up = {3.0f, -1.0f};             // [2, 1]
+    if (felsic::image::apply_lora_delta_f32(nullptr, down.data(), up.data(), 2, 2, 1, 1.0f, 1.0f) == 0) return 1;
+    if (felsic::image::apply_lora_delta_f32(w.data(), down.data(), up.data(), 0, 2, 1, 1.0f, 1.0f) == 0) return 1;
+    if (felsic::image::apply_lora_delta_f32(w.data(), down.data(), up.data(), 2, 2, 1, 1.0f, -1.0f) == 0) return 1;
+    if (felsic::image::apply_lora_delta_f32(w.data(), down.data(), up.data(), 2, 2, 1, 1e38f, 1e38f) == 0) return 1;
+    if (felsic::image::apply_lora_delta_f32(w.data(), down.data(), up.data(), 2, 2, 1, 0.5f, 1.0f) != 0) return 1;
+    const std::vector<float> exp = {2.5f, 5.0f, 2.5f, 3.0f};
+    for (size_t i = 0; i < 4; ++i) {
+      if (std::fabs(w[i] - exp[i]) > 1e-6f) return 1;
+    }
+
+    // Non-square [2, 3] with rank=2, alpha=0 (scale = strength * 1.0)
+    std::vector<float> w2(6, 0.0f);
+    std::vector<float> d2 = {1.0f, 0.0f, -1.0f,  0.0f, 2.0f, 1.0f}; // [2, 3]
+    std::vector<float> u2 = {1.0f, 2.0f,  -1.0f, 0.5f};             // [2, 2]
+    if (felsic::image::apply_lora_delta_f32(w2.data(), d2.data(), u2.data(), 2, 3, 2, 1.0f, 0.0f) != 0) return 1;
+    const std::vector<float> exp2 = {1.0f, 4.0f, 1.0f,  -1.0f, 1.0f, 1.5f};
+    for (size_t i = 0; i < 6; ++i) {
+      if (std::fabs(w2[i] - exp2[i]) > 1e-6f) return 1;
     }
   }
 
