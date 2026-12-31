@@ -503,10 +503,11 @@ async function runChatTurn(session, turnEl, text) {
   b.textContent = i18n('thinking');
   turnEl.appendChild(b);
 
+  const modelToSend = (selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : 'strata-llm';
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ model: selectedChatModel || 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
+      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:text}] })
     });
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
