@@ -313,30 +313,30 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 
 <aside class="sidebar" id="sidebar">
   <div class="sb-top">
-    <a class="brand" href="#home" onclick="showView('home');return false;">
-      <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
+    <a class="brand" href="#home" id="brandHome">
+      <img src="/assets/felsic-logo.png" alt="Felsic" data-logo="1" />
       <strong>Felsic</strong>
     </a>
-    <button class="icon-btn" title="Toggle sidebar" onclick="toggleSidebar()">&#9776;</button>
+    <button class="icon-btn" id="closeSbBtn" title="Toggle sidebar">&#9776;</button>
   </div>
 
-  <button class="new-btn" onclick="newSession()">+ New creation</button>
+  <button class="new-btn" id="newSessionBtn">+ New creation</button>
 
   <div class="sb-label">Recent</div>
   <div class="sb-history" id="historyList"></div>
 
   <div class="sb-bottom">
-    <button class="status-card expert-only" onclick="showView('monitor')">
+    <button class="status-card expert-only" id="sbGpuCard">
       <div class="sc-title">
         <span id="sbGpuTitle">GPU Status</span>
         <span class="dot" id="sbDot"></span>
       </div>
       <div class="sc-sub" id="sbGpuSub">Connecting...</div>
     </button>
-    <button class="nav-item" data-view="models" onclick="showView('models')">&#9635; Models</button>
-    <button class="nav-item expert-only" data-view="tasks" onclick="showView('tasks')">&#9719; Tasks</button>
-    <button class="nav-item expert-only" data-view="monitor" onclick="showView('monitor')">&#9673; Monitor</button>
-    <button type="button" class="expert-row" id="expertSwitch" role="switch" aria-checked="false" onclick="toggleExpertMode()" title="Show or hide GPU routing, advanced sliders, and task logs">
+    <button class="nav-item" data-view="models">&#9635; Models</button>
+    <button class="nav-item expert-only" data-view="tasks">&#9719; Tasks</button>
+    <button class="nav-item expert-only" data-view="monitor">&#9673; Monitor</button>
+    <button type="button" class="expert-row" id="expertSwitch" role="switch" aria-checked="false" title="Show or hide GPU routing, advanced sliders, and task logs">
       <span>Expert mode</span>
       <span class="switch" aria-hidden="true"></span>
     </button>
@@ -347,11 +347,11 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   <div class="shell">
     <header class="topbar">
       <div class="tb-left">
-        <button class="icon-btn" id="openSbBtn" style="display:none" onclick="toggleSidebar()">&#9776;</button>
+        <button class="icon-btn" id="openSbBtn" style="display:none">&#9776;</button>
         <span class="tb-title" id="topTitle">New creation</span>
       </div>
       <div class="tb-right">
-        <button class="pill cross expert-only" id="gpuModePill" onclick="toggleGpuMode()" title="Switch between Cross (parallel LLM + Image) and Split (dual-GPU)">cross</button>
+        <button class="pill cross expert-only" id="gpuModePill" title="Switch between Cross (parallel LLM + Image) and Split (dual-GPU)">cross</button>
       </div>
     </header>
 
@@ -361,7 +361,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 
       <div class="center-stage" id="centerStage">
         <div class="hero" id="hero">
-          <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
+          <img src="/assets/felsic-logo.png" alt="Felsic" data-logo="1" />
           <h1>What do you want to create?</h1>
           <p id="heroSub">Describe an image in plain words and press Enter.</p>
         </div>
@@ -379,7 +379,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
                 </div>
               </div>
               <div class="top-actions">
-                <button class="gear-btn expert-only" id="advBtn" title="Advanced image options" onclick="toggleAdv()">&#9881;</button>
+                <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
                 <span class="status-chip off" id="modelStatus">Checking…</span>
               </div>
             </div>
@@ -391,13 +391,13 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
               <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
             </div>
 
-            <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..." onkeydown="onComposerKey(event)"></textarea>
+            <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
 
             <div class="composer-bot">
               <div class="mode-pills">
-                <button class="chip img-active" id="pillImage" onclick="setTaskMode('image')">Image</button>
-                <button class="chip" id="pillChat" onclick="setTaskMode('chat')">Chat</button>
-                <select class="chip" id="presetSelect" onchange="applyPreset()" title="Image format">
+                <button class="chip img-active" id="pillImage">Image</button>
+                <button class="chip" id="pillChat">Chat</button>
+                <select class="chip" id="presetSelect" title="Image format">
                   <option value="512x512">Square (Fast)</option>
                   <option value="768x768">Square (Sharp)</option>
                   <option value="1024x1024">Square (HD)</option>
@@ -405,7 +405,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
                   <option value="512x832">Portrait</option>
                 </select>
               </div>
-              <button class="send-btn" id="sendBtn" title="Send" onclick="submitPrompt()">&#8593;</button>
+              <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
             </div>
           </div>
 
@@ -431,7 +431,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
             <h2 style="margin:0">GPU Monitor</h2>
             <p class="desc" style="margin:4px 0 0">Live VRAM across installed cards. Switch between parallel <strong>cross</strong> mode and dual-GPU <strong>split</strong> mode.</p>
           </div>
-          <button class="pill cross" id="monitorModeBtn" onclick="toggleGpuMode()" style="padding:8px 16px;font-size:13px">Mode: cross</button>
+          <button class="pill cross" id="monitorModeBtn" style="padding:8px 16px;font-size:13px">Mode: cross</button>
         </div>
         <div class="card-grid" id="gpuGrid"></div>
       </div>
@@ -1085,6 +1085,36 @@ async function refreshTasks() {
   } catch (e) {}
 }
 
+function bindEvents() {
+  const on = (id, ev, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(ev, fn);
+    else console.warn('[Felsic] bindEvents: missing element #' + id);
+  };
+  on('brandHome', 'click', e => { e.preventDefault(); showView('home'); });
+  on('closeSbBtn', 'click', toggleSidebar);
+  on('openSbBtn', 'click', toggleSidebar);
+  on('newSessionBtn', 'click', newSession);
+  on('sbGpuCard', 'click', () => showView('monitor'));
+  on('expertSwitch', 'click', toggleExpertMode);
+  on('gpuModePill', 'click', toggleGpuMode);
+  on('monitorModeBtn', 'click', toggleGpuMode);
+  on('advBtn', 'click', toggleAdv);
+  on('promptInput', 'keydown', onComposerKey);
+  on('pillImage', 'click', () => setTaskMode('image'));
+  on('pillChat', 'click', () => setTaskMode('chat'));
+  on('presetSelect', 'change', applyPreset);
+  on('sendBtn', 'click', submitPrompt);
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    btn.addEventListener('click', () => showView(btn.dataset.view));
+  });
+  document.querySelectorAll('img[data-logo]').forEach(img => {
+    img.addEventListener('error', () => { img.style.display = 'none'; });
+    if (img.complete && img.naturalWidth === 0) img.style.display = 'none';
+  });
+}
+
+bindEvents();
 loadState();
 refreshGpus();
 refreshModels();
