@@ -102,7 +102,10 @@ int bench_quant(const char* label,
   CUDA_CHECK(cudaMemcpy(d_w, h_w.data(), nblocks * sizeof(BlockT), cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaMemcpy(d_x, h_x.data(), cols * sizeof(float), cudaMemcpyHostToDevice));
 
-  if (launch_fn(d_w, d_x, d_y, rows, cols) != 0) return 1;
+  if (launch_fn(d_w, d_x, d_y, rows, cols) != 0) {
+    cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+    return 1;
+  }
   CUDA_CHECK(cudaMemcpy(h_out.data(), d_y, rows * sizeof(float), cudaMemcpyDeviceToHost));
 
   float max_abs = 0.0f;
