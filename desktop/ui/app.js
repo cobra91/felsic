@@ -1,0 +1,791 @@
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
+const STORE_KEY = 'felsic_studio_sessions_v1';
+const EXPERT_KEY = 'felsic_studio_expert_v1';
+
+const LANG_KEY = 'felsic_studio_lang_v1';
+
+const I18N = window.FELSIC_LOCALES || {};
+
+let currentLang = 'en';
+function i18n(key) {
+  return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+}
+
+function gpuModeLabel(mode) {
+  const expert = document.body.classList.contains('expert');
+  let label;
+  if (mode === 'cross') label = i18n('mode_cross');
+  else if (mode === 'split') label = i18n('mode_split');
+  else label = mode ? String(mode) : 'Unknown';
+  return expert ? `${label} (${mode || 'unknown'})` : label;
+}
+
+function updateGpuModeButtons() {
+  const label = gpuModeLabel(gpuMode);
+  const title = (gpuMode === 'cross' ? i18n('mode_cross_desc') : i18n('mode_split_desc')) + ' ' + i18n('click_switch');
+  const pill = document.getElementById('gpuModePill');
+  if (pill) {
+    pill.textContent = label;
+    pill.title = title;
+    pill.className = 'pill ' + gpuMode + ' expert-only';
+  }
+  const mBtn = document.getElementById('monitorModeBtn');
+  if (mBtn) {
+    mBtn.textContent = label;
+    mBtn.title = title;
+    mBtn.className = 'pill ' + gpuMode;
+  }
+}
+
+function applyLanguage(lang) {
+  currentLang = I18N[lang] ? lang : 'en';
+  try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
+  document.documentElement.lang = currentLang;
+  const sel = document.getElementById('langSelect');
+  if (sel) {
+    sel.value = currentLang;
+    sel.setAttribute('aria-label', i18n('lang_label'));
+  }
+  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = i18n(key); };
+  setTxt('newSessionBtn', 'new_creation');
+  if (!activeSessionId) setTxt('topTitle', 'top_new');
+  setTxt('heroTitle', 'hero_title');
+  const hintEl = document.getElementById('hintLine');
+  if (hintEl) hintEl.innerHTML = i18n('hint_line');
+  setTxt('pillImage', 'img_chip');
+  setTxt('pillChat', 'chat_chip');
+  const sbLabel = document.querySelector('.sb-label');
+  if (sbLabel) sbLabel.textContent = i18n('recent');
+  const expSpan = document.querySelector('#expertSwitch > span');
+  if (expSpan) expSpan.textContent = i18n('expert_mode');
+  const navMap = { models: 'models', tasks: 'tasks', monitor: 'monitor' };
+  const navIcon = { models: '\u25A3 ', tasks: '\u25F7 ', monitor: '\u25C9 ' };
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    const v = btn.dataset.view;
+    if (navMap[v]) btn.textContent = navIcon[v] + i18n(navMap[v]);
+  });
+  updateGpuModeButtons();
+  renderHistory();
+  if (typeof activeView !== 'undefined' && activeView === 'models') refreshModels();
+  setTaskMode(taskMode);
+}
+
+let taskMode = 'image';
+let gpuMode = 'cross';
+let modelState = { strata: false, klein: false };
+let sessions = [];
+let activeSessionId = null;
+let activeView = 'home';
+
+function loadState() {
+  let expert = false;
+  try { expert = localStorage.getItem(EXPERT_KEY) === '1'; } catch (e) {}
+  document.body.classList.toggle('expert', expert);
+  const sw = document.getElementById('expertSwitch');
+  if (sw) sw.setAttribute('aria-checked', expert ? 'true' : 'false');
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+    sessions = Array.isArray(raw)
+      ? raw.filter(s => s && typeof s.id === 'string' && typeof s.title === 'string' && Array.isArray(s.turns))
+      : [];
+  } catch (e) { sessions = []; }
+  renderHistory();
+}
+
+function saveSessions() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(sessions.slice(0, 30))); } catch (e) {}
+}
+
+function toggleExpertMode() {
+  const on = !document.body.classList.contains('expert');
+  document.body.classList.toggle('expert', on);
+  updateGpuModeButtons();
+  const sw = document.getElementById('expertSwitch');
+  if (sw) sw.setAttribute('aria-checked', on ? 'true' : 'false');
+  try { localStorage.setItem(EXPERT_KEY, on ? '1' : '0'); } catch (e) {}
+  if (!on) {
+    document.getElementById('advDrawer').classList.add('hidden');
+    document.getElementById('advBtn').classList.remove('open');
+    if (activeView === 'monitor' || activeView === 'tasks') showView('home');
+  }
+  updateModelSub();
+}
+
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  const openBtn = document.getElementById('openSbBtn');
+  sb.classList.toggle('collapsed');
+  openBtn.style.display = sb.classList.contains('collapsed') ? 'inline-flex' : 'none';
+}
+
+function showView(name) {
+  activeView = name;
+  ['home','models','monitor','tasks'].forEach(v => {
+    document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
+  });
+  document.querySelectorAll('.nav-item').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === name);
+  });
+  if (name === 'tasks') refreshTasks();
+  if (name === 'models') refreshModels();
+  if (name === 'monitor') refreshGpus();
+}
+
+function renderHistory() {
+  const list = document.getElementById('historyList');
+  list.innerHTML = '';
+  if (!sessions.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'padding:8px 10px;font-size:12px;color:var(--subtle)';
+    empty.textContent = i18n('no_creations');
+    list.appendChild(empty);
+    return;
+  }
+  sessions.forEach(s => {
+    const btn = document.createElement('button');
+    btn.className = 'hist-item' + (s.id === activeSessionId ? ' active' : '');
+    btn.type = 'button';
+    btn.addEventListener('click', () => openSession(s.id));
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 't';
+    titleSpan.textContent = s.title;
+    const countEl = document.createElement('small');
+    countEl.textContent = String(s.turns ? s.turns.length : 0);
+    btn.appendChild(titleSpan);
+    btn.appendChild(countEl);
+    list.appendChild(btn);
+  });
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function safeOutputUrl(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.startsWith('/v1/outputs/')) return null;
+  if (rawPath.includes('..') || rawPath.includes('\\')) return null;
+  return API_BASE + rawPath;
+}
+
+async function downloadPng(fullUrl, filename) {
+  try {
+    const res = await fetch(fullUrl);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename || 'felsic-image.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  } catch (e) {
+    window.open(fullUrl, '_blank', 'noopener');
+  }
+}
+
+function newSession() {
+  activeSessionId = null;
+  document.getElementById('stream').innerHTML = '';
+  document.getElementById('stream').classList.add('hidden');
+  document.getElementById('hero').classList.remove('hidden');
+  document.getElementById('hintLine').classList.remove('hidden');
+  document.getElementById('centerStage').classList.remove('has-messages');
+  document.getElementById('topTitle').textContent = i18n('top_new');
+  document.getElementById('promptInput').value = '';
+  renderHistory();
+  showView('home');
+}
+
+function openSession(id) {
+  const s = sessions.find(x => x.id === id);
+  if (!s) return;
+  activeSessionId = id;
+  const stream = document.getElementById('stream');
+  stream.innerHTML = '';
+  document.getElementById('hero').classList.add('hidden');
+  document.getElementById('hintLine').classList.add('hidden');
+  stream.classList.remove('hidden');
+  document.getElementById('centerStage').classList.add('has-messages');
+  document.getElementById('topTitle').textContent = s.title;
+
+  (s.turns || []).forEach(t => {
+    if (!t || typeof t !== 'object') return;
+    const el = document.createElement('div');
+    el.className = 'turn';
+    const u = document.createElement('div');
+    u.className = 'bubble-user';
+    u.textContent = typeof t.prompt === 'string' ? t.prompt : '';
+    el.appendChild(u);
+
+    let rendered = false;
+    if (t.kind === 'image' && t.output_url) {
+      const fullUrl = safeOutputUrl(t.output_url);
+      if (fullUrl) {
+        const card = document.createElement('div');
+        card.className = 'media-card';
+        const img = document.createElement('img');
+        img.src = fullUrl;
+        img.alt = 'Generated image';
+        const metaRow = document.createElement('div');
+        metaRow.className = 'media-meta';
+        const labelSpan = document.createElement('span');
+        const elapsed = Number(t.elapsed_ms);
+        labelSpan.textContent = (Number.isFinite(elapsed) && elapsed > 0)
+          ? `Klein 9B · ${(elapsed / 1000).toFixed(1)}s`
+          : 'Klein 9B';
+        const dl = document.createElement('a');
+        dl.href = fullUrl;
+        dl.download = 'felsic-image.png';
+        dl.style.cssText = 'color:var(--cyan);text-decoration:none';
+        dl.textContent = i18n('save_png');
+        dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
+        metaRow.appendChild(labelSpan);
+        metaRow.appendChild(dl);
+        card.appendChild(img);
+        card.appendChild(metaRow);
+        el.appendChild(card);
+        rendered = true;
+      }
+    } else if (t.kind === 'chat' && t.reply) {
+      const b = document.createElement('div');
+      b.className = t.error ? 'bubble-err' : 'bubble-bot';
+      b.textContent = t.reply;
+      el.appendChild(b);
+      rendered = true;
+    }
+
+    if (!rendered) {
+      const b = document.createElement('div');
+      b.className = 'bubble-err';
+      b.textContent = t.error || (t.kind === 'image' ? 'Image unavailable or render interrupted.' : 'No reply saved for this turn.');
+      el.appendChild(b);
+    }
+    stream.appendChild(el);
+  });
+  stream.scrollTop = stream.scrollHeight;
+  renderHistory();
+  showView('home');
+}
+
+function getOrCreateSession(firstPrompt) {
+  let s = sessions.find(x => x.id === activeSessionId);
+  if (!s) {
+    const shortTitle = firstPrompt.slice(0, 32) + (firstPrompt.length > 32 ? '…' : '');
+    s = { id: 's_' + Date.now(), title: shortTitle, turns: [] };
+    sessions.unshift(s);
+    activeSessionId = s.id;
+    document.getElementById('topTitle').textContent = shortTitle;
+  }
+  return s;
+}
+
+function toggleAdv() {
+  const d = document.getElementById('advDrawer');
+  const b = document.getElementById('advBtn');
+  d.classList.toggle('hidden');
+  b.classList.toggle('open', !d.classList.contains('hidden'));
+}
+
+function applyPreset() {
+  const [w, h] = document.getElementById('presetSelect').value.split('x');
+  document.getElementById('optW').value = w;
+  document.getElementById('optH').value = h;
+}
+
+function updateModelSub() {
+  const expert = document.body.classList.contains('expert');
+  if (taskMode === 'image') {
+    document.getElementById('modelSub').textContent = expert
+      ? 'Flux.2 Q4_0 · Media GPU'
+      : i18n('sub_image');
+  } else {
+    document.getElementById('modelSub').textContent = expert
+      ? 'Strata HTTP bridge · LLM GPU'
+      : (modelState.strata ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
+  }
+}
+
+function setTaskMode(m) {
+  taskMode = m;
+  const isImg = m === 'image';
+  document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active' : '');
+  document.getElementById('pillChat').className = 'chip ' + (!isImg ? 'chat-active' : '');
+  document.getElementById('presetSelect').classList.toggle('hidden', !isImg);
+  document.getElementById('advBtn').classList.toggle('hidden', !isImg);
+  if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
+
+  document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : i18n('chat_chip');
+  document.getElementById('heroSub').textContent = isImg ? i18n('hero_image') : i18n('hero_chat');
+  document.getElementById('promptInput').placeholder = isImg ? i18n('ph_image') : i18n('ph_chat');
+  updateModelSub();
+  updateModelChip();
+}
+
+function updateModelChip() {
+  const chip = document.getElementById('modelStatus');
+  if (taskMode === 'image') {
+    chip.textContent = modelState.klein ? i18n('st_ready') : i18n('st_setup');
+    chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
+  } else {
+    chip.textContent = modelState.strata ? i18n('st_connected') : i18n('st_not_connected');
+    chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
+  }
+}
+
+function onComposerKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    submitPrompt();
+  }
+}
+
+function fmtGiB(bytes) { return (bytes / (1024 ** 3)).toFixed(1) + ' GiB'; }
+
+async function submitPrompt() {
+  const input = document.getElementById('promptInput');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+
+  const s = getOrCreateSession(text);
+  document.getElementById('hero').classList.add('hidden');
+  document.getElementById('hintLine').classList.add('hidden');
+  const stream = document.getElementById('stream');
+  stream.classList.remove('hidden');
+  document.getElementById('centerStage').classList.add('has-messages');
+
+  const turnEl = document.createElement('div');
+  turnEl.className = 'turn';
+  const u = document.createElement('div');
+  u.className = 'bubble-user';
+  u.textContent = text;
+  turnEl.appendChild(u);
+  stream.appendChild(turnEl);
+  stream.scrollTop = stream.scrollHeight;
+
+  if (taskMode === 'image') {
+    await runImageTurn(s, turnEl, text);
+  } else {
+    await runChatTurn(s, turnEl, text);
+  }
+  renderHistory();
+}
+
+async function runImageTurn(session, turnEl, prompt) {
+  const record = { kind: 'image', prompt };
+  session.turns.push(record);
+  saveSessions();
+
+  const card = document.createElement('div');
+  card.className = 'media-card';
+  card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n('creating_img'))}</span></div>`;
+  turnEl.appendChild(card);
+
+  const payload = {
+    model: 'klein-9b',
+    prompt,
+    width: parseInt(document.getElementById('optW').value, 10) || 512,
+    height: parseInt(document.getElementById('optH').value, 10) || 512,
+    steps: parseInt(document.getElementById('optSteps').value, 10) || 4,
+    seed: parseInt(document.getElementById('optSeed').value, 10) || 42
+  };
+
+  let r, job;
+  try {
+    r = await fetch(API_BASE + '/v1/images/generations', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    job = await r.json();
+  } catch (e) {
+    record.error = 'Local engine unreachable.';
+    saveSessions();
+    const errEl = document.createElement('div');
+    errEl.className = 'bubble-err';
+    errEl.textContent = record.error;
+    card.replaceWith(errEl);
+    return;
+  }
+
+  if (!r.ok) {
+    const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
+      ? i18n('split_err')
+      : (job.message || job.error || i18n('start_err'));
+    record.error = friendly;
+    saveSessions();
+    const errEl = document.createElement('div');
+    errEl.className = 'bubble-err';
+    errEl.textContent = friendly;
+    card.replaceWith(errEl);
+    return;
+  }
+
+  const stream = document.getElementById('stream');
+  let pollFailures = 0;
+  const maxPollFailures = 10;
+  const timer = setInterval(async () => {
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs/' + job.id);
+      if (!jr.ok) throw new Error('HTTP ' + jr.status);
+      const j = await jr.json();
+      pollFailures = 0;
+      if (j.status === 'completed') {
+        clearInterval(timer);
+        record.output_url = j.output_url;
+        record.elapsed_ms = j.elapsed_ms;
+        saveSessions();
+        const fullUrl = safeOutputUrl(j.output_url);
+        if (fullUrl) {
+          const safeUrl = escapeHtml(fullUrl);
+          const expert = document.body.classList.contains('expert');
+          const elapsed = Number(j.elapsed_ms);
+          const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
+          const label = expert
+            ? (timeStr ? `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)}`)
+            : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
+          card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
+            <div class="media-meta"><span>${label}</span>
+            <a href="${safeUrl}" download="felsic-image.png" style="color:var(--cyan);text-decoration:none">${escapeHtml(i18n('save_png'))}</a></div>`;
+          const dlLink = card.querySelector('a[download]');
+          if (dlLink) dlLink.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
+        } else {
+          const errEl = document.createElement('div');
+          errEl.className = 'bubble-err';
+          errEl.textContent = 'Invalid output path returned by daemon.';
+          card.replaceWith(errEl);
+        }
+        stream.scrollTop = stream.scrollHeight;
+        refreshGpus();
+      } else if (j.status === 'failed' || j.status === 'rejected') {
+        clearInterval(timer);
+        record.error = j.message || 'Generation failed.';
+        saveSessions();
+        const errEl = document.createElement('div');
+        errEl.className = 'bubble-err';
+        errEl.textContent = record.error;
+        card.replaceWith(errEl);
+        refreshGpus();
+      }
+    } catch (e) {
+      pollFailures += 1;
+      if (pollFailures >= maxPollFailures) {
+        clearInterval(timer);
+        record.error = 'Lost connection to local engine while rendering.';
+        saveSessions();
+        const errEl = document.createElement('div');
+        errEl.className = 'bubble-err';
+        errEl.textContent = record.error;
+        card.replaceWith(errEl);
+      }
+    }
+  }, 850);
+}
+
+async function runChatTurn(session, turnEl, text) {
+  const record = { kind: 'chat', prompt: text };
+  session.turns.push(record);
+
+  const b = document.createElement('div');
+  b.className = 'bubble-bot';
+  b.style.color = 'var(--muted)';
+  b.textContent = i18n('thinking');
+  turnEl.appendChild(b);
+
+  try {
+    const r = await fetch(API_BASE + '/v1/chat/completions', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ model: 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
+    });
+    if (r.ok && !modelState.strata) {
+      modelState.strata = true;
+      updateModelSub();
+      updateModelChip();
+    } else if (r.status === 503 && modelState.strata) {
+      modelState.strata = false;
+      updateModelSub();
+      updateModelChip();
+    }
+    const txt = await r.text();
+    if (!r.ok) {
+      let friendly = 'Request failed (HTTP ' + r.status + ').';
+      try {
+        const j = JSON.parse(txt);
+        if (j && j.error) {
+          const errStr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
+          friendly = errStr + (j.hint ? ' — ' + j.hint : '');
+        }
+      } catch (e) {
+        if (txt && txt.trim()) friendly = txt.slice(0, 240);
+      }
+      b.className = 'bubble-err';
+      b.style.color = '';
+      b.textContent = friendly;
+      record.error = friendly;
+    } else {
+      b.style.color = '';
+      let reply = txt;
+      try {
+        const j = JSON.parse(txt);
+        const rawContent = j && j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : null;
+        if (typeof rawContent === 'string') {
+          reply = rawContent;
+        } else if (Array.isArray(rawContent)) {
+          reply = rawContent.map(p => (p && typeof p.text === 'string') ? p.text : '').filter(Boolean).join('\n') || JSON.stringify(rawContent);
+        } else if (rawContent !== null && rawContent !== undefined) {
+          reply = JSON.stringify(rawContent);
+        }
+      } catch (e) {}
+      b.textContent = reply;
+      record.reply = reply;
+    }
+  } catch (e) {
+    b.className = 'bubble-err';
+    b.style.color = '';
+    b.textContent = 'Local engine unreachable.';
+    record.error = b.textContent;
+  }
+  saveSessions();
+  document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
+}
+
+async function refreshGpus() {
+  try {
+    const r = await fetch(API_BASE + '/v1/system/gpus');
+    const data = await r.json();
+    document.getElementById('offlineBanner').classList.add('hidden');
+    gpuMode = data.mode;
+    updateGpuModeButtons();
+
+    if (!data.gpus.length) {
+      document.getElementById('sbGpuTitle').textContent = 'No CUDA GPU';
+      document.getElementById('sbGpuSub').textContent = 'CPU fallback mode';
+      document.getElementById('sbDot').className = 'dot off';
+      document.getElementById('gpuGrid').innerHTML = '<div class="card">No CUDA devices detected.</div>';
+      return;
+    }
+
+    document.getElementById('sbDot').className = 'dot';
+    document.getElementById('sbGpuTitle').textContent = data.gpus.length >= 2 ? `Dual-GPU · ${gpuMode}` : data.gpus[0].name;
+    document.getElementById('sbGpuSub').textContent = data.gpus.map(g => `GPU ${g.index}: ${fmtGiB(g.free_vram_bytes)} free`).join(' · ');
+
+    document.getElementById('gpuGrid').innerHTML = data.gpus.map(g => {
+      const used = Math.max(0, g.total_vram_bytes - g.free_vram_bytes) + g.leased_vram_bytes;
+      const pct = Math.min(100, (used / Math.max(1, g.total_vram_bytes)) * 100);
+      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? i18n('role_chat') : i18n('role_media')) : i18n('role_shared');
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3>GPU ${g.index} · ${role}</h3>
+          <span class="badge">${fmtGiB(g.free_vram_bytes)} free</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${escapeHtml(g.name)}</div>
+        <div class="vram-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--subtle)">
+          <span>Total: ${fmtGiB(g.total_vram_bytes)}</span>
+          <span>Leased: ${fmtGiB(g.leased_vram_bytes)}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    document.getElementById('offlineBanner').classList.remove('hidden');
+  }
+}
+
+async function toggleGpuMode() {
+  const next = gpuMode === 'cross' ? 'split' : 'cross';
+  await fetch(API_BASE + '/v1/system/mode', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode: next})
+  });
+  refreshGpus();
+}
+
+async function refreshModels() {
+  try {
+    const r = await fetch(API_BASE + '/v1/models');
+    const data = await r.json();
+    const list = Array.isArray(data.data) ? data.data : [];
+    const strataEntry = list.find(m => m && m.id === 'strata-llm');
+    const kleinEntry = list.find(m => m && m.id === 'klein-9b');
+    modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
+    modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
+    updateModelSub();
+    updateModelChip();
+
+    const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
+    const strataState = strataAdapter.state || (modelState.strata ? 'connected' : 'not_installed');
+    const rawInstallUrl = strataAdapter.install_url || 'https://github.com/cobra91/Strata-DualGPU/releases';
+    const installUrl = (typeof rawInstallUrl === 'string' && rawInstallUrl.startsWith('https://'))
+      ? rawInstallUrl
+      : 'https://github.com/cobra91/Strata-DualGPU/releases';
+    const strataDesc = modelState.strata
+      ? i18n('strata_desc_connected')
+      : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
+
+    const labels = {
+      'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
+      'klein-9b': { title: 'Klein 9B (Image)', desc: modelState.klein ? 'Ready to generate images locally.' : 'Configure sd-cli and Klein 9B model paths.' },
+      'h3': { title: 'H3 (Video)', desc: 'Planned in a future release (Issue #7).' }
+    };
+    const grid = document.getElementById('modelsGrid');
+    grid.innerHTML = list.map(m => {
+      const ok = (m.status === 'ready' || m.status === 'attached');
+      const info = labels[m.id] || { title: m.id, desc: m.kind };
+      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('st_not_connected'));
+      let actionHtml = '';
+      if (m.id === 'strata-llm' && !modelState.strata) {
+        if (strataState === 'binary_ready') {
+          actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+            <button type="button" class="pill-btn active" id="strataConnectBtn">${escapeHtml(i18n('strata_connect_btn'))}</button>
+            <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+          </div>`;
+        } else {
+          actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <a class="pill-btn active" href="${escapeHtml(installUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">${escapeHtml(i18n('strata_install_btn'))}</a>
+            <button type="button" class="pill-btn" id="strataConnectBtn">${escapeHtml(i18n('strata_detect_btn'))}</button>
+            <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+          </div>`;
+        }
+      }
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3>${escapeHtml(info.title)}</h3>
+          <span class="badge ${ok ? 'completed' : ''}">${escapeHtml(pillLabel)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(info.desc)}</div>
+        ${actionHtml}
+      </div>`;
+    }).join('');
+    const connectBtn = document.getElementById('strataConnectBtn');
+    if (connectBtn) {
+      connectBtn.addEventListener('click', connectStrata);
+    }
+  } catch (e) {}
+}
+
+async function connectStrata() {
+  const btn = document.getElementById('strataConnectBtn');
+  const msg = document.getElementById('strataActionMsg');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = i18n('strata_connecting');
+  try {
+    const r = await fetch(API_BASE + '/v1/strata/connect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    });
+    if (r.ok && r.status === 200) {
+      await refreshModels();
+    } else if (r.status === 503) {
+      if (msg) msg.textContent = i18n('strata_desc_binary');
+    } else {
+      if (msg) msg.textContent = i18n('strata_not_found');
+    }
+  } catch (e) {
+    if (msg) msg.textContent = i18n('strata_not_found');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshTasks() {
+  try {
+    const r = await fetch(API_BASE + '/v1/jobs');
+    const data = await r.json();
+    const body = document.getElementById('tasksBody');
+    body.innerHTML = '';
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    if (!jobs.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.style.color = 'var(--muted)';
+      td.textContent = 'No tasks yet.';
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    jobs.slice().reverse().forEach(j => {
+      const tr = document.createElement('tr');
+      const cells = [
+        '#' + (j.id ?? ''),
+        String(j.kind ?? ''),
+        String(j.model_id ?? ''),
+        String(j.gpu_index ?? ''),
+      ];
+      cells.forEach(val => {
+        const td = document.createElement('td');
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+      const tdStatus = document.createElement('td');
+      const badge = document.createElement('span');
+      const st = String(j.status ?? 'unknown');
+      badge.className = 'badge ' + st.replace(/[^a-z_-]/gi, '');
+      badge.textContent = st;
+      tdStatus.appendChild(badge);
+      tr.appendChild(tdStatus);
+
+      const tdTime = document.createElement('td');
+      const ms = Number(j.elapsed_ms);
+      tdTime.textContent = (Number.isFinite(ms) && ms > 0) ? (ms / 1000).toFixed(2) + 's' : '—';
+      tr.appendChild(tdTime);
+
+      const tdMsg = document.createElement('td');
+      tdMsg.textContent = String(j.message ?? '');
+      tr.appendChild(tdMsg);
+
+      body.appendChild(tr);
+    });
+  } catch (e) {}
+}
+
+function bindEvents() {
+  const on = (id, ev, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(ev, fn);
+    else console.warn('[Felsic] bindEvents: missing element #' + id);
+  };
+  on('brandHome', 'click', e => { e.preventDefault(); showView('home'); });
+  on('closeSbBtn', 'click', toggleSidebar);
+  on('openSbBtn', 'click', toggleSidebar);
+  on('newSessionBtn', 'click', newSession);
+  on('sbGpuCard', 'click', () => showView('monitor'));
+  on('expertSwitch', 'click', toggleExpertMode);
+  on('gpuModePill', 'click', toggleGpuMode);
+  on('monitorModeBtn', 'click', toggleGpuMode);
+  on('advBtn', 'click', toggleAdv);
+  on('promptInput', 'keydown', onComposerKey);
+  on('pillImage', 'click', () => setTaskMode('image'));
+  on('pillChat', 'click', () => setTaskMode('chat'));
+  on('presetSelect', 'change', applyPreset);
+  on('sendBtn', 'click', submitPrompt);
+  on('langSelect', 'change', e => applyLanguage(e.target.value));
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    btn.addEventListener('click', () => showView(btn.dataset.view));
+  });
+  document.querySelectorAll('img[data-logo]').forEach(img => {
+    img.addEventListener('error', () => { img.style.display = 'none'; });
+    if (img.complete && img.naturalWidth === 0) img.style.display = 'none';
+  });
+}
+
+bindEvents();
+loadState();
+let initLang = 'en';
+try {
+  const saved = localStorage.getItem(LANG_KEY);
+  if (saved && I18N[saved]) initLang = saved;
+  else {
+    const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+    if (I18N[nav]) initLang = nav;
+  }
+} catch (e) {}
+applyLanguage(initLang);
+refreshGpus();
+refreshModels();
+setInterval(refreshGpus, 3000);
