@@ -47,3 +47,9 @@ Single source of truth for any AI agent or contributor working on **Felsic** (`c
 
 ## 5. Never Commit
 - Model weights (`*.gguf`, `*.safetensors`, `*.bin`, `*.pt`, `*.pth`, `models/`), secrets, tokens, or build artifacts (`build/`).
+
+## 6. Pre-PR Quality Gate & Review Policy
+- **UI sync**: never regenerate `core/include/felsic/studio_ui.hpp` with ad-hoc inline commands. Always run **`tools/sync-ui.ps1`** (Windows) or **`tools/sync-ui.sh`** (Linux) to guarantee the full copyright header, UTF-8 without BOM, and `/assets/felsic-logo.png`.
+- **CUDA kernels**: every new kernel PR must include nominal + edge-case parity tests (odd sizes, tail-warp, masked dims, non-zero mean offsets for normalizations) with labelled `std::cout` lines and verified `0 B stack / 0 B spills`.
+- **Scripts (`tools/`)**: verify every computed path (`Split-Path`, `dirname`) and error-handling branch (null HTTP response, explicit status codes rather than accepting `404` as a security-guard pass) before opening a PR.
+- **Merge discipline**: address every `critical` and `warning` finding before merge. Future optimization suggestions (e.g., shared-memory tiling variants) belong in follow-up issues rather than blocking already-correct v1 PRs.
