@@ -111,6 +111,10 @@ add_test(NAME felsic_image_scheduler_tests COMMAND felsic_image_scheduler_test)
     target_link_libraries(felsic_omni_attn_test PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_omni_attn_parity COMMAND felsic_omni_attn_test)
 
+    add_executable(felsic_les_ring_test tests/les_ring_test.cpp)
+    target_link_libraries(felsic_les_ring_test PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_les_ring_parity COMMAND felsic_les_ring_test)
+
     add_executable(felsic_kquant_bench tests/kquant_bench.cpp)
     target_link_libraries(felsic_kquant_bench PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_kquant_parity COMMAND felsic_kquant_bench)
