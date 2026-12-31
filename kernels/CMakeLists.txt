@@ -1,11 +1,38 @@
 # Copyright (c) 2026 cobra91. All rights reserved.
 # Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
 
-add_library(felsic_kernels STATIC
+set(FELSIC_KERNEL_SOURCES
   src/version.cpp
   src/omni_les.cpp
+)
+
+if(FELSIC_ENABLE_CUDA)
+  list(APPEND FELSIC_KERNEL_SOURCES
+    src/omni_ops.cu
+  )
+endif()
+
+add_library(felsic_kernels STATIC
+  ${FELSIC_KERNEL_SOURCES}
 )
 
 target_include_directories(felsic_kernels PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
+if(FELSIC_ENABLE_CUDA)
+  # Default to Ada (sm_89, RTX 4060 Ti) and Blackwell (sm_120, RTX 5080) when unset.
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "89;120" CACHE STRING "Target CUDA SM architectures" FORCE)
+  endif()
+  set_target_properties(felsic_kernels PROPERTIES
+    CUDA_STANDARD 17
+    CUDA_STANDARD_REQUIRED ON
+    CUDA_SEPARABLE_COMPILATION OFF
+  )
+  target_compile_definitions(felsic_kernels PUBLIC FELSIC_KERNELS_CUDA=1)
+  target_compile_options(felsic_kernels PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>
+  )
+  target_link_libraries(felsic_kernels PUBLIC CUDA::cudart)
+endif()

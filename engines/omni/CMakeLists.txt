@@ -13,3 +13,11 @@ target_include_directories(felsic_omni PUBLIC
 target_link_libraries(felsic_omni PUBLIC
   felsic_kernels
 )
+
+add_executable(felsic_omni_inspect
+  src/inspect_main.cpp
+)
+
+target_link_libraries(felsic_omni_inspect PRIVATE
+  felsic_omni
+)

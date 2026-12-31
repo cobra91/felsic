@@ -16,6 +16,9 @@ option(FELSIC_BUILD_TESTS "Build C++ unit tests" ON)
 find_package(Threads REQUIRED)
 
 if(FELSIC_ENABLE_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "89;120" CACHE STRING "Target CUDA SM architectures" FORCE)
+  endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
 endif()
@@ -75,10 +78,16 @@ add_executable(felsicd
 
 target_link_libraries(felsicd PRIVATE felsic_core)
 
-# 5. Unit Tests
+# 5. Unit Tests & CUDA Kernel Parity/Bench
 if(FELSIC_BUILD_TESTS)
   enable_testing()
   add_executable(felsic_tests tests/core_tests.cpp)
   target_link_libraries(felsic_tests PRIVATE felsic_core felsic_omni)
   add_test(NAME felsic_core_tests COMMAND felsic_tests)
+
+  if(FELSIC_ENABLE_CUDA)
+    add_executable(felsic_kernels_bench tests/kernels_bench.cpp)
+    target_link_libraries(felsic_kernels_bench PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_kernels_parity COMMAND felsic_kernels_bench)
+  endif()
 endif()
