@@ -229,6 +229,40 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {px.http_status, status_text_for(px.http_status), px.content_type, px.body};
   }
 
+  if (method == "GET" && path == "/v1/catalog") {
+    const auto devs = dm_.devices();
+    uint64_t avail_bytes = 0;
+    if (dm_.mode() == ExecutionMode::Split) {
+      for (const auto& d : devs) avail_bytes += d.total_vram_bytes;
+    } else if (!devs.empty()) {
+      for (const auto& d : devs) {
+        if (d.total_vram_bytes > avail_bytes) avail_bytes = d.total_vram_bytes;
+      }
+    }
+    const auto fits = [avail_bytes](uint64_t req_bytes) -> const char* {
+      return (avail_bytes >= req_bytes) ? "true" : "false";
+    };
+    std::ostringstream os;
+    os << "{\"object\":\"list\",\"mode\":\"" << DeviceManager::mode_to_string(dm_.mode())
+       << "\",\"available_vram_bytes\":" << avail_bytes << ",\"data\":["
+       << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"quant\":\"Q4_0\","
+       << "\"repo\":\"black-forest-labs/FLUX.2-klein-9B\","
+       << "\"estimated_bytes\":10980202972,\"fits_in_vram\":" << fits(10980202972ULL)
+       << ",\"status\":\"" << (media_.is_configured() ? "installed" : "not_installed") << "\"},"
+       << "{\"id\":\"minicpm-o-5.5-q3\",\"kind\":\"omni\",\"quant\":\"mix_q3gud_im\","
+       << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
+       << "\"estimated_bytes\":19001177984,\"fits_in_vram\":" << fits(19001177984ULL)
+       << ",\"status\":\"not_installed\"},"
+       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\","
+       << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
+       << "\"estimated_bytes\":24663487968,\"fits_in_vram\":" << fits(24663487968ULL)
+       << ",\"status\":\"not_installed\"},"
+       << "{\"id\":\"h3-video\",\"kind\":\"video\",\"quant\":\"planned\","
+       << "\"repo\":\"\",\"estimated_bytes\":0,\"fits_in_vram\":false,\"status\":\"planned_phase4\"}"
+       << "]}";
+    return {200, "OK", "application/json", os.str()};
+  }
+
   if (method == "GET" && path == "/v1/models") {
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
