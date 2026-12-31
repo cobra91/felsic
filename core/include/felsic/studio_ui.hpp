@@ -834,19 +834,20 @@ function gpuModeLabel(mode) {
 }
 
 function updateGpuModeButtons() {
+  const isDualGpu = gpuCount >= 2;
   const label = gpuModeLabel(gpuMode);
   const title = (gpuMode === 'cross' ? i18n('mode_cross_desc') : i18n('mode_split_desc')) + ' ' + i18n('click_switch');
   const pill = document.getElementById('gpuModePill');
   if (pill) {
     pill.textContent = label;
     pill.title = title;
-    pill.className = 'pill ' + gpuMode + ' expert-only';
+    pill.className = 'pill ' + gpuMode + ' expert-only' + (isDualGpu ? '' : ' hidden');
   }
   const mBtn = document.getElementById('monitorModeBtn');
   if (mBtn) {
     mBtn.textContent = label;
     mBtn.title = title;
-    mBtn.className = 'pill ' + gpuMode;
+    mBtn.className = 'pill ' + gpuMode + (isDualGpu ? '' : ' hidden');
   }
 }
 
@@ -914,6 +915,7 @@ function applyLanguage(lang) {
 
 let taskMode = 'image';
 let gpuMode = 'cross';
+let gpuCount = 0;
 let modelState = { strata: false, klein: false };
 let sessions = [];
 let activeSessionId = null;
@@ -1418,6 +1420,7 @@ async function refreshGpus() {
     const data = await r.json();
     document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
+    gpuCount = Array.isArray(data.gpus) ? data.gpus.length : 0;
     updateGpuModeButtons();
 
     if (!data.gpus.length) {
@@ -1455,6 +1458,7 @@ async function refreshGpus() {
 }
 
 async function toggleGpuMode() {
+  if (gpuCount < 2) return;
   const next = gpuMode === 'cross' ? 'split' : 'cross';
   await fetch(API_BASE + '/v1/system/mode', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode: next})
