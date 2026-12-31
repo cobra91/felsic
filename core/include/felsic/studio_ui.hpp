@@ -652,7 +652,7 @@ function applyLanguage(lang) {
     if (navMap[v]) btn.textContent = navIcon[v] + i18n(navMap[v]);
   });
   updateGpuModeButtons();
-  renderHistory();
+  if (activeSessionId && activeView === 'home') openSession(activeSessionId); else renderHistory();
   setTaskMode(taskMode);
 }
 
