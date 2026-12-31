@@ -50,6 +50,18 @@ window.FELSIC_LOCALES.fr = {
     strata_desc_missing: 'Strata n’est pas encore installé. Installez-le pour activer le chat local.',
     strata_connecting: 'Recherche de Strata…',
     strata_not_found: 'Aucun serveur Strata actif trouvé.',
+    models_sub: 'État en direct des modèles locaux détectés par Felsic sur cet ordinateur.',
+    klein_title: 'Klein 9B (Image)',
+    klein_desc_ready: 'Prêt à générer des images localement.',
+    klein_desc_missing: 'Modèle image non configuré. Utilisez Modèles → Découvrir pour le télécharger ou l’importer.',
+    h3_title: 'H3 (Vidéo)',
+    h3_desc: 'Génération vidéo locale prévue dans une prochaine version.',
+    send_title: 'Envoyer',
+    preset_fast: 'Carré (Rapide)',
+    preset_sharp: 'Carré (Net)',
+    preset_hd: 'Carré (HD)',
+    preset_land: 'Paysage',
+    preset_port: 'Portrait',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
 };
