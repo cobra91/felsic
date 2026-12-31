@@ -129,7 +129,10 @@ function applyLanguage(lang) {
     sel.setAttribute('aria-label', i18n('lang_label'));
   }
   setTxt('newSessionBtn', 'new_creation');
-  if (!activeSessionId) setTxt('topTitle', 'top_new');
+  if (typeof activeView !== 'undefined' && activeView === 'models') setTxt('topTitle', 'models');
+  else if (typeof activeView !== 'undefined' && activeView === 'tasks') setTxt('topTitle', 'tasks');
+  else if (typeof activeView !== 'undefined' && activeView === 'monitor') setTxt('topTitle', 'monitor');
+  else if (!activeSessionId) setTxt('topTitle', 'top_new');
   setTxt('heroTitle', 'hero_title');
   const hintEl = document.getElementById('hintLine');
   if (hintEl) hintEl.innerHTML = i18n('hint_line');
