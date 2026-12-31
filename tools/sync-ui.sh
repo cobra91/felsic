@@ -44,6 +44,6 @@ header = (
     'inline constexpr const char* kStudioHtml = R"FELSIC_UI('
 )
 footer = ')FELSIC_UI";\n} // namespace felsic::ui\n'
-dst.write_text(header + html + footer, encoding="utf-8", newline="\n")
+dst.write_bytes((header + html + footer).encode("utf-8"))
 print(f"[sync-ui] Synced {src} -> {dst} (UTF-8 no BOM, /assets/felsic-logo.png)")
 PY
