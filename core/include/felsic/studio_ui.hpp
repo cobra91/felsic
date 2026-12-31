@@ -1,6 +1,9 @@
-#pragma once
-// Auto-synced from desktop/ui/index.html (UTF-8 no BOM)
+// Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+// Auto-synced from desktop/ui/index.html (UTF-8 no BOM, daemon logo path /assets/felsic-logo.png).
+
+#pragma once
 
 namespace felsic::ui {
 inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
@@ -311,7 +314,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 <aside class="sidebar" id="sidebar">
   <div class="sb-top">
     <a class="brand" href="#home" onclick="showView('home');return false;">
-      <img src="felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
+      <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
       <strong>Felsic</strong>
     </a>
     <button class="icon-btn" title="Toggle sidebar" onclick="toggleSidebar()">&#9776;</button>
@@ -358,7 +361,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 
       <div class="center-stage" id="centerStage">
         <div class="hero" id="hero">
-          <img src="felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
+          <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
           <h1>What do you want to create?</h1>
           <p id="heroSub">Describe an image in plain words and press Enter.</p>
         </div>
@@ -894,6 +897,11 @@ async function runChatTurn(session, turnEl, text) {
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
       updateModelSub();
+      updateModelChip();
+    } else if (r.status === 503 && modelState.strata) {
+      modelState.strata = false;
+      updateModelSub();
+      updateModelChip();
     }
     const txt = await r.text();
     if (!r.ok) {

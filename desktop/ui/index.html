@@ -889,6 +889,11 @@ async function runChatTurn(session, turnEl, text) {
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
       updateModelSub();
+      updateModelChip();
+    } else if (r.status === 503 && modelState.strata) {
+      modelState.strata = false;
+      updateModelSub();
+      updateModelChip();
     }
     const txt = await r.text();
     if (!r.ok) {
