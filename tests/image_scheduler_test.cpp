@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
 
+#include "felsic/image/klein9b_loader.hpp"
 #include "felsic/image/klein9b_scheduler.hpp"
 #include "felsic/image/png_writer.hpp"
 #include "felsic/image/safetensors_reader.hpp"
@@ -86,6 +87,28 @@ int main() {
     if (st.tensors[0].name != "decoder.conv_in.weight" || st.tensors[0].dtype != "F32") return 1;
     if (st.tensors[0].shape.size() != 4 || st.tensors[0].shape[0] != 512) return 1;
     if (st.tensors[0].data_end != 589824 || st.data_offset != 8 + len) return 1;
+  }
+
+  // Optional real-model audit when local Klein 9B weights exist on this workstation
+  {
+    const std::string dit_path = R"(C:\Dev\router\sd_models\diffusion_models\flux-2-klein-9b-Q4_0.gguf)";
+    const std::string vae_path = R"(C:\Dev\router\sd_models\vae\ae.safetensors)";
+    std::error_code ec;
+    if (std::filesystem::exists(dit_path, ec)) {
+      const auto g = felsic::image::audit_klein9b_gguf(dit_path);
+      std::cout << "  [real_dit] ok=" << g.ok << " tensors=" << g.total_tensors
+                << " double=" << g.complete_double_blocks << "/8"
+                << " single=" << g.complete_single_blocks << "/24"
+                << " err=" << g.error << "\n";
+      if (!g.ok) return 1;
+    }
+    if (std::filesystem::exists(vae_path, ec)) {
+      const auto s = felsic::image::inspect_safetensors_header(vae_path);
+      std::cout << "  [real_vae] ok=" << s.ok << " tensors=" << s.tensors.size()
+                << " data_offset=" << s.data_offset
+                << " err=" << s.error << "\n";
+      if (!s.ok) return 1;
+    }
   }
 
   std::cout << "[PASS] klein9b FlowMatchEulerScheduler, PNG writer & SafeTensors reader tests (" << png.size() << " bytes)\n";
