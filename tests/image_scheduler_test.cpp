@@ -142,6 +142,17 @@ int main() {
     for (size_t i = 0; i < 4; ++i) {
       if (std::fabs(ry[i] - rx[i]) > 1e-6f) return 1;
     }
+
+    // Attention block with zero proj_out weights reduces to exact residual skip (y == x)
+    std::vector<float> aw(1 * 1, 0.0f), wn(4, 0.0f), wq(4, 0.0f), wk(4, 0.0f), wv(4, 0.0f), ay(4, 0.0f);
+    if (felsic::image::vae_attention_block_f32(rx.data(), 1, 2, 2, 1,
+                                               nullptr, nullptr, aw.data(), nullptr,
+                                               aw.data(), nullptr, aw.data(), nullptr,
+                                               aw.data(), nullptr, wn.data(), wq.data(), wk.data(), wv.data(),
+                                               ay.data()) != 0) return 1;
+    for (size_t i = 0; i < 4; ++i) {
+      if (std::fabs(ay[i] - rx[i]) > 1e-6f) return 1;
+    }
   }
 
   std::cout << "[PASS] klein9b FlowMatchEulerScheduler, PNG writer, SafeTensors reader & VAE ops tests (" << png.size() << " bytes)\n";

@@ -190,4 +190,84 @@ int vae_resnet_block_f32(const float* x,
   return 0;
 }
 
+int vae_attention_block_f32(const float* x,
+                            uint32_t channels,
+                            uint32_t height,
+                            uint32_t width,
+                            uint32_t num_groups,
+                            const float* norm_g, const float* norm_b,
+                            const float* q_w, const float* q_b,
+                            const float* k_w, const float* k_b,
+                            const float* v_w, const float* v_b,
+                            const float* proj_w, const float* proj_b,
+                            float* ws_norm,
+                            float* ws_q,
+                            float* ws_k,
+                            float* ws_v,
+                            float* y,
+                            float eps) noexcept {
+  if (!x || !q_w || !k_w || !v_w || !proj_w || !ws_norm || !ws_q || !ws_k || !ws_v || !y) return -1;
+  if (channels == 0 || height == 0 || width == 0 || num_groups == 0) return -1;
+
+  const size_t hw = static_cast<size_t>(height) * width;
+  const size_t total = static_cast<size_t>(channels) * hw;
+
+  group_norm_f32(x, norm_g, norm_b, ws_norm, channels, height, width, num_groups, eps);
+
+  auto conv1x1 = [&](const float* in_buf, const float* w, const float* b, float* out_buf) {
+    for (uint32_t oc = 0; oc < channels; ++oc) {
+      const float bias = b ? b[oc] : 0.0f;
+      for (size_t p = 0; p < hw; ++p) {
+        float acc = bias;
+        for (uint32_t ic = 0; ic < channels; ++ic) {
+          acc += in_buf[static_cast<size_t>(ic) * hw + p] * w[static_cast<size_t>(oc) * channels + ic];
+        }
+        out_buf[static_cast<size_t>(oc) * hw + p] = acc;
+      }
+    }
+  };
+
+  conv1x1(ws_norm, q_w, q_b, ws_q);
+  conv1x1(ws_norm, k_w, k_b, ws_k);
+  conv1x1(ws_norm, v_w, v_b, ws_v);
+
+  const float scale = 1.0f / std::sqrt(static_cast<float>(channels));
+  for (size_t i = 0; i < hw; ++i) {
+    float max_score = -1e30f;
+    for (size_t j = 0; j < hw; ++j) {
+      float dot = 0.0f;
+      for (uint32_t c = 0; c < channels; ++c) {
+        dot += ws_q[static_cast<size_t>(c) * hw + i] * ws_k[static_cast<size_t>(c) * hw + j];
+      }
+      const float s = dot * scale;
+      if (s > max_score) max_score = s;
+    }
+    float sum_exp = 0.0f;
+    for (uint32_t c = 0; c < channels; ++c) {
+      ws_norm[static_cast<size_t>(c) * hw + i] = 0.0f;
+    }
+    for (size_t j = 0; j < hw; ++j) {
+      float dot = 0.0f;
+      for (uint32_t c = 0; c < channels; ++c) {
+        dot += ws_q[static_cast<size_t>(c) * hw + i] * ws_k[static_cast<size_t>(c) * hw + j];
+      }
+      const float e = std::exp(dot * scale - max_score);
+      sum_exp += e;
+      for (uint32_t c = 0; c < channels; ++c) {
+        ws_norm[static_cast<size_t>(c) * hw + i] += e * ws_v[static_cast<size_t>(c) * hw + j];
+      }
+    }
+    const float inv = (sum_exp > 0.0f) ? (1.0f / sum_exp) : 0.0f;
+    for (uint32_t c = 0; c < channels; ++c) {
+      ws_norm[static_cast<size_t>(c) * hw + i] *= inv;
+    }
+  }
+
+  conv1x1(ws_norm, proj_w, proj_b, ws_q);
+  for (size_t i = 0; i < total; ++i) {
+    y[i] = x[i] + ws_q[i];
+  }
+  return 0;
+}
+
 } // namespace felsic::image

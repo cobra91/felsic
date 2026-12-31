@@ -63,4 +63,24 @@ int vae_resnet_block_f32(const float* x,
                          float* y,
                          float eps = 1e-6f) noexcept;
 
+// Executes Flux AutoencoderKL single-head spatial self-attention block (mid.attn_1):
+// GroupNorm -> 1x1 Q/K/V -> scaled dot-product attention over H*W tokens -> 1x1 proj_out + residual.
+// Scratch workspace ws_q/ws_k/ws_v/ws_norm must hold channels * height * width floats each.
+int vae_attention_block_f32(const float* x,
+                            uint32_t channels,
+                            uint32_t height,
+                            uint32_t width,
+                            uint32_t num_groups,
+                            const float* norm_g, const float* norm_b,
+                            const float* q_w, const float* q_b,
+                            const float* k_w, const float* k_b,
+                            const float* v_w, const float* v_b,
+                            const float* proj_w, const float* proj_b,
+                            float* ws_norm,
+                            float* ws_q,
+                            float* ws_k,
+                            float* ws_v,
+                            float* y,
+                            float eps = 1e-6f) noexcept;
+
 } // namespace felsic::image
