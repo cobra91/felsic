@@ -1,0 +1,49 @@
+// Copyright (c) 2026 cobra91. All rights reserved.
+// Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+
+#pragma once
+
+#include <cstdint>
+
+namespace felsic::kernels {
+
+static constexpr uint32_t kQk40 = 32;
+
+// Exact GGML Q4_0 wire block (18 bytes per 32 weights, little-endian).
+#pragma pack(push, 1)
+struct BlockQ4_0 {
+  uint16_t d;           // FP16 scale
+  uint8_t qs[kQk40 / 2];// 16 bytes (32 nibbles: low = 0..15, high = 16..31)
+};
+#pragma pack(pop)
+static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
+
+// CPU FP32 golden references
+void q4_0_gemv_ref_f32(const BlockQ4_0* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept;
+
+void adaln_modulate_ref_f32(const float* x, const float* shift, const float* scale, float* y,
+                            uint32_t rows, uint32_t dim, float eps = 1e-6f) noexcept;
+
+void qk_rmsnorm_bf16scale_ref_f32(const float* x, const uint16_t* bf16_scale, float* y,
+                                  uint32_t heads_total, uint32_t head_dim, float eps = 1e-6f) noexcept;
+
+void rope_apply_ref_f32(const float* x, const float* cos_tab, const float* sin_tab, float* y,
+                        uint32_t tokens, uint32_t heads, uint32_t head_dim) noexcept;
+
+#ifdef FELSIC_KERNELS_CUDA
+// Custom CUDA kernels for Klein 9B DiT (Source-Available — LICENSE-KERNELS).
+int launch_q4_0_gemv_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
+                         uint32_t rows, uint32_t cols, void* stream = nullptr) noexcept;
+
+int launch_adaln_modulate_f32(const float* d_x, const float* d_shift, const float* d_scale, float* d_y,
+                              uint32_t rows, uint32_t dim, float eps = 1e-6f, void* stream = nullptr) noexcept;
+
+int launch_qk_rmsnorm_bf16scale_f32(const float* d_x, const uint16_t* d_bf16_scale, float* d_y,
+                                    uint32_t heads_total, uint32_t head_dim, float eps = 1e-6f,
+                                    void* stream = nullptr) noexcept;
+
+int launch_rope_apply_f32(const float* d_x, const float* d_cos_tab, const float* d_sin_tab, float* d_y,
+                          uint32_t tokens, uint32_t heads, uint32_t head_dim, void* stream = nullptr) noexcept;
+#endif
+
+} // namespace felsic::kernels
