@@ -103,7 +103,8 @@ float bf16_to_f32_scalar(uint16_t b) noexcept {
 
 } // namespace
 
-Klein9BDitRunner::Klein9BDitRunner(std::string gguf_path) : path_(std::move(gguf_path)) {}
+Klein9BDitRunner::Klein9BDitRunner(std::string gguf_path, int gpu_index)
+    : path_(std::move(gguf_path)), gpu_index_(gpu_index >= 0 ? gpu_index : 0) {}
 
 Klein9BDitRunner::~Klein9BDitRunner() {
   release_cache();
@@ -112,7 +113,7 @@ Klein9BDitRunner::~Klein9BDitRunner() {
 void Klein9BDitRunner::release_cache() noexcept {
 #ifdef FELSIC_KERNELS_CUDA
   if (!q40_dev_cache_.empty()) {
-    (void)cudaSetDevice(0);
+    (void)cudaSetDevice(gpu_index_);
     for (auto& [_, ptr] : q40_dev_cache_) {
       if (ptr) cudaFree(ptr);
     }
@@ -145,7 +146,7 @@ bool Klein9BDitRunner::load(std::string& error) {
   }
 
 #ifdef FELSIC_KERNELS_CUDA
-  bool use_cuda = (cudaSetDevice(0) == cudaSuccess);
+  bool use_cuda = (cudaSetDevice(gpu_index_) == cudaSuccess);
 #else
   bool use_cuda = false;
 #endif
@@ -259,7 +260,7 @@ bool Klein9BDitRunner::run_q40_linear(const std::string& name,
 #ifdef FELSIC_KERNELS_CUDA
   const auto dit = q40_dev_cache_.find(name);
   if (dit != q40_dev_cache_.end() && dit->second != nullptr) {
-    if (cudaSetDevice(0) == cudaSuccess) {
+    if (cudaSetDevice(gpu_index_) == cudaSuccess) {
       float *d_x = nullptr, *d_y = nullptr;
       const size_t x_bytes = static_cast<size_t>(tokens) * in_dim * sizeof(float);
       const size_t y_bytes = static_cast<size_t>(tokens) * out_dim * sizeof(float);
@@ -350,7 +351,7 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
   float *d_x = nullptr, *d_y = nullptr, *d_jq = nullptr, *d_jk = nullptr, *d_jv = nullptr;
   float *d_jqr = nullptr, *d_jkr = nullptr, *d_ja = nullptr, *d_cos = nullptr, *d_sin = nullptr;
   uint16_t* d_norm = nullptr;
-  const bool use_gpu_ops = cuda_resident_ && (cudaSetDevice(0) == cudaSuccess) &&
+  const bool use_gpu_ops = cuda_resident_ && (cudaSetDevice(gpu_index_) == cudaSuccess) &&
       cudaMalloc(&d_x, static_cast<size_t>(S) * 16384u * sizeof(float)) == cudaSuccess &&
       cudaMalloc(&d_y, static_cast<size_t>(S) * 36864u * sizeof(float)) == cudaSuccess &&
       cudaMalloc(&d_jq, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&

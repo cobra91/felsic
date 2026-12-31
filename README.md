@@ -135,7 +135,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [x] **Phase 0 — Foundations**: Repository layout, dual-zone licensing (`LICENSE` + `LICENSE-KERNELS`), brand identity, CMake CUDA build, `felsicd` GPU probe & `split`/`cross` scheduler skeleton.
 - [x] **Phase 1 — Testable POC Daemon & Native Desktop App**: Submodule aligned on `Niko1221/Strata` `v0.2.47` (`cobra91/Strata-DualGPU`), thread-safe VRAM leases, `StrataBridge` HTTP proxy, async `Klein 9B` POC adapter pinned to Media GPU, calm beginner-friendly **Tauri v2 Desktop App** (`felsic-studio.exe`, `3.63 MiB`, Windows & Linux), CTest suite, and `.ps1`/`.sh` build/launch scripts.
 - [ ] **Phase 2 — `MiniCPM-o 5.5` Custom Omni Engine (Priority #1)**: Native `35B-A3B` full-duplex engine (`engines/omni/`, `AGPL-3.0 + Sec. 7(b)`) + custom MoE / `LES 2.0` CUDA kernels strictly inside `kernels/` (`LICENSE-KERNELS`, zero MIT code).
-- [ ] **Phase 3 — Native Image Engine (`Klein 9B`)**: In-process C++/CUDA DiT/VAE pipeline (`engines/image/`) + custom kernels replacing the POC `sd-cli` adapter.
+- [x] **Phase 3 — Native Image Engine (`Klein 9B`)**: In-process C++/CUDA DiT/VAE pipeline (`engines/image/`) + custom kernels replacing the POC `sd-cli` adapter (performance optimizations tracked in #31).
 - [ ] **Phase 4 — Video (`H3`) & Full-Duplex Cross-Calls**: `H3` video pipeline (`engines/video/`) triggered inline from voice/text agent on `GPU 0` while rendering on `GPU 1`.
 
 ---

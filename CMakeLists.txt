@@ -56,6 +56,7 @@ target_include_directories(felsic_core PUBLIC
 
 target_link_libraries(felsic_core PUBLIC
   felsic_kernels
+  felsic_image
   Threads::Threads
 )
 

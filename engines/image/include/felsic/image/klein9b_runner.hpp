@@ -17,7 +17,7 @@ namespace felsic::image {
 // Reads real BF16 & Q4_0 tensors directly from flux-2-klein-9b-Q4_0.gguf.
 class Klein9BDitRunner {
 public:
-  explicit Klein9BDitRunner(std::string gguf_path);
+  explicit Klein9BDitRunner(std::string gguf_path, int gpu_index = 0);
   ~Klein9BDitRunner();
 
   Klein9BDitRunner(const Klein9BDitRunner&) = delete;
@@ -64,6 +64,7 @@ private:
                       std::string& error) const;
 
   std::string path_;
+  int gpu_index_ = 0;
   Klein9BGgufReport report_;
   std::unordered_map<std::string, std::vector<float>> bf16_cache_;
   std::unordered_map<std::string, std::vector<uint16_t>> bf16_u16_cache_;

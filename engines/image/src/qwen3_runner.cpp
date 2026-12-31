@@ -179,7 +179,8 @@ bool Qwen3Runner::run_linear(const std::string& name,
 bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
                                           std::vector<float>& out_cond_t_x_3h,
                                           std::string& error,
-                                          uint32_t max_layers) const {
+                                          uint32_t max_layers,
+                                          int gpu_index) const {
   if (!loader_.is_loaded()) { error = "qwen3_not_loaded"; return false; }
   if (token_ids.empty()) { error = "empty_token_ids"; return false; }
 
@@ -245,7 +246,8 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
   };
 
 #ifdef FELSIC_KERNELS_CUDA
-  const bool use_cuda = (cudaSetDevice(0) == cudaSuccess);
+  const int dev = gpu_index >= 0 ? gpu_index : 0;
+  const bool use_cuda = (cudaSetDevice(dev) == cudaSuccess);
   float* d_in = nullptr;
   float* d_out = nullptr;
   const uint32_t max_dim = std::max(H, FFN);

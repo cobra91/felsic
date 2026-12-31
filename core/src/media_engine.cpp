@@ -4,27 +4,23 @@
 
 #include "felsic/media_engine.hpp"
 
+#include "felsic/image/klein9b_runner.hpp"
+#include "felsic/image/klein9b_scheduler.hpp"
+#include "felsic/image/png_writer.hpp"
+#include "felsic/image/qwen3_loader.hpp"
+#include "felsic/image/qwen3_runner.hpp"
+#include "felsic/image/safetensors_reader.hpp"
+#include "felsic/image/vae_decoder.hpp"
 #include "felsic/json_utils.hpp"
 
-#include <cctype>
+#include <algorithm>
 #include <chrono>
-#include <cstdio>
+#include <cmath>
 #include <filesystem>
-#include <iostream>
+#include <fstream>
+#include <random>
 #include <sstream>
 #include <vector>
-
-#ifdef _WIN32
-  #ifndef WIN32_LEAN_AND_MEAN
-    #define WIN32_LEAN_AND_MEAN
-  #endif
-  #include <windows.h>
-#else
-  #include <cstring>
-  #include <sys/wait.h>
-  #include <unistd.h>
-  extern char** environ;
-#endif
 
 namespace felsic {
 
@@ -36,158 +32,97 @@ bool file_exists(const std::string& p) {
   return std::filesystem::exists(p, ec) && std::filesystem::is_regular_file(p, ec);
 }
 
-#ifdef _WIN32
-std::string quote_win_arg(const std::string& arg) {
-  if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) {
-    return arg;
+bool load_ae_bn_stats(const std::string& vae_path,
+                      std::vector<float>& out_mean,
+                      std::vector<float>& out_std,
+                      std::string& error) {
+  const auto sum = image::inspect_safetensors_header(vae_path);
+  if (!sum.ok) {
+    error = sum.error;
+    return false;
   }
-  std::string out = "\"";
-  size_t backslashes = 0;
-  for (char c : arg) {
-    if (c == '\\') {
-      ++backslashes;
-    } else if (c == '"') {
-      out.append(backslashes * 2 + 1, '\\');
-      out.push_back('"');
-      backslashes = 0;
-    } else {
-      out.append(backslashes, '\\');
-      out.push_back(c);
-      backslashes = 0;
-    }
+  const image::SafeTensorInfo* e_mean = nullptr;
+  const image::SafeTensorInfo* e_var = nullptr;
+  for (const auto& t : sum.tensors) {
+    if (t.name == "bn.running_mean" && t.dtype == "F32") e_mean = &t;
+    if (t.name == "bn.running_var" && t.dtype == "F32") e_var = &t;
   }
-  out.append(backslashes * 2, '\\');
-  out.push_back('"');
-  return out;
+  if (!e_mean || !e_var) {
+    error = "missing_bn_stats_in_ae";
+    return false;
+  }
+  constexpr uint64_t kExpected = 128ULL * sizeof(float);
+  if (e_mean->data_end < e_mean->data_begin || e_var->data_end < e_var->data_begin ||
+      (e_mean->data_end - e_mean->data_begin) != kExpected ||
+      (e_var->data_end - e_var->data_begin) != kExpected) {
+    error = "unexpected_bn_stats_size";
+    return false;
+  }
+  std::ifstream f(vae_path, std::ios::binary);
+  if (!f.is_open()) {
+    error = "cannot_open_vae_for_bn";
+    return false;
+  }
+  out_mean.resize(128);
+  std::vector<float> var(128);
+  f.seekg(static_cast<std::streamoff>(sum.data_offset + e_mean->data_begin), std::ios::beg);
+  f.read(reinterpret_cast<char*>(out_mean.data()), static_cast<std::streamsize>(kExpected));
+  f.seekg(static_cast<std::streamoff>(sum.data_offset + e_var->data_begin), std::ios::beg);
+  f.read(reinterpret_cast<char*>(var.data()), static_cast<std::streamsize>(kExpected));
+  if (!f.good()) {
+    error = "short_read_bn_stats";
+    return false;
+  }
+  out_std.resize(128);
+  for (size_t i = 0; i < 128; ++i) {
+    out_std[i] = std::sqrt(std::max(var[i], 0.0f) + 1e-4f);
+  }
+  return true;
 }
 
-std::string build_env_block_with_gpu(int gpu_index) {
-  std::vector<std::string> entries;
-  LPCH env_raw = GetEnvironmentStringsA();
-  if (env_raw) {
-    const char* p = env_raw;
-    while (*p != '\0') {
-      std::string entry(p);
-      p += entry.size() + 1;
-      auto starts_ci = [&entry](const char* key) {
-        const size_t n = std::strlen(key);
-        if (entry.size() < n) return false;
-        for (size_t i = 0; i < n; ++i) {
-          if (std::tolower(static_cast<unsigned char>(entry[i])) != std::tolower(static_cast<unsigned char>(key[i]))) {
-            return false;
-          }
-        }
-        return true;
-      };
-      if (starts_ci("CUDA_VISIBLE_DEVICES=") || starts_ci("CUDA_DEVICE_ORDER=")) {
-        continue;
+float flux2_empirical_mu(uint32_t steps, uint32_t img_seq_len) noexcept {
+  constexpr float a1 = 8.73809524e-05f;
+  constexpr float b1 = 1.89833333f;
+  constexpr float a2 = 0.00016927f;
+  constexpr float b2 = 0.45666666f;
+  if (img_seq_len > 4300u) return a2 * static_cast<float>(img_seq_len) + b2;
+  const float m200 = a2 * static_cast<float>(img_seq_len) + b2;
+  const float m10 = a1 * static_cast<float>(img_seq_len) + b1;
+  const float a = (m200 - m10) / 190.0f;
+  const float b = m200 - 200.0f * a;
+  return a * static_cast<float>(steps) + b;
+}
+
+std::vector<float> build_flux2_sigmas(uint32_t steps, uint32_t img_seq_len) {
+  const float mu = flux2_empirical_mu(steps, img_seq_len);
+  std::vector<float> sigmas;
+  sigmas.reserve(static_cast<size_t>(steps) + 1u);
+  const float emu = std::exp(mu);
+  for (uint32_t i = 0; i < steps; ++i) {
+    const float t = 1.0f - static_cast<float>(i) / static_cast<float>(steps);
+    const float s = (t >= 1.0f) ? 1.0f : (emu / (emu + (1.0f / t - 1.0f)));
+    sigmas.push_back(s);
+  }
+  sigmas.push_back(0.0f);
+  return sigmas;
+}
+
+void unpatchify_2x2(const float* patches, uint32_t ph, uint32_t pw, float* chw) noexcept {
+  constexpr uint32_t C = 32;
+  const uint32_t H = ph * 2u;
+  const uint32_t W = pw * 2u;
+  for (uint32_t py = 0; py < ph; ++py) {
+    for (uint32_t px = 0; px < pw; ++px) {
+      const float* p = patches + static_cast<size_t>(py * pw + px) * 128u;
+      for (uint32_t c = 0; c < C; ++c) {
+        chw[(static_cast<size_t>(c) * H + (py * 2u + 0u)) * W + (px * 2u + 0u)] = p[c * 4u + 0u];
+        chw[(static_cast<size_t>(c) * H + (py * 2u + 0u)) * W + (px * 2u + 1u)] = p[c * 4u + 1u];
+        chw[(static_cast<size_t>(c) * H + (py * 2u + 1u)) * W + (px * 2u + 0u)] = p[c * 4u + 2u];
+        chw[(static_cast<size_t>(c) * H + (py * 2u + 1u)) * W + (px * 2u + 1u)] = p[c * 4u + 3u];
       }
-      entries.push_back(std::move(entry));
     }
-    FreeEnvironmentStringsA(env_raw);
   }
-  entries.push_back("CUDA_DEVICE_ORDER=PCI_BUS_ID");
-  if (gpu_index >= 0) {
-    entries.push_back("CUDA_VISIBLE_DEVICES=" + std::to_string(gpu_index));
-  }
-  std::string block;
-  for (const auto& e : entries) {
-    block.append(e);
-    block.push_back('\0');
-  }
-  block.push_back('\0');
-  return block;
 }
-
-int run_process_with_gpu(const std::string& exe,
-                         const std::vector<std::string>& args,
-                         int gpu_index,
-                         const std::string& log_path) {
-  std::string cmdline = quote_win_arg(exe);
-  for (const auto& a : args) {
-    cmdline.push_back(' ');
-    cmdline += quote_win_arg(a);
-  }
-  std::string env_block = build_env_block_with_gpu(gpu_index);
-
-  SECURITY_ATTRIBUTES sa{};
-  sa.nLength = sizeof(sa);
-  sa.bInheritHandle = TRUE;
-  HANDLE hLog = CreateFileA(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa,
-                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-
-  STARTUPINFOA si{};
-  si.cb = sizeof(si);
-  if (hLog != INVALID_HANDLE_VALUE) {
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    si.hStdOutput = hLog;
-    si.hStdError = hLog;
-    si.hStdInput = nullptr;
-  }
-
-  std::string work_dir = std::filesystem::path(exe).parent_path().string();
-  PROCESS_INFORMATION pi{};
-  std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
-  mutable_cmd.push_back('\0');
-
-  BOOL ok = CreateProcessA(
-      exe.c_str(),
-      mutable_cmd.data(),
-      nullptr,
-      nullptr,
-      (hLog != INVALID_HANDLE_VALUE) ? TRUE : FALSE,
-      CREATE_NO_WINDOW,
-      env_block.data(),
-      work_dir.empty() ? nullptr : work_dir.c_str(),
-      &si,
-      &pi);
-
-  if (!ok) {
-    if (hLog != INVALID_HANDLE_VALUE) CloseHandle(hLog);
-    return -1;
-  }
-
-  WaitForSingleObject(pi.hProcess, INFINITE);
-  DWORD exit_code = 1;
-  GetExitCodeProcess(pi.hProcess, &exit_code);
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-  if (hLog != INVALID_HANDLE_VALUE) CloseHandle(hLog);
-  return static_cast<int>(exit_code);
-}
-#else
-int run_process_with_gpu(const std::string& exe,
-                         const std::vector<std::string>& args,
-                         int gpu_index,
-                         const std::string& log_path) {
-  pid_t pid = fork();
-  if (pid < 0) return -1;
-  if (pid == 0) {
-    setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID", 1);
-    if (gpu_index >= 0) {
-      const std::string idx = std::to_string(gpu_index);
-      setenv("CUDA_VISIBLE_DEVICES", idx.c_str(), 1);
-    }
-    FILE* f = std::fopen(log_path.c_str(), "wb");
-    if (f) {
-      dup2(fileno(f), STDOUT_FILENO);
-      dup2(fileno(f), STDERR_FILENO);
-      std::fclose(f);
-    }
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(exe.c_str()));
-    for (const auto& a : args) {
-      argv.push_back(const_cast<char*>(a.c_str()));
-    }
-    argv.push_back(nullptr);
-    execv(exe.c_str(), argv.data());
-    _exit(127);
-  }
-  int status = 0;
-  if (waitpid(pid, &status, 0) < 0) return -1;
-  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
-#endif
 
 } // namespace
 
@@ -202,19 +137,17 @@ MediaEngine::~MediaEngine() {
 }
 
 bool MediaEngine::is_configured() const noexcept {
-  return file_exists(cfg_.sd_cli_path) &&
-         file_exists(cfg_.klein_dit_path) &&
+  return file_exists(cfg_.klein_dit_path) &&
          file_exists(cfg_.klein_te_path) &&
          file_exists(cfg_.klein_vae_path);
 }
 
 std::string MediaEngine::status_json() const {
+  const std::string dit_name = std::filesystem::path(cfg_.klein_dit_path).filename().string();
   std::ostringstream os;
-  os << "{\"backend\":\"sd-cli (POC adapter before native kernels/)\""
+  os << "{\"backend\":\"native-klein9b (in-process C++/CUDA, zero sd-cli)\""
      << ",\"configured\":" << (is_configured() ? "true" : "false")
-     << ",\"sd_cli_path\":\"" << json::escape(cfg_.sd_cli_path) << "\""
-     << ",\"klein_dit_path\":\"" << json::escape(cfg_.klein_dit_path) << "\""
-     << ",\"output_dir\":\"" << json::escape(cfg_.output_dir) << "\"}";
+     << ",\"klein_dit_model\":\"" << json::escape(dit_name) << "\"}";
   return os.str();
 }
 
@@ -258,6 +191,11 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     sched_.update_job(task.job_id, JobStatus::Failed, "klein9b_backend_not_configured", "", 0);
     return;
   }
+  if (task.width < 64 || task.height < 64 || task.width > 2048 || task.height > 2048 ||
+      (task.width % 16) != 0 || (task.height % 16) != 0 || task.steps < 1 || task.steps > 100) {
+    sched_.update_job(task.job_id, JobStatus::Failed, "invalid_image_dimensions_or_steps", "", 0);
+    return;
+  }
 
   dm_.refresh_memory();
   const LeaseResult lease = dm_.acquire_lease(task.gpu_index, "klein-9b-job-" + std::to_string(task.job_id),
@@ -268,28 +206,97 @@ void MediaEngine::run_task(const ImageGenTask& task) {
   }
 
   const std::string out_name = "klein9b_job" + std::to_string(task.job_id) + ".png";
-  const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name);
-  const std::string log_path = out_path.string() + ".log";
+  std::error_code ec;
+  const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name, ec);
+  if (ec) {
+    dm_.release_lease(lease.lease_id);
+    sched_.update_job(task.job_id, JobStatus::Failed, "output_path_error", "", 0);
+    return;
+  }
 
-  sched_.update_job(task.job_id, JobStatus::Running, "generating_on_gpu_" + std::to_string(task.gpu_index));
-
-  std::vector<std::string> args = {
-      "--diffusion-model", cfg_.klein_dit_path,
-      "--vae", cfg_.klein_vae_path,
-      "--llm", cfg_.klein_te_path,
-      "--vae-format", "flux2",
-      "--cfg-scale", std::to_string(task.cfg_scale),
-      "--steps", std::to_string(task.steps),
-      "--vae-tiling",
-      "-W", std::to_string(task.width),
-      "-H", std::to_string(task.height),
-      "-s", std::to_string(task.seed),
-      "-p", task.prompt,
-      "-o", out_path.string()
-  };
-
+  sched_.update_job(task.job_id, JobStatus::Running, "generating_native_on_gpu_" + std::to_string(task.gpu_index));
   const auto t0 = std::chrono::steady_clock::now();
-  const int rc = run_process_with_gpu(cfg_.sd_cli_path, args, task.gpu_index, log_path);
+
+  std::string err;
+  bool ok = false;
+  do {
+    const uint32_t ph = static_cast<uint32_t>(task.height / 16);
+    const uint32_t pw = static_cast<uint32_t>(task.width / 16);
+    const uint32_t img_len = ph * pw;
+
+    // 1. Qwen3 prompt conditioning (full 36 layers, Flux.2 Klein 9B chat template)
+    image::Qwen3TextEncoderLoader qwen_loader;
+    if (!qwen_loader.load_gguf(cfg_.klein_te_path, err)) break;
+    const std::string wrapped =
+        "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    const auto ids = qwen_loader.encode(wrapped);
+    if (ids.empty()) {
+      err = "empty_prompt_tokens";
+      break;
+    }
+    const int dev = task.gpu_index >= 0 ? task.gpu_index : 0;
+    image::Qwen3Runner qwen(qwen_loader);
+    std::vector<float> cond;
+    if (!qwen.encode_conditioning_f32(ids, cond, err, 0, dev)) break;
+
+    // 2. Latent initialization + Klein 9B DiT denoising
+    std::mt19937 rng(static_cast<uint32_t>(task.seed));
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    std::vector<float> patches(static_cast<size_t>(img_len) * 128u);
+    for (auto& v : patches) v = nd(rng);
+
+    image::Klein9BDitRunner dit(cfg_.klein_dit_path, dev);
+    if (!dit.load(err)) break;
+
+    const auto sigmas = build_flux2_sigmas(static_cast<uint32_t>(task.steps), img_len);
+    std::vector<float> v_pred;
+    bool step_ok = true;
+    for (size_t s = 0; s + 1 < sigmas.size(); ++s) {
+      if (!dit.predict_velocity_f32(patches.data(), img_len, cond.data(), static_cast<uint32_t>(ids.size()),
+                                    sigmas[s], v_pred, err, 0, 0, ph, pw)) {
+        step_ok = false;
+        break;
+      }
+      if (image::FlowMatchEulerScheduler::step(patches.data(), v_pred.data(),
+                                               sigmas[s], sigmas[s + 1],
+                                               patches.size(), patches.data()) != 0) {
+        err = "euler_step_failed";
+        step_ok = false;
+        break;
+      }
+    }
+    dit.release_cache();
+    if (!step_ok) break;
+
+    // 3. Flux.2 BN denormalization + unpatchify + VAE decode + PNG write
+    std::vector<float> bn_mean, bn_std;
+    if (!load_ae_bn_stats(cfg_.klein_vae_path, bn_mean, bn_std, err)) break;
+    for (uint32_t i = 0; i < img_len; ++i) {
+      float* p = patches.data() + static_cast<size_t>(i) * 128u;
+      for (uint32_t ch = 0; ch < 128u; ++ch) {
+        p[ch] = p[ch] * bn_std[ch] + bn_mean[ch];
+      }
+    }
+    std::vector<float> chw(32u * (ph * 2u) * (pw * 2u), 0.0f);
+    unpatchify_2x2(patches.data(), ph, pw, chw.data());
+
+    image::FluxVaeDecoder vae;
+    if (!vae.load_safetensors(cfg_.klein_vae_path, err)) break;
+    std::vector<uint8_t> rgb;
+    uint32_t out_h = 0, out_w = 0;
+#ifdef FELSIC_KERNELS_CUDA
+    if (!vae.decode_to_rgb24_cuda(chw.data(), ph * 2u, pw * 2u, rgb, out_h, out_w, err,
+                                  task.gpu_index >= 0 ? task.gpu_index : 0)) break;
+#else
+    if (!vae.decode_to_rgb24(chw.data(), ph * 2u, pw * 2u, rgb, out_h, out_w, err)) break;
+#endif
+    if (!image::write_rgb_png(out_path.string(), rgb.data(), out_w, out_h)) {
+      err = "write_png_failed";
+      break;
+    }
+    ok = true;
+  } while (false);
+
   const auto t1 = std::chrono::steady_clock::now();
   const uint64_t elapsed_ms = static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
@@ -297,12 +304,10 @@ void MediaEngine::run_task(const ImageGenTask& task) {
   dm_.release_lease(lease.lease_id);
   dm_.refresh_memory();
 
-  if (rc == 0 && file_exists(out_path.string())) {
-    sched_.update_job(task.job_id, JobStatus::Completed, "image_generated", out_name, elapsed_ms);
+  if (ok && file_exists(out_path.string())) {
+    sched_.update_job(task.job_id, JobStatus::Completed, "image_generated_native", out_name, elapsed_ms);
   } else {
-    sched_.update_job(task.job_id, JobStatus::Failed,
-                      "sd_cli_failed_exit_" + std::to_string(rc) + " (see " + out_name + ".log)",
-                      "", elapsed_ms);
+    sched_.update_job(task.job_id, JobStatus::Failed, "native_klein9b_failed:" + err, "", elapsed_ms);
   }
 }
 

@@ -27,7 +27,8 @@ public:
   bool encode_conditioning_f32(const std::vector<int32_t>& token_ids,
                                std::vector<float>& out_cond_t_x_3h,
                                std::string& error,
-                               uint32_t max_layers = 0) const;
+                               uint32_t max_layers = 0,
+                               int gpu_index = 0) const;
 
 private:
   bool read_tensor_bytes(const std::string& name,
