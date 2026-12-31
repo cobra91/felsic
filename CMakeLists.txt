@@ -41,6 +41,9 @@ if(FELSIC_BUILD_STRATA)
   endif()
 endif()
 
+# 2b. Native C++ in-process Strata wrapper (AGPL-3.0 + Sec. 7(b))
+add_subdirectory(engines/llm)
+
 # 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, MediaEngine, HttpServer)
 add_library(felsic_core STATIC
   core/src/device_manager.cpp
@@ -57,6 +60,7 @@ target_include_directories(felsic_core PUBLIC
 target_link_libraries(felsic_core PUBLIC
   felsic_kernels
   felsic_image
+  felsic_llm
   Threads::Threads
 )
 
