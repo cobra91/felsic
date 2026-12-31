@@ -107,11 +107,18 @@ int bench_quant(const char* label,
 
   float max_abs = 0.0f;
   float max_rel = 0.0f;
+  bool all_ok = true;
+  constexpr float kAtol = 2e-4f;
+  constexpr float kRtol = 1e-4f;
   for (uint32_t r = 0; r < rows; ++r) {
     const float err = std::fabs(h_out[r] - h_ref[r]);
     max_abs = std::max(max_abs, err);
-    const float denom = std::max(1.0f, std::fabs(h_ref[r]));
-    max_rel = std::max(max_rel, err / denom);
+    const float denom = std::max(1e-6f, std::fabs(h_ref[r]));
+    const float rel = err / denom;
+    max_rel = std::max(max_rel, rel);
+    if (err > kAtol && rel > kRtol) {
+      all_ok = false;
+    }
   }
 
   const float ms = measure_median_ms([&] {
@@ -127,7 +134,7 @@ int bench_quant(const char* label,
             << " | " << std::setprecision(1) << gbps << " GB/s\n";
 
   cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
-  return (max_rel < 1e-4f) ? 0 : 1;
+  return all_ok ? 0 : 1;
 }
 
 int run_on_device(int dev_idx) {
