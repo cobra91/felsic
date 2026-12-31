@@ -3,6 +3,7 @@
 
 add_library(felsic_kernels STATIC
   src/version.cpp
+  src/omni_les.cpp
 )
 
 target_include_directories(felsic_kernels PUBLIC

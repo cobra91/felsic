@@ -4,10 +4,16 @@
 
 #include "felsic/device_manager.hpp"
 #include "felsic/json_utils.hpp"
+#include "felsic/omni/config.hpp"
+#include "felsic/omni/gguf_reader.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
+#include "felsic_kernels/omni_les.hpp"
 
+#include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -92,12 +98,114 @@ void test_strata_bridge_unattached() {
   EXPECT(px.http_status == 503);
 }
 
+void test_omni_config_and_les_planner() {
+  using C = felsic::omni::MiniCpmO55Config;
+  uint32_t full_count = 0;
+  uint32_t lin_count = 0;
+  for (uint32_t i = 0; i < C::kNumLayers; ++i) {
+    if (C::is_full_attention_layer(i)) ++full_count;
+    else ++lin_count;
+  }
+  EXPECT(full_count == C::kNumFullAttnLayers);
+  EXPECT(lin_count == C::kNumLinearAttnLayers);
+  EXPECT(C::kMropeSection0 + C::kMropeSection1 + C::kMropeSection2 == 32);
+
+  // 32 GiB Split mode with Q4_K_M (~19.71 GiB) + all sidecars (~3.26 GiB): fits fully in VRAM
+  const auto split_plan = felsic::kernels::compute_les_placement_plan({
+      32ULL * 1024ULL * 1024ULL * 1024ULL,
+      1ULL * 1024ULL * 1024ULL * 1024ULL,
+      3ULL * 1024ULL * 1024ULL * 1024ULL,
+      C::kAllSidecarsBytes,
+      C::kQ4KMBytes,
+      C::kNumLayers,
+      C::kNumExperts
+  });
+  EXPECT(split_plan.fits_fully_in_vram);
+  EXPECT(split_plan.resident_experts_per_layer == C::kNumExperts);
+  EXPECT(split_plan.streamed_experts_per_layer == 0);
+
+  // 16 GiB single-GPU Cross mode with mix_q3gud_im (~14.44 GiB) + all sidecars: partial offload
+  const auto cross_plan = felsic::kernels::compute_les_placement_plan({
+      16ULL * 1024ULL * 1024ULL * 1024ULL,
+      1ULL * 1024ULL * 1024ULL * 1024ULL,
+      1536ULL * 1024ULL * 1024ULL,
+      C::kAllSidecarsBytes,
+      C::kMixQ3Bytes,
+      C::kNumLayers,
+      C::kNumExperts
+  });
+  EXPECT(!cross_plan.fits_fully_in_vram);
+  EXPECT(cross_plan.resident_experts_per_layer > 0);
+  EXPECT(cross_plan.resident_experts_per_layer + cross_plan.streamed_experts_per_layer == C::kNumExperts);
+  EXPECT(cross_plan.expert_ram_offload_bytes > 0);
+}
+
+void test_gguf_reader_synthetic() {
+  const auto tmp_path = std::filesystem::temp_directory_path() / "felsic_test_header.gguf";
+  {
+    std::ofstream f(tmp_path, std::ios::binary);
+    const uint32_t magic = 0x46554747u; // "GGUF"
+    const uint32_t version = 3;
+    const uint64_t tensor_count = 1;
+    const uint64_t kv_count = 1;
+    f.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+    f.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    f.write(reinterpret_cast<const char*>(&tensor_count), sizeof(tensor_count));
+    f.write(reinterpret_cast<const char*>(&kv_count), sizeof(kv_count));
+
+    // KV: general.architecture = "qwen3_5_moe_text"
+    const std::string key = "general.architecture";
+    const uint64_t klen = key.size();
+    const uint32_t vtype = 8; // GGUF_TYPE_STRING
+    const std::string val = "qwen3_5_moe_text";
+    const uint64_t vlen = val.size();
+    f.write(reinterpret_cast<const char*>(&klen), sizeof(klen));
+    f.write(key.data(), static_cast<std::streamsize>(klen));
+    f.write(reinterpret_cast<const char*>(&vtype), sizeof(vtype));
+    f.write(reinterpret_cast<const char*>(&vlen), sizeof(vlen));
+    f.write(val.data(), static_cast<std::streamsize>(vlen));
+
+    // Tensor 0: blk.0.attn_q.weight [2048, 256] type=0 offset=0
+    const std::string tname = "blk.0.attn_q.weight";
+    const uint64_t tlen = tname.size();
+    const uint32_t ndims = 2;
+    const uint64_t d0 = 2048;
+    const uint64_t d1 = 256;
+    const uint32_t gtype = 0;
+    const uint64_t offset = 0;
+    f.write(reinterpret_cast<const char*>(&tlen), sizeof(tlen));
+    f.write(tname.data(), static_cast<std::streamsize>(tlen));
+    f.write(reinterpret_cast<const char*>(&ndims), sizeof(ndims));
+    f.write(reinterpret_cast<const char*>(&d0), sizeof(d0));
+    f.write(reinterpret_cast<const char*>(&d1), sizeof(d1));
+    f.write(reinterpret_cast<const char*>(&gtype), sizeof(gtype));
+    f.write(reinterpret_cast<const char*>(&offset), sizeof(offset));
+  }
+
+  const auto summary = felsic::omni::inspect_gguf_header(tmp_path.string(), true);
+  std::error_code ec;
+  std::filesystem::remove(tmp_path, ec);
+
+  EXPECT(summary.ok);
+  EXPECT(summary.version == 3);
+  EXPECT(summary.architecture == "qwen3_5_moe_text");
+  EXPECT(summary.tensors.size() == 1);
+  EXPECT(summary.tensors[0].name == "blk.0.attn_q.weight");
+  EXPECT(summary.tensors[0].dims.size() == 2 && summary.tensors[0].dims[0] == 2048 && summary.tensors[0].dims[1] == 256);
+
+  const auto missing = felsic::omni::inspect_gguf_header("Z:/definitely/missing.gguf");
+  EXPECT(!missing.ok);
+  EXPECT(missing.error == "file_open_failed");
+}
+
 } // namespace
 
 int main() {
   test_json_utils();
   test_device_manager_and_scheduler();
   test_strata_bridge_unattached();
+  test_omni_config_and_les_planner();
+  test_gguf_reader_synthetic();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All Felsic core tests passed.\n";
