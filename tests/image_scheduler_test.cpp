@@ -4,10 +4,14 @@
 
 #include "felsic/image/klein9b_scheduler.hpp"
 #include "felsic/image/png_writer.hpp"
+#include "felsic/image/safetensors_reader.hpp"
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
 #include <vector>
 
 int main() {
@@ -64,6 +68,26 @@ int main() {
   if (png[0] != 0x89 || png[1] != 0x50 || png[2] != 0x4E || png[3] != 0x47) return 1;
   if (png[12] != 'I' || png[13] != 'H' || png[14] != 'D' || png[15] != 'R') return 1;
 
-  std::cout << "[PASS] klein9b FlowMatchEulerScheduler & native PNG writer tests (" << png.size() << " bytes)\n";
+  // Native zero-dep SafeTensors header reader check
+  {
+    const auto tmp = std::filesystem::temp_directory_path() / "felsic_test_vae.safetensors";
+    const std::string hdr =
+        R"({"__metadata__":{"format":"pt"},"decoder.conv_in.weight":{"dtype":"F32","shape":[512,32,3,3],"data_offsets":[0,589824]}})";
+    uint64_t len = static_cast<uint64_t>(hdr.size());
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(&len), 8);
+      out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+    }
+    const auto st = felsic::image::inspect_safetensors_header(tmp.string());
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    if (!st.ok || st.tensors.size() != 1) return 1;
+    if (st.tensors[0].name != "decoder.conv_in.weight" || st.tensors[0].dtype != "F32") return 1;
+    if (st.tensors[0].shape.size() != 4 || st.tensors[0].shape[0] != 512) return 1;
+    if (st.tensors[0].data_end != 589824 || st.data_offset != 8 + len) return 1;
+  }
+
+  std::cout << "[PASS] klein9b FlowMatchEulerScheduler, PNG writer & SafeTensors reader tests (" << png.size() << " bytes)\n";
   return 0;
 }
