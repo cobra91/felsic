@@ -90,6 +90,9 @@ add_executable(felsic_image_scheduler_test tests/image_scheduler_test.cpp)
 target_link_libraries(felsic_image_scheduler_test PRIVATE felsic_image)
 add_test(NAME felsic_image_scheduler_tests COMMAND felsic_image_scheduler_test)
 
+add_executable(felsic_klein9b_gen tests/klein9b_gen_cli.cpp)
+target_link_libraries(felsic_klein9b_gen PRIVATE felsic_image)
+
   if(FELSIC_ENABLE_CUDA)
     add_executable(felsic_kernels_bench tests/kernels_bench.cpp)
     target_link_libraries(felsic_kernels_bench PRIVATE felsic_kernels CUDA::cudart)
