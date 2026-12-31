@@ -500,7 +500,9 @@ const I18N = {
     creating_img: 'Creating your image…',
     done_in: 'Done in',
     done_lbl: 'Done',
-    save_png: 'Save PNG'
+    save_png: 'Save PNG',
+    thinking: 'Thinking…',
+    start_err: 'Could not start generation.'
   },
   fr: {
     new_creation: '+ Nouvelle création',
@@ -539,7 +541,9 @@ const I18N = {
     creating_img: 'Création de votre image…',
     done_in: 'Terminé en',
     done_lbl: 'Terminé',
-    save_png: 'Enregistrer PNG'
+    save_png: 'Enregistrer PNG',
+    thinking: 'Réflexion…',
+    start_err: 'Impossible de démarrer la génération.'
   },
   es: {
     new_creation: '+ Nueva creación',
@@ -578,7 +582,9 @@ const I18N = {
     creating_img: 'Creando tu imagen…',
     done_in: 'Listo en',
     done_lbl: 'Listo',
-    save_png: 'Guardar PNG'
+    save_png: 'Guardar PNG',
+    thinking: 'Pensando…',
+    start_err: 'No se pudo iniciar la generación.'
   }
 };
 
@@ -638,6 +644,7 @@ function applyLanguage(lang) {
     if (navMap[v]) btn.textContent = navIcon[v] + i18n(navMap[v]);
   });
   updateGpuModeButtons();
+  renderHistory();
   setTaskMode(taskMode);
 }
 
@@ -983,7 +990,7 @@ async function runImageTurn(session, turnEl, prompt) {
   if (!r.ok) {
     const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
       ? i18n('split_err')
-      : (job.message || job.error || 'Could not start generation.');
+      : (job.message || job.error || i18n('start_err'));
     record.error = friendly;
     saveSessions();
     const errEl = document.createElement('div');
@@ -1061,7 +1068,7 @@ async function runChatTurn(session, turnEl, text) {
   const b = document.createElement('div');
   b.className = 'bubble-bot';
   b.style.color = 'var(--muted)';
-  b.textContent = 'Thinking…';
+  b.textContent = i18n('thinking');
   turnEl.appendChild(b);
 
   try {
