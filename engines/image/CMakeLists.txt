@@ -4,6 +4,7 @@
 
 add_library(felsic_image STATIC
   src/klein9b_scheduler.cpp
+  src/png_writer.cpp
 )
 
 target_include_directories(felsic_image PUBLIC
