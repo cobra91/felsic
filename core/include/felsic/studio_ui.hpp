@@ -1,7 +1,7 @@
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
-// Auto-synced from desktop/ui/index.html (UTF-8 no BOM, daemon logo path /assets/felsic-logo.png).
+// Auto-synced from desktop/ui/index.html via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).
 
 #pragma once
 
