@@ -41,10 +41,12 @@ int launch_q4_0_gemv_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
 int launch_q4_0_gemv_coalesced_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
                                    uint32_t rows, uint32_t cols, void* stream = nullptr) noexcept;
 
+// Batched Q4_0 DiT GEMM: x [M, K] row-major, w [N, K] Q4_0 blocks, y [M, N] row-major.
 int launch_q4_0_gemm_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
                          uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols,
                          void* stream = nullptr) noexcept;
 
+// Fused AdaLN modulation: x [rows, dim] row-major; shift [dim] and scale [dim] shared per channel.
 int launch_adaln_modulate_f32(const float* d_x, const float* d_shift, const float* d_scale, float* d_y,
                               uint32_t rows, uint32_t dim, float eps = 1e-6f, void* stream = nullptr) noexcept;
 
