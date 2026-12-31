@@ -195,6 +195,29 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {200, "OK", "application/json", dm_.to_json()};
   }
 
+  if (method == "POST" && path == "/v1/strata/connect") {
+    const std::string requested = json::get_string(body, "endpoint", "");
+    if (!requested.empty()) {
+      if (StrataBridge::probe_endpoint(requested, 500)) {
+        strata_.set_endpoint_url(requested);
+        return {200, "OK", "application/json", strata_.status_json()};
+      }
+      return {502, "Bad Gateway", "application/json",
+              "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(requested) +
+                  "\",\"install_url\":\"" + std::string(StrataBridge::kInstallUrl) + "\"}"};
+    }
+
+    if (strata_.auto_attach_local()) {
+      return {200, "OK", "application/json", strata_.status_json()};
+    }
+
+    const std::string bin_path = StrataBridge::discover_binary();
+    if (!bin_path.empty()) {
+      return {202, "Accepted", "application/json", strata_.status_json()};
+    }
+    return {404, "Not Found", "application/json", strata_.status_json()};
+  }
+
   if (method == "GET" && path == "/v1/models") {
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["

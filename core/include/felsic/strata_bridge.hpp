@@ -28,12 +28,25 @@ public:
 
   bool is_attached() const noexcept { return !cfg_.endpoint_url.empty(); }
   const std::string& endpoint_url() const noexcept { return cfg_.endpoint_url; }
+  void set_endpoint_url(const std::string& url);
+
+  // Checks if a local HTTP endpoint accepts TCP connections within timeout_ms.
+  static bool probe_endpoint(const std::string& url, int timeout_ms = 500);
+
+  // Searches common OS locations for an installed Strata server executable.
+  static std::string discover_binary();
+
+  // Official release URL for beginner install prompt.
+  static constexpr const char* kInstallUrl = "https://github.com/cobra91/Strata-DualGPU/releases";
 
   // Proxies POST /v1/chat/completions to the attached Strata HTTP server (forcing stream=false if absent).
   ProxyResponse forward_chat_completion(const std::string& body_json) const;
 
-  // Returns status JSON describing the Strata LLM adapter.
+  // Returns status JSON describing the Strata LLM adapter and local discovery state.
   std::string status_json() const;
+
+  // Probes common local ports and attaches the first responsive Strata endpoint.
+  bool auto_attach_local();
 
 private:
   bool parse_endpoint(std::string& host, uint16_t& port, std::string& base_path) const;

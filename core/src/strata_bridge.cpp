@@ -7,9 +7,13 @@
 #include "felsic/json_utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
+#include <vector>
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
@@ -256,11 +260,120 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   return resp;
 }
 
+void StrataBridge::set_endpoint_url(const std::string& url) {
+  cfg_.endpoint_url = url;
+  while (!cfg_.endpoint_url.empty() && cfg_.endpoint_url.back() == '/') {
+    cfg_.endpoint_url.pop_back();
+  }
+}
+
+bool StrataBridge::probe_endpoint(const std::string& url, int timeout_ms) {
+  StrataBridgeConfig tmp;
+  tmp.endpoint_url = url;
+  StrataBridge bridge(tmp);
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!bridge.parse_endpoint(host, port, base_path)) return false;
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* res = nullptr;
+  const std::string port_str = std::to_string(port);
+  if (getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res) != 0 || !res) {
+    return false;
+  }
+
+  socket_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+  if (s == kInvalidSock) {
+    freeaddrinfo(res);
+    return false;
+  }
+
+#ifdef _WIN32
+  const DWORD timeout = static_cast<DWORD>((std::max)(timeout_ms, 100));
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+  timeval tv{};
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
+  const bool connected = (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0);
+  close_sock(s);
+  freeaddrinfo(res);
+  return connected;
+}
+
+std::string StrataBridge::discover_binary() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+
+#ifdef _WIN32
+  constexpr std::array<const char*, 2> kNames = {"strata-server.exe", "strata.exe"};
+  if (const char* local_app = std::getenv("LOCALAPPDATA")) {
+    for (const char* name : kNames) {
+      candidates.emplace_back(fs::path(local_app) / "Strata" / name);
+    }
+  }
+#else
+  constexpr std::array<const char*, 2> kNames = {"strata-server", "strata"};
+  if (const char* home = std::getenv("HOME")) {
+    for (const char* name : kNames) {
+      candidates.emplace_back(fs::path(home) / ".local" / "bin" / name);
+    }
+  }
+#endif
+
+  for (const char* name : kNames) {
+    candidates.emplace_back(fs::current_path() / name);
+    candidates.emplace_back(fs::current_path() / "third_party" / "strata" / "build" / name);
+    candidates.emplace_back(fs::current_path() / "third_party" / "strata" / "build" / "Release" / name);
+  }
+
+  for (const auto& p : candidates) {
+    std::error_code ec;
+    if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
+      return p.string();
+    }
+  }
+  return "";
+}
+
+bool StrataBridge::auto_attach_local() {
+  if (is_attached() && probe_endpoint(cfg_.endpoint_url, 400)) {
+    return true;
+  }
+  constexpr std::array<const char*, 3> kCandidates = {
+      "http://127.0.0.1:8080",
+      "http://127.0.0.1:8081",
+      "http://127.0.0.1:11434",
+  };
+  for (const char* url : kCandidates) {
+    if (probe_endpoint(url, 300)) {
+      set_endpoint_url(url);
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string StrataBridge::status_json() const {
+  const std::string bin_path = discover_binary();
+  const bool binary_found = !bin_path.empty();
+  const char* state = is_attached() ? "connected" : (binary_found ? "binary_ready" : "not_installed");
   std::ostringstream os;
   os << "{\"backend\":\"strata\",\"license\":\"MIT\",\"attached\":"
      << (is_attached() ? "true" : "false")
-     << ",\"endpoint\":\"" << json::escape(cfg_.endpoint_url) << "\"}";
+     << ",\"endpoint\":\"" << json::escape(cfg_.endpoint_url) << "\""
+     << ",\"state\":\"" << state << "\""
+     << ",\"binary_found\":" << (binary_found ? "true" : "false")
+     << ",\"binary_path\":\"" << json::escape(bin_path) << "\""
+     << ",\"install_url\":\"" << kInstallUrl << "\"}";
   return os.str();
 }
 
