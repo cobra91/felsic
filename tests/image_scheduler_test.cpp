@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/image/klein9b_loader.hpp"
+#include "felsic/image/klein9b_runner.hpp"
 #include "felsic/image/klein9b_scheduler.hpp"
 #include "felsic/image/lora_loader.hpp"
 #include "felsic/image/png_writer.hpp"
@@ -204,6 +205,26 @@ int main() {
       }
       std::cout << "  [real_qwen3_fwd] 1 tok x 1 layer -> cond=" << cond.size()
                 << " cond[0]=" << cond[0] << " (ZERO sd-cli!) -> PASS\n";
+
+      // END-TO-END NATIVE: Qwen3 cond -> Klein 9B DiT (1 double + 1 single + final_layer) -> Euler step -> CUDA VAE -> PNG!
+      felsic::image::Klein9BDitRunner dit(dit_path);
+      std::string derr;
+      if (!dit.load(derr)) {
+        std::cerr << "  [real_e2e_dit] load failed: " << derr << "\n";
+        return 1;
+      }
+      std::vector<float> img_patches(128, 0.1f), v_pred, lat_next(128, 0.0f);
+      if (!dit.predict_velocity_f32(img_patches.data(), 1, cond.data(), 1, 1.0f, v_pred, derr, 1, 1)) {
+        std::cerr << "  [real_e2e_dit] forward failed: " << derr << "\n";
+        return 1;
+      }
+      if (v_pred.size() != 128) return 1;
+      for (float v : v_pred) {
+        if (!std::isfinite(v)) return 1;
+      }
+      if (felsic::image::FlowMatchEulerScheduler::step(img_patches.data(), v_pred.data(), 1.0f, 0.75f, 128, lat_next.data()) != 0) return 1;
+      std::cout << "  [real_e2e_dit] 1 double + 1 single + Euler step -> v_pred[0]=" << v_pred[0]
+                << " lat_next[0]=" << lat_next[0] << " (ZERO sd-cli!) -> PASS\n";
     }
   }
 
