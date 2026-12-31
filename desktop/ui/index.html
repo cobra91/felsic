@@ -451,7 +451,7 @@
 </div>
 
 <script>
-const API_BASE = 'http://127.0.0.1:8090';
+const API_BASE = (location.hostname === '127.0.0.1' && location.port === '8090') ? '' : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 
@@ -527,6 +527,12 @@ function escapeHtml(str) {
   return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
+function safeOutputUrl(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.startsWith('/v1/outputs/')) return null;
+  if (rawPath.includes('..') || rawPath.includes('\\')) return null;
+  return API_BASE + rawPath;
+}
+
 function newSession() {
   activeSessionId = null;
   document.getElementById('stream').innerHTML = '';
@@ -561,11 +567,14 @@ function openSession(id) {
     el.appendChild(u);
 
     if (t.kind === 'image' && t.output_url) {
-      const fullUrl = API_BASE + t.output_url;
-      const meta = t.elapsed_ms ? `Klein 9B &middot; ${(t.elapsed_ms/1000).toFixed(1)}s` : 'Klein 9B';
-      el.innerHTML += `<div class="media-card"><img src="${fullUrl}" alt="Generated image" />
-        <div class="media-meta"><span>${meta}</span>
-        <a href="${fullUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div></div>`;
+      const fullUrl = safeOutputUrl(t.output_url);
+      if (fullUrl) {
+        const safeUrl = escapeHtml(fullUrl);
+        const meta = t.elapsed_ms ? `Klein 9B &middot; ${(t.elapsed_ms/1000).toFixed(1)}s` : 'Klein 9B';
+        el.innerHTML += `<div class="media-card"><img src="${safeUrl}" alt="Generated image" />
+          <div class="media-meta"><span>${meta}</span>
+          <a href="${safeUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div></div>`;
+      }
     } else if (t.kind === 'chat' && t.reply) {
       const b = document.createElement('div');
       b.className = t.error ? 'bubble-err' : 'bubble-bot';
@@ -745,12 +754,17 @@ async function runImageTurn(session, turnEl, prompt) {
         record.output_url = j.output_url;
         record.elapsed_ms = j.elapsed_ms;
         saveSessions();
-        const fullUrl = API_BASE + j.output_url;
-        const expert = document.body.classList.contains('expert');
-        const label = expert ? `Klein 9B &middot; GPU ${j.gpu_index} &middot; ${(j.elapsed_ms/1000).toFixed(1)}s` : `Done in ${(j.elapsed_ms/1000).toFixed(1)}s`;
-        card.innerHTML = `<img src="${fullUrl}?t=${Date.now()}" alt="Generated image" />
-          <div class="media-meta"><span>${label}</span>
-          <a href="${fullUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+        const fullUrl = safeOutputUrl(j.output_url);
+        if (fullUrl) {
+          const safeUrl = escapeHtml(fullUrl);
+          const expert = document.body.classList.contains('expert');
+          const label = expert ? `Klein 9B &middot; GPU ${j.gpu_index} &middot; ${(j.elapsed_ms/1000).toFixed(1)}s` : `Done in ${(j.elapsed_ms/1000).toFixed(1)}s`;
+          card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
+            <div class="media-meta"><span>${label}</span>
+            <a href="${safeUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+        } else {
+          card.outerHTML = `<div class="bubble-err">Invalid output path returned by daemon.</div>`;
+        }
         stream.scrollTop = stream.scrollHeight;
         refreshGpus();
       } else if (j.status === 'failed' || j.status === 'rejected') {
@@ -874,8 +888,11 @@ async function refreshModels() {
   try {
     const r = await fetch(API_BASE + '/v1/models');
     const data = await r.json();
-    modelState.strata = data.data[0].status === 'attached';
-    modelState.klein = data.data[1].status === 'ready';
+    const list = Array.isArray(data.data) ? data.data : [];
+    const strataEntry = list.find(m => m && m.id === 'strata-llm');
+    const kleinEntry = list.find(m => m && m.id === 'klein-9b');
+    modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
+    modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     updateModelSub();
     updateModelChip();
 
@@ -884,7 +901,7 @@ async function refreshModels() {
       'klein-9b': { title: 'Klein 9B (Image)', desc: modelState.klein ? 'Ready to generate images locally.' : 'Configure sd-cli and Klein 9B model paths.' },
       'h3': { title: 'H3 (Video)', desc: 'Planned in a future release (Issue #7).' }
     };
-    document.getElementById('modelsGrid').innerHTML = data.data.map(m => {
+    document.getElementById('modelsGrid').innerHTML = list.map(m => {
       const ok = (m.status === 'ready' || m.status === 'attached');
       const info = labels[m.id] || { title: m.id, desc: m.kind };
       const pillLabel = ok ? 'Ready' : (m.status === 'planned_phase4' ? 'Coming soon' : 'Not connected');
