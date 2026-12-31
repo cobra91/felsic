@@ -60,6 +60,10 @@ bool check_allclose(const std::vector<float>& got, const std::vector<float>& ref
   max_rel = 0.0f;
   bool ok = true;
   for (size_t i = 0; i < got.size(); ++i) {
+    if (!std::isfinite(got[i]) || !std::isfinite(ref[i])) {
+      ok = false;
+      continue;
+    }
     const float err = std::fabs(got[i] - ref[i]);
     const float rel = err / std::max(1e-6f, std::fabs(ref[i]));
     max_abs = std::max(max_abs, err);

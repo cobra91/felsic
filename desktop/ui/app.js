@@ -12,7 +12,7 @@ const I18N = window.FELSIC_LOCALES || {};
 
 let currentLang = 'en';
 function i18n(key) {
-  return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+  return (I18N[currentLang] && I18N[currentLang][key]) || (I18N.en && I18N.en[key]) || key;
 }
 
 function gpuModeLabel(mode) {
