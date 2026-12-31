@@ -1109,6 +1109,7 @@ function bindEvents() {
   });
   document.querySelectorAll('img[data-logo]').forEach(img => {
     img.addEventListener('error', () => { img.style.display = 'none'; });
+    if (img.complete && img.naturalWidth === 0) img.style.display = 'none';
   });
 }
 
