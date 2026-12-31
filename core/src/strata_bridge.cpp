@@ -325,6 +325,128 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   return resp;
 }
 
+ProxyResponse StrataBridge::forward_get_models() const {
+  ProxyResponse resp;
+  const std::string ep = endpoint_url();
+  if (ep.empty()) {
+    resp.http_status = 503;
+    resp.error = "strata_backend_not_attached";
+    resp.body = "{\"error\":\"strata_backend_not_attached\"}";
+    return resp;
+  }
+
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!parse_endpoint_str(ep, host, port, base_path)) {
+    resp.http_status = 500;
+    resp.error = "invalid_strata_url";
+    resp.body = "{\"error\":\"invalid_strata_url\"}";
+    return resp;
+  }
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* res = nullptr;
+  const std::string port_str = std::to_string(port);
+  if (getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res) != 0 || !res) {
+    resp.http_status = 502;
+    resp.error = "strata_dns_failed";
+    resp.body = "{\"error\":\"strata_dns_failed\"}";
+    return resp;
+  }
+
+  socket_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+  if (s == kInvalidSock) {
+    freeaddrinfo(res);
+    resp.http_status = 502;
+    resp.error = "socket_create_failed";
+    resp.body = "{\"error\":\"socket_create_failed\"}";
+    return resp;
+  }
+
+#ifdef _WIN32
+  const DWORD timeout = 5000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+  timeval tv{};
+  tv.tv_sec = 5;
+  tv.tv_usec = 0;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
+  if (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
+    close_sock(s);
+    freeaddrinfo(res);
+    resp.http_status = 502;
+    resp.error = "strata_unreachable";
+    resp.body = "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(ep) + "\"}";
+    return resp;
+  }
+  freeaddrinfo(res);
+
+  const std::string target_path = base_path + "/v1/models";
+  std::ostringstream req;
+  req << "GET " << target_path << " HTTP/1.1\r\n"
+      << "Host: " << host << ":" << port << "\r\n"
+      << "Connection: close\r\n"
+      << "\r\n";
+
+  if (!send_all_bytes(s, req.str())) {
+    close_sock(s);
+    resp.http_status = 502;
+    resp.error = "strata_send_failed";
+    resp.body = "{\"error\":\"strata_send_failed\"}";
+    return resp;
+  }
+
+  std::string raw;
+  char buf[8192];
+  for (;;) {
+#ifdef _WIN32
+    const int n = recv(s, buf, sizeof(buf), 0);
+#else
+    const ssize_t n = recv(s, buf, sizeof(buf), 0);
+#endif
+    if (n <= 0) break;
+    raw.append(buf, static_cast<size_t>(n));
+    if (raw.size() > 2 * 1024 * 1024) break;
+  }
+  close_sock(s);
+
+  const size_t sep = raw.find("\r\n\r\n");
+  if (sep == std::string::npos) {
+    resp.http_status = 502;
+    resp.error = "strata_invalid_response";
+    resp.body = "{\"error\":\"strata_invalid_response\"}";
+    return resp;
+  }
+
+  const std::string headers = raw.substr(0, sep);
+  std::string body = raw.substr(sep + 4);
+  const size_t first_line_end = headers.find("\r\n");
+  const std::string status_line = (first_line_end == std::string::npos) ? headers : headers.substr(0, first_line_end);
+  std::istringstream ss(status_line);
+  std::string http_ver;
+  int code = 502;
+  ss >> http_ver >> code;
+
+  const std::string ctype = extract_header_value(headers, "content-type");
+  const std::string te = to_lower_copy(extract_header_value(headers, "transfer-encoding"));
+  if (te.find("chunked") != std::string::npos) {
+    body = decode_chunked(body);
+  }
+
+  resp.ok = (code >= 200 && code < 300);
+  resp.http_status = code;
+  resp.content_type = ctype.empty() ? "application/json" : ctype;
+  resp.body = std::move(body);
+  return resp;
+}
+
 bool StrataBridge::probe_endpoint(const std::string& url, int timeout_ms) {
   StrataBridgeConfig tmp;
   tmp.endpoint_url = url;

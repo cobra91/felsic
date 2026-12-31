@@ -47,6 +47,9 @@ public:
   // Proxies POST /v1/chat/completions to the attached Strata HTTP server (forcing stream=false if absent).
   ProxyResponse forward_chat_completion(const std::string& body_json) const;
 
+  // Proxies GET /v1/models to the attached Strata HTTP server so the UI can list available chat models.
+  ProxyResponse forward_get_models() const;
+
   // Returns status JSON describing the Strata LLM adapter and local discovery state.
   std::string status_json() const;
 

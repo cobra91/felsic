@@ -224,6 +224,11 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {404, "Not Found", "application/json", strata_.status_json()};
   }
 
+  if (method == "GET" && path == "/v1/strata/models") {
+    const ProxyResponse px = strata_.forward_get_models();
+    return {px.http_status, status_text_for(px.http_status), px.content_type, px.body};
+  }
+
   if (method == "GET" && path == "/v1/models") {
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["

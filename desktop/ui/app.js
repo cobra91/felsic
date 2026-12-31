@@ -7,6 +7,10 @@ const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 
 const LANG_KEY = 'felsic_studio_lang_v1';
+const CHAT_MODEL_KEY = 'felsic_studio_chat_model_v1';
+let strataModels = [];
+let selectedChatModel = '';
+try { selectedChatModel = localStorage.getItem(CHAT_MODEL_KEY) || ''; } catch (e) {}
 
 const I18N = window.FELSIC_LOCALES || {};
 
@@ -317,11 +321,13 @@ function setTaskMode(m) {
   document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active' : '');
   document.getElementById('pillChat').className = 'chip ' + (!isImg ? 'chat-active' : '');
   document.getElementById('presetSelect').classList.toggle('hidden', !isImg);
+  const cmSel = document.getElementById('chatModelSelect');
+  if (cmSel) cmSel.classList.toggle('hidden', isImg || strataModels.length === 0);
   document.getElementById('advBtn').classList.toggle('hidden', !isImg);
   if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
 
   document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
-  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : i18n('chat_chip');
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : (selectedChatModel || i18n('chat_chip'));
   document.getElementById('heroSub').textContent = isImg ? i18n('hero_image') : i18n('hero_chat');
   document.getElementById('promptInput').placeholder = isImg ? i18n('ph_image') : i18n('ph_chat');
   updateModelSub();
@@ -497,10 +503,11 @@ async function runChatTurn(session, turnEl, text) {
   b.textContent = i18n('thinking');
   turnEl.appendChild(b);
 
+  const modelToSend = (selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : 'strata-llm';
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ model: 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
+      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:text}] })
     });
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
@@ -604,6 +611,44 @@ async function toggleGpuMode() {
   refreshGpus();
 }
 
+async function refreshStrataModels() {
+  if (!modelState.strata) {
+    strataModels = [];
+    const cmSel = document.getElementById('chatModelSelect');
+    if (cmSel) cmSel.classList.add('hidden');
+    return;
+  }
+  try {
+    const r = await fetch(API_BASE + '/v1/strata/models');
+    if (!r.ok) return;
+    const data = await r.json();
+    const arr = Array.isArray(data.data) ? data.data : [];
+    strataModels = arr.map(m => (m && typeof m.id === 'string') ? m.id : '').filter(Boolean);
+    const cmSel = document.getElementById('chatModelSelect');
+    if (!cmSel) return;
+    cmSel.innerHTML = '';
+    strataModels.forEach(id => {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      cmSel.appendChild(opt);
+    });
+    if (strataModels.length > 0) {
+      if (!strataModels.includes(selectedChatModel)) {
+        selectedChatModel = strataModels[0];
+        try { localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel); } catch (e) {}
+      }
+      cmSel.value = selectedChatModel;
+      cmSel.classList.toggle('hidden', taskMode === 'image');
+      if (taskMode !== 'image') {
+        document.getElementById('modelTitle').textContent = selectedChatModel;
+      }
+    } else {
+      cmSel.classList.add('hidden');
+    }
+  } catch (e) {}
+}
+
 async function refreshModels() {
   try {
     const r = await fetch(API_BASE + '/v1/models');
@@ -615,6 +660,7 @@ async function refreshModels() {
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     updateModelSub();
     updateModelChip();
+    if (modelState.strata) refreshStrataModels();
 
     const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
     const strataState = strataAdapter.state || (modelState.strata ? 'connected' : 'not_installed');
@@ -763,6 +809,15 @@ function bindEvents() {
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillChat', 'click', () => setTaskMode('chat'));
   on('presetSelect', 'change', applyPreset);
+  on('chatModelSelect', 'change', () => {
+    const cmSel = document.getElementById('chatModelSelect');
+    if (!cmSel || !cmSel.value) return;
+    selectedChatModel = cmSel.value;
+    try { localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel); } catch (e) {}
+    if (taskMode !== 'image') {
+      document.getElementById('modelTitle').textContent = selectedChatModel;
+    }
+  });
   on('sendBtn', 'click', submitPrompt);
   on('langSelect', 'change', e => applyLanguage(e.target.value));
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
