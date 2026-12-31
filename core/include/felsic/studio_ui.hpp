@@ -517,7 +517,6 @@ const I18N = {
     strata_desc_binary: 'Strata found on this PC. Click to connect or start it.',
     strata_desc_missing: 'Strata is not installed yet. Install it to enable local chat.',
     strata_connecting: 'Looking for Strata…',
-    strata_found: 'Strata connected!',
     strata_not_found: 'No running Strata server found.',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
@@ -568,7 +567,6 @@ const I18N = {
     strata_desc_binary: 'Strata est présent sur ce PC. Cliquez pour le connecter.',
     strata_desc_missing: 'Strata n’est pas encore installé. Installez-le pour activer le chat local.',
     strata_connecting: 'Recherche de Strata…',
-    strata_found: 'Strata connecté !',
     strata_not_found: 'Aucun serveur Strata actif trouvé.',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
@@ -619,7 +617,6 @@ const I18N = {
     strata_desc_binary: 'Strata está en este PC. Haz clic para conectarlo.',
     strata_desc_missing: 'Strata aún no está instalado. Instálalo para activar el chat local.',
     strata_connecting: 'Buscando Strata…',
-    strata_found: '¡Strata conectado!',
     strata_not_found: 'No se encontró un servidor Strata activo.',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'

@@ -180,7 +180,7 @@ bool StrataBridge::is_loopback_url(const std::string& url) {
   std::string base_path;
   if (!parse_endpoint_str(url, host, port, base_path)) return false;
   const std::string h = to_lower_copy(host);
-  return h == "127.0.0.1" || h == "localhost" || h == "::1";
+  return h == "127.0.0.1" || h == "localhost";
 }
 
 bool StrataBridge::set_endpoint_url(const std::string& url) {
@@ -201,7 +201,8 @@ bool StrataBridge::set_endpoint_url(const std::string& url) {
 
 ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json) const {
   ProxyResponse resp;
-  if (!is_attached()) {
+  const std::string ep = endpoint_url();
+  if (ep.empty()) {
     resp.http_status = 503;
     resp.error = "strata_backend_not_attached";
     resp.body = "{\"error\":\"strata_backend_not_attached\"}";
@@ -256,7 +257,7 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
     freeaddrinfo(res);
     resp.http_status = 502;
     resp.error = "strata_unreachable";
-    resp.body = "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(cfg_.endpoint_url) + "\"}";
+    resp.body = "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(ep) + "\"}";
     return resp;
   }
   freeaddrinfo(res);
@@ -408,7 +409,8 @@ std::string StrataBridge::discover_binary() {
 }
 
 bool StrataBridge::auto_attach_local() {
-  if (is_attached() && probe_endpoint(cfg_.endpoint_url, 400)) {
+  const std::string ep = endpoint_url();
+  if (!ep.empty() && probe_endpoint(ep, 400)) {
     return true;
   }
   constexpr std::array<const char*, 3> kCandidates = {
