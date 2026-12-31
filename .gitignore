@@ -1,0 +1,31 @@
+# Build artifacts
+build/
+out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Models & local weights (never commit)
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# Desktop
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/

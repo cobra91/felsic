@@ -1,0 +1,34 @@
+FELSIC CUSTOM KERNELS LICENSE — SOURCE-AVAILABLE (ALL RIGHTS RESERVED)
+
+Copyright (c) 2026 cobra91. All rights reserved.
+
+This license governs ALL files located under the `kernels/` directory of the
+Felsic repository (including `.cu`, `.cuh`, `.ptx`, `.cpp`, `.hpp`, and CMake
+build definitions for `felsic_kernels`).
+
+1. PERMITTED USE
+   You are granted a limited, non-exclusive, revocable, non-transferable
+   personal license to:
+   - Read, inspect, and audit the source code in `kernels/`;
+   - Compile and execute `kernels/` strictly as part of an unmodified or
+     personally modified local build of Felsic on your own hardware for
+     personal, non-commercial use.
+
+2. PROHIBITED USE (NO EXTRACTION, NO COMPETING ENGINES, NO REDISTRIBUTION)
+   Without prior explicit written permission from cobra91, you may NOT:
+   - Copy, extract, port, translate (e.g., CUDA to HIP/Metal/Triton), or
+     incorporate any code, algorithm, or kernel from `kernels/` into any other
+     project, fork, library, or inference engine — whether commercial,
+     non-commercial, or open-source;
+   - Redistribute compiled binaries or source files containing `kernels/` under
+     another project name or product;
+   - Use `kernels/` in any commercial product, paid service, or hosted API.
+
+3. ENFORCEMENT
+   Any unauthorized copying, extraction, or redistribution of `kernels/` is a
+   direct infringement of copyright and will be subject to DMCA takedown and
+   legal enforcement.
+
+4. COMMERCIAL / LICENSING INQUIRIES
+   To request permission or a commercial license, contact cobra91 via GitHub:
+   https://github.com/cobra91/felsic

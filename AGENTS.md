@@ -1,0 +1,48 @@
+# AGENTS.md — Felsic Project Rules
+
+Single source of truth for any AI agent or contributor working on **Felsic** (`cobra91/felsic`).
+
+## 1. Dual-Zone Licensing Boundaries (NON-NEGOTIABLE)
+- **Never mix licenses across folders.**
+  - `core/`, `engines/`, `desktop/`, `docs/`, `tools/`, root CMake: **`AGPL-3.0-only` + Section 7(b) Attribution + Kernel Linking Exception** ([LICENSE](LICENSE)).
+  - `kernels/`: **`Source-Available — All Rights Reserved`** ([LICENSE-KERNELS](LICENSE-KERNELS)).
+    - **ALL new original custom CUDA kernels** (`Klein 9B`, `H3`, etc.) MUST live in `kernels/`, never inside `third_party/strata/`.
+  - `third_party/strata/`: **`MIT`** (upstream Strata by `Niko1221` and contributors — preserve [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [NOTICE](NOTICE)).
+- **Mandatory file headers** on every new source file:
+  - In `core/`, `engines/`, `desktop/`:
+    ```cpp
+    // Copyright (c) 2026 cobra91.
+    // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+    // See LICENSE and NOTICE in the repository root.
+    ```
+  - In `kernels/`:
+    ```cpp
+    // Copyright (c) 2026 cobra91. All rights reserved.
+    // Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+    ```
+- Never remove, shorten, or hide attribution in `NOTICE`, `THIRD_PARTY_NOTICES.md`, `felsicd --version`, API headers, or desktop UI About/footer.
+
+## 2. Submodule & Upstream Sync Discipline (`third_party/strata/`)
+- Submodule points to **`cobra91/Strata-DualGPU`** on branch **`main`** (for v0.1/POC), keeping `Niko1221/Strata` as `upstream` remote.
+- **Keep diff footprint near zero inside `third_party/strata/`**: only minimal C++/CMake bridge hooks needed by `felsicd`. No Felsic UI, no scheduler logic, no image/video kernels inside Strata files.
+- Branch rule in `third_party/strata/`: keep a clean fast-forward mirror of `upstream/main`, and rebase Felsic integration commits on top of it using **`tools/sync-strata.ps1`** (Windows) or **`tools/sync-strata.sh`** (Linux).
+- When porting lab code from `cobra91/Strata-DualGPU` branches: port **100% ISO** — never simplify conditional GPU/VRAM logic into global constants or hacks.
+
+## 3. Empirical Verification Before Any Published Claim
+- **Every metric, throughput (`tok/s`, `ms/step`), VRAM reading, or benchmark** cited in `README.md`, docs, commits, PRs, or release notes MUST be **measured empirically at least once** on target hardware (`RTX 5080` / `RTX 4060 Ti`).
+- Never extrapolate, round speculatively, or publish placeholder performance numbers.
+- No parasitic LaTeX syntax in GitHub Markdown (`README.md`, PR bodies, issues).
+
+## 4. Architecture, Cross-Platform & Build Discipline
+- **Minimum OS support: Windows and Linux.** Every new helper script in `tools/` MUST ship in both PowerShell (`.ps1`) and POSIX/Bash (`.sh`), and all C++/CUDA code must stay portable (no unguarded Windows-only APIs).
+- Single-process daemon (`felsicd`) owns all GPU VRAM budgets through `DeviceManager` (`Split`: `GPU 0+1 -> LLM` | `Cross`: `GPU 0 -> LLM`, `GPU 1 -> Image/Video`).
+- Check for official prebuilt releases before compiling third-party dependencies from source, unless testing unpublished commits or local changes.
+- Target rollout order:
+  1. **Phase 0**: Foundations & build (done)
+  2. **Phase 1**: Unified `felsicd` daemon, VRAM leases, HTTP/WS API, Strata LLM bridge
+  3. **Phase 2**: `Klein 9B` reference image pipeline + deterministic benchmark baseline
+  4. **Phase 3**: Profile `Klein 9B` hotspots → custom CUDA kernels in `kernels/` (empirically verified vs baseline)
+  5. **Phase 4**: Tauri Desktop Studio (`Chat` / `Image` / `Video` + live Dual-GPU bar + cross-calls) & `H3` video pipeline
+
+## 5. Never Commit
+- Model weights (`*.gguf`, `*.safetensors`, `*.bin`, `*.pt`, `*.pth`, `models/`), secrets, tokens, or build artifacts (`build/`).

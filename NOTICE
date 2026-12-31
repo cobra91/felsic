@@ -1,0 +1,13 @@
+Felsic — Unified Native Dual-GPU Multimodal Inference Engine
+Copyright (c) 2026 cobra91 (https://github.com/cobra91/felsic)
+
+This product includes software developed by cobra91.
+
+Upstream Acknowledgments:
+- Strata LLM Inference Engine: Copyright (c) 2026 Niko1221 and the Strata
+  contributors (MIT License, https://github.com/Niko1221/Strata).
+  Thank you to Niko1221 and all Strata contributors for the core LLM runtime
+  foundations.
+
+Preservation of this NOTICE file is required under Section 7(b) of Felsic's
+AGPL-3.0 license.

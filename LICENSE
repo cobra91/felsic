@@ -1,0 +1,56 @@
+FELSIC LICENSE — GNU AFFERO GENERAL PUBLIC LICENSE v3.0 (AGPL-3.0)
+WITH SECTION 7(b) ATTRIBUTION REQUIREMENT AND KERNEL LINKING EXCEPTION
+
+Copyright (c) 2026 cobra91.
+
+================================================================================
+1. SCOPE
+================================================================================
+Unless explicitly marked otherwise in a file header or subdirectory license:
+- All files in `core/`, `engines/`, `desktop/`, `docs/`, and root build scripts
+  are licensed under the GNU Affero General Public License, version 3.0 only
+  (SPDX-License-Identifier: AGPL-3.0-only).
+- All files in `kernels/` are governed exclusively by `LICENSE-KERNELS`
+  (Source-Available — All Rights Reserved) and are NOT licensed under AGPL-3.0.
+- Third-party components under `third_party/` (including Strata under MIT)
+  remain under their respective upstream licenses (see `THIRD_PARTY_NOTICES.md`).
+
+================================================================================
+2. ADDITIONAL TERMS UNDER SECTION 7(b) OF AGPL-3.0 (MANDATORY ATTRIBUTION)
+================================================================================
+Pursuant to Section 7(b) of the GNU Affero General Public License v3.0, any
+redistribution, fork, modified version, or network-accessible deployment of
+Felsic MUST preserve and visibly display:
+  (a) The contents of the `NOTICE` file;
+  (b) The copyright and author attribution notices in CLI startup/version output
+      (`felsicd --version`), API metadata headers, and desktop About/footer UI;
+  (c) Upstream attribution to Niko1221 and the Strata contributors as listed in
+      `THIRD_PARTY_NOTICES.md`.
+
+Removing, obscuring, or stripping these attribution notices is a violation of
+this License and automatically terminates all rights granted hereunder.
+
+================================================================================
+3. KERNEL LINKING EXCEPTION (SECTION 7)
+================================================================================
+As a special exception to the terms of AGPL-3.0, the copyright holder (cobra91)
+gives permission to link or combine the AGPL-3.0-licensed portions of Felsic
+with the Source-Available `felsic_kernels` library located in `kernels/` of
+this repository, and to compile and run the resulting combined work strictly
+in accordance with `LICENSE-KERNELS`. This exception does NOT grant any right
+to extract, redistribute, or reuse `kernels/` outside Felsic.
+
+================================================================================
+4. FULL TEXT OF GNU AFFERO GENERAL PUBLIC LICENSE VERSION 3
+================================================================================
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 of the License (AGPL-3.0-only), subject to the
+Additional Terms in Sections 2 and 3 above.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+The full text of the GNU Affero General Public License v3.0 is available at:
+https://www.gnu.org/licenses/agpl-3.0.txt

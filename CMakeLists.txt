@@ -1,0 +1,60 @@
+# Copyright (c) 2026 cobra91.
+# SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+# See LICENSE and NOTICE in the repository root.
+
+cmake_minimum_required(VERSION 3.24)
+project(felsic VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(FELSIC_ENABLE_CUDA "Enable NVIDIA CUDA probing and custom kernels" OFF)
+option(FELSIC_BUILD_STRATA "Build vendored Strata engine from third_party/strata/engine" OFF)
+
+if(FELSIC_ENABLE_CUDA)
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+endif()
+
+# 1. Protected Source-Available CUDA/C++ kernels library (LICENSE-KERNELS)
+add_subdirectory(kernels)
+
+# 2. Optional Strata LLM backend (MIT, third_party/strata/engine)
+if(FELSIC_BUILD_STRATA)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/strata/engine/CMakeLists.txt")
+    add_subdirectory(third_party/strata/engine)
+  else()
+    message(FATAL_ERROR
+      "FELSIC_BUILD_STRATA=ON but third_party/strata/engine was not found. "
+      "Run: git submodule update --init --recursive")
+  endif()
+endif()
+
+# 3. Felsic Core Library (DeviceManager, Scheduler, unified API)
+add_library(felsic_core STATIC
+  core/src/device_manager.cpp
+  core/src/scheduler.cpp
+)
+
+target_include_directories(felsic_core PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+)
+
+target_link_libraries(felsic_core PUBLIC felsic_kernels)
+
+target_compile_definitions(felsic_core PUBLIC
+  FELSIC_VERSION="${PROJECT_VERSION}"
+)
+
+if(FELSIC_ENABLE_CUDA)
+  target_compile_definitions(felsic_core PUBLIC FELSIC_HAS_CUDA=1)
+  target_link_libraries(felsic_core PUBLIC CUDA::cudart)
+endif()
+
+# 4. Felsic Unified Daemon CLI (felsicd)
+add_executable(felsicd
+  core/src/main.cpp
+)
+
+target_link_libraries(felsicd PRIVATE felsic_core)
