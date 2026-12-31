@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <utility>
 #include <vector>
 
@@ -39,39 +40,93 @@ void silu_vec(std::vector<float>& v) noexcept {
   }
 }
 
-void read_bf16_u16(const std::string& path,
-                   const Klein9BTensorEntry& e,
-                   std::vector<uint16_t>& out) {
-  uint64_t n = 1;
-  for (uint64_t d : e.dims) n *= d;
-  std::vector<uint8_t> raw;
-  if (!read_gguf_tensor_bytes(path, e, n * 2ULL, raw)) {
-    out.clear();
-    return;
-  }
-  out.resize(static_cast<size_t>(n));
-  std::memcpy(out.data(), raw.data(), static_cast<size_t>(n * 2ULL));
-}
+// Exact Flux.2 Klein 9B 4D axis RoPE:
+//   axes_dim = {32, 32, 32, 32}, theta = 2000.0f
+//   Text tokens [0 .. txt_len-1]:        ids = [0, 0, 0, t]
+//   Image tokens [txt_len .. S-1]:       ids = [0, row, col, 0]
+// Produces cos_t, sin_t with shape [S, head_dim/2] for interleaved-pair rotation.
+void build_flux2_rope_tabs(uint32_t txt_len,
+                           uint32_t ph,
+                           uint32_t pw,
+                           std::vector<float>& cos_t,
+                           std::vector<float>& sin_t) {
+  constexpr uint32_t kAxes = 4u;
+  constexpr uint32_t kAxisDim = 32u;
+  constexpr uint32_t kAxisHalf = kAxisDim / 2u; // 16
+  constexpr uint32_t kHalf = kAxes * kAxisHalf; // 64
+  constexpr float kTheta = 2000.0f;
 
-void build_rope_tabs(uint32_t tokens, uint32_t head_dim, std::vector<float>& cos_t, std::vector<float>& sin_t) {
-  const uint32_t half = head_dim / 2u;
-  cos_t.resize(static_cast<size_t>(tokens) * half);
-  sin_t.resize(static_cast<size_t>(tokens) * half);
-  for (uint32_t t = 0; t < tokens; ++t) {
-    for (uint32_t p = 0; p < half; ++p) {
-      const float freq = 1.0f / std::pow(2000.0f, static_cast<float>(p) / static_cast<float>(half));
-      const float ang = static_cast<float>(t) * freq;
-      cos_t[static_cast<size_t>(t) * half + p] = std::cos(ang);
-      sin_t[static_cast<size_t>(t) * half + p] = std::sin(ang);
+  float omega[kAxisHalf];
+  for (uint32_t p = 0; p < kAxisHalf; ++p) {
+    omega[p] = 1.0f / std::pow(kTheta, static_cast<float>(2u * p) / static_cast<float>(kAxisDim));
+  }
+
+  const uint32_t img_len = ph * pw;
+  const uint32_t S = txt_len + img_len;
+  cos_t.assign(static_cast<size_t>(S) * kHalf, 1.0f);
+  sin_t.assign(static_cast<size_t>(S) * kHalf, 0.0f);
+
+  // Text tokens: axes 0,1,2 are 0 (cos=1, sin=0); axis 3 = token index t.
+  for (uint32_t t = 0; t < txt_len; ++t) {
+    float* c_row = cos_t.data() + static_cast<size_t>(t) * kHalf + 3u * kAxisHalf;
+    float* s_row = sin_t.data() + static_cast<size_t>(t) * kHalf + 3u * kAxisHalf;
+    for (uint32_t p = 0; p < kAxisHalf; ++p) {
+      const float ang = static_cast<float>(t) * omega[p];
+      c_row[p] = std::cos(ang);
+      s_row[p] = std::sin(ang);
     }
   }
+
+  // Image tokens: axis 0 = 0, axis 1 = row, axis 2 = col, axis 3 = 0.
+  for (uint32_t idx = 0; idx < img_len; ++idx) {
+    const uint32_t row = idx / pw;
+    const uint32_t col = idx % pw;
+    float* c_base = cos_t.data() + static_cast<size_t>(txt_len + idx) * kHalf;
+    float* s_base = sin_t.data() + static_cast<size_t>(txt_len + idx) * kHalf;
+    for (uint32_t p = 0; p < kAxisHalf; ++p) {
+      const float ang_r = static_cast<float>(row) * omega[p];
+      const float ang_c = static_cast<float>(col) * omega[p];
+      c_base[1u * kAxisHalf + p] = std::cos(ang_r);
+      s_base[1u * kAxisHalf + p] = std::sin(ang_r);
+      c_base[2u * kAxisHalf + p] = std::cos(ang_c);
+      s_base[2u * kAxisHalf + p] = std::sin(ang_c);
+    }
+  }
+}
+
+float bf16_to_f32_scalar(uint16_t b) noexcept {
+  uint32_t u = static_cast<uint32_t>(b) << 16;
+  float f = 0.0f;
+  std::memcpy(&f, &u, sizeof(float));
+  return f;
 }
 
 } // namespace
 
 Klein9BDitRunner::Klein9BDitRunner(std::string gguf_path) : path_(std::move(gguf_path)) {}
 
+Klein9BDitRunner::~Klein9BDitRunner() {
+  release_cache();
+}
+
+void Klein9BDitRunner::release_cache() noexcept {
+#ifdef FELSIC_KERNELS_CUDA
+  if (!q40_dev_cache_.empty()) {
+    (void)cudaSetDevice(0);
+    for (auto& [_, ptr] : q40_dev_cache_) {
+      if (ptr) cudaFree(ptr);
+    }
+  }
+#endif
+  q40_dev_cache_.clear();
+  q40_host_cache_.clear();
+  bf16_cache_.clear();
+  bf16_u16_cache_.clear();
+  cuda_resident_ = false;
+}
+
 bool Klein9BDitRunner::load(std::string& error) {
+  release_cache();
   report_ = audit_klein9b_gguf(path_);
   if (!report_.ok) {
     error = report_.error;
@@ -82,13 +137,88 @@ bool Klein9BDitRunner::load(std::string& error) {
     error = "incomplete_klein9b_blocks";
     return false;
   }
+
+  std::ifstream f(path_, std::ios::binary);
+  if (!f.is_open()) {
+    error = "cannot_open_klein9b_gguf";
+    return false;
+  }
+
+#ifdef FELSIC_KERNELS_CUDA
+  bool use_cuda = (cudaSetDevice(0) == cudaSuccess);
+#else
+  bool use_cuda = false;
+#endif
+  cuda_resident_ = use_cuda;
+
+  std::vector<uint8_t> raw;
+  for (const auto& [name, e] : report_.tensors) {
+    uint64_t ne = 1;
+    for (uint64_t d : e.dims) ne *= d;
+    if (e.ggml_type == 30u) { // BF16
+      const uint64_t bytes = ne * 2ULL;
+      raw.resize(static_cast<size_t>(bytes));
+      f.clear();
+      f.seekg(static_cast<std::streamoff>(e.abs_offset), std::ios::beg);
+      f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(bytes));
+      if (static_cast<uint64_t>(f.gcount()) != bytes) {
+        release_cache();
+        error = "short_read_bf16:" + name;
+        return false;
+      }
+      if (e.dims.size() == 1) {
+        std::vector<uint16_t> u16(static_cast<size_t>(ne));
+        std::memcpy(u16.data(), raw.data(), static_cast<size_t>(bytes));
+        bf16_u16_cache_[name] = std::move(u16);
+      } else {
+        std::vector<float> f32(static_cast<size_t>(ne));
+        const uint16_t* src = reinterpret_cast<const uint16_t*>(raw.data());
+        for (uint64_t i = 0; i < ne; ++i) f32[static_cast<size_t>(i)] = bf16_to_f32_scalar(src[i]);
+        bf16_cache_[name] = std::move(f32);
+      }
+    } else if (e.ggml_type == 2u) { // Q4_0
+      if ((ne % kernels::kQk40) != 0) {
+        release_cache();
+        error = "bad_q40_ne:" + name;
+        return false;
+      }
+      const uint64_t bytes = (ne / kernels::kQk40) * sizeof(kernels::BlockQ4_0);
+      raw.resize(static_cast<size_t>(bytes));
+      f.clear();
+      f.seekg(static_cast<std::streamoff>(e.abs_offset), std::ios::beg);
+      f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(bytes));
+      if (static_cast<uint64_t>(f.gcount()) != bytes) {
+        release_cache();
+        error = "short_read_q40:" + name;
+        return false;
+      }
+#ifdef FELSIC_KERNELS_CUDA
+      if (cuda_resident_) {
+        void* d_w = nullptr;
+        if (cudaMalloc(&d_w, static_cast<size_t>(bytes)) == cudaSuccess &&
+            cudaMemcpy(d_w, raw.data(), static_cast<size_t>(bytes), cudaMemcpyHostToDevice) == cudaSuccess) {
+          q40_dev_cache_[name] = d_w;
+          continue;
+        }
+        if (d_w) cudaFree(d_w);
+        cuda_resident_ = false;
+      }
+#endif
+      q40_host_cache_[name] = raw;
+    }
+  }
   return true;
 }
 
 bool Klein9BDitRunner::read_bf16_f32(const std::string& name, std::vector<float>& out, std::string& error) const {
-  const auto it = report_.tensors.find(name);
-  if (it == report_.tensors.end()) { error = "missing_tensor:" + name; return false; }
-  if (!read_gguf_bf16_as_f32(path_, it->second, out)) { error = "read_bf16_failed:" + name; return false; }
+  const auto it = bf16_cache_.find(name);
+  if (it != bf16_cache_.end()) {
+    out = it->second;
+    return true;
+  }
+  const auto te = report_.tensors.find(name);
+  if (te == report_.tensors.end()) { error = "missing_tensor:" + name; return false; }
+  if (!read_gguf_bf16_as_f32(path_, te->second, out)) { error = "read_bf16_failed:" + name; return false; }
   return true;
 }
 
@@ -99,8 +229,12 @@ bool Klein9BDitRunner::run_bf16_linear(const std::string& name,
                                        uint32_t out_dim,
                                        uint32_t in_dim,
                                        std::string& error) const {
-  std::vector<float> w;
-  if (!read_bf16_f32(name, w, error)) return false;
+  const auto it = bf16_cache_.find(name);
+  if (it == bf16_cache_.end()) {
+    error = "missing_bf16_cache:" + name;
+    return false;
+  }
+  const std::vector<float>& w = it->second;
   if (w.size() != static_cast<size_t>(out_dim) * in_dim) { error = "bad_bf16_shape:" + name; return false; }
   for (uint32_t t = 0; t < tokens; ++t) {
     const float* xt = x + static_cast<size_t>(t) * in_dim;
@@ -122,36 +256,33 @@ bool Klein9BDitRunner::run_q40_linear(const std::string& name,
                                       uint32_t out_dim,
                                       uint32_t in_dim,
                                       std::string& error) const {
-  const auto it = report_.tensors.find(name);
-  if (it == report_.tensors.end()) { error = "missing_tensor:" + name; return false; }
-  const uint64_t expected_bytes = static_cast<uint64_t>(out_dim) * (in_dim / kernels::kQk40) * sizeof(kernels::BlockQ4_0);
-  std::vector<uint8_t> raw;
-  if (!read_gguf_tensor_bytes(path_, it->second, expected_bytes, raw)) { error = "read_q40_failed:" + name; return false; }
-
 #ifdef FELSIC_KERNELS_CUDA
-  if (cudaSetDevice(0) == cudaSuccess) {
-    kernels::BlockQ4_0* d_w = nullptr;
-    float *d_x = nullptr, *d_y = nullptr;
-    const size_t x_bytes = static_cast<size_t>(tokens) * in_dim * sizeof(float);
-    const size_t y_bytes = static_cast<size_t>(tokens) * out_dim * sizeof(float);
-    if (cudaMalloc(&d_w, static_cast<size_t>(expected_bytes)) == cudaSuccess &&
-        cudaMalloc(&d_x, x_bytes) == cudaSuccess &&
-        cudaMalloc(&d_y, y_bytes) == cudaSuccess &&
-        cudaMemcpy(d_w, raw.data(), static_cast<size_t>(expected_bytes), cudaMemcpyHostToDevice) == cudaSuccess &&
-        cudaMemcpy(d_x, x, x_bytes, cudaMemcpyHostToDevice) == cudaSuccess &&
-        kernels::launch_q4_0_gemm_f32(d_w, d_x, d_y, tokens, out_dim, in_dim) == 0 &&
-        cudaDeviceSynchronize() == cudaSuccess &&
-        cudaMemcpy(y, d_y, y_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
-      cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
-      return true;
+  const auto dit = q40_dev_cache_.find(name);
+  if (dit != q40_dev_cache_.end() && dit->second != nullptr) {
+    if (cudaSetDevice(0) == cudaSuccess) {
+      float *d_x = nullptr, *d_y = nullptr;
+      const size_t x_bytes = static_cast<size_t>(tokens) * in_dim * sizeof(float);
+      const size_t y_bytes = static_cast<size_t>(tokens) * out_dim * sizeof(float);
+      if (cudaMalloc(&d_x, x_bytes) == cudaSuccess &&
+          cudaMalloc(&d_y, y_bytes) == cudaSuccess &&
+          cudaMemcpy(d_x, x, x_bytes, cudaMemcpyHostToDevice) == cudaSuccess &&
+          kernels::launch_q4_0_gemm_f32(reinterpret_cast<const kernels::BlockQ4_0*>(dit->second), d_x, d_y, tokens, out_dim, in_dim) == 0 &&
+          cudaDeviceSynchronize() == cudaSuccess &&
+          cudaMemcpy(y, d_y, y_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
+        cudaFree(d_x); cudaFree(d_y);
+        return true;
+      }
+      if (d_x) cudaFree(d_x);
+      if (d_y) cudaFree(d_y);
     }
-    if (d_w) cudaFree(d_w);
-    if (d_x) cudaFree(d_x);
-    if (d_y) cudaFree(d_y);
   }
 #endif
-
-  kernels::q4_0_gemm_ref_f32(reinterpret_cast<const kernels::BlockQ4_0*>(raw.data()), x, y, tokens, out_dim, in_dim);
+  const auto hit = q40_host_cache_.find(name);
+  if (hit == q40_host_cache_.end()) {
+    error = "missing_q40_cache:" + name;
+    return false;
+  }
+  kernels::q4_0_gemm_ref_f32(reinterpret_cast<const kernels::BlockQ4_0*>(hit->second.data()), x, y, tokens, out_dim, in_dim);
   return true;
 }
 
@@ -163,9 +294,21 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
                                             std::vector<float>& out_v_pred,
                                             std::string& error,
                                             uint32_t max_double,
-                                            uint32_t max_single) const {
+                                            uint32_t max_single,
+                                            uint32_t img_ph,
+                                            uint32_t img_pw) const {
   if (!report_.ok) { error = "dit_not_loaded"; return false; }
   if (!img_patches || !txt_cond || img_len == 0 || txt_len == 0) { error = "invalid_dit_args"; return false; }
+
+  uint32_t ph = img_ph;
+  uint32_t pw = img_pw;
+  if (ph == 0 || pw == 0) {
+    const uint32_t side = static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(img_len))));
+    if (side * side != img_len) { error = "non_square_img_len_without_ph_pw"; return false; }
+    ph = side;
+    pw = side;
+  }
+  if (ph * pw != img_len) { error = "ph_pw_mismatch_img_len"; return false; }
 
   constexpr uint32_t H = Klein9BConfig::kHiddenSize;       // 4096
   constexpr uint32_t NH = Klein9BConfig::kNumHeads;        // 32
@@ -200,13 +343,130 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
   }
 
   std::vector<float> rope_cos, rope_sin;
-  build_rope_tabs(S, HD, rope_cos, rope_sin);
+  build_flux2_rope_tabs(txt_len, ph, pw, rope_cos, rope_sin);
+
+  // Persistent GPU scratch buffers for attention/RoPE/SwiGLU/GEMM when CUDA resident.
+#ifdef FELSIC_KERNELS_CUDA
+  float *d_x = nullptr, *d_y = nullptr, *d_jq = nullptr, *d_jk = nullptr, *d_jv = nullptr;
+  float *d_jqr = nullptr, *d_jkr = nullptr, *d_ja = nullptr, *d_cos = nullptr, *d_sin = nullptr;
+  uint16_t* d_norm = nullptr;
+  const bool use_gpu_ops = cuda_resident_ && (cudaSetDevice(0) == cudaSuccess) &&
+      cudaMalloc(&d_x, static_cast<size_t>(S) * 16384u * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_y, static_cast<size_t>(S) * 36864u * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_jq, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_jk, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_jv, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_jqr, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_jkr, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_ja, static_cast<size_t>(S) * H * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_cos, rope_cos.size() * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_sin, rope_sin.size() * sizeof(float)) == cudaSuccess &&
+      cudaMalloc(&d_norm, HD * sizeof(uint16_t)) == cudaSuccess &&
+      cudaMemcpy(d_cos, rope_cos.data(), rope_cos.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess &&
+      cudaMemcpy(d_sin, rope_sin.data(), rope_sin.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess;
+  auto free_scratch = [&]() {
+    if (d_x) cudaFree(d_x);
+    if (d_y) cudaFree(d_y);
+    if (d_jq) cudaFree(d_jq);
+    if (d_jk) cudaFree(d_jk);
+    if (d_jv) cudaFree(d_jv);
+    if (d_jqr) cudaFree(d_jqr);
+    if (d_jkr) cudaFree(d_jkr);
+    if (d_ja) cudaFree(d_ja);
+    if (d_cos) cudaFree(d_cos);
+    if (d_sin) cudaFree(d_sin);
+    if (d_norm) cudaFree(d_norm);
+  };
+  auto run_q40_fast = [&](const std::string& name, const float* x, float* y, uint32_t tok, uint32_t out_d, uint32_t in_d) -> bool {
+    if (use_gpu_ops) {
+      const auto dit = q40_dev_cache_.find(name);
+      if (dit != q40_dev_cache_.end() && dit->second != nullptr) {
+        const size_t xb = static_cast<size_t>(tok) * in_d * sizeof(float);
+        const size_t yb = static_cast<size_t>(tok) * out_d * sizeof(float);
+        if (cudaMemcpy(d_x, x, xb, cudaMemcpyHostToDevice) == cudaSuccess &&
+            kernels::launch_q4_0_gemm_f32(reinterpret_cast<const kernels::BlockQ4_0*>(dit->second), d_x, d_y, tok, out_d, in_d) == 0 &&
+            cudaMemcpy(y, d_y, yb, cudaMemcpyDeviceToHost) == cudaSuccess) {
+          return true;
+        }
+      }
+    }
+    return run_q40_linear(name, x, y, tok, out_d, in_d, error);
+  };
+#else
+  const bool use_gpu_ops = false;
+  auto free_scratch = []() {};
+  auto run_q40_fast = [&](const std::string& name, const float* x, float* y, uint32_t tok, uint32_t out_d, uint32_t in_d) -> bool {
+    return run_q40_linear(name, x, y, tok, out_d, in_d, error);
+  };
+#endif
+
+  auto get_bf16_u16 = [&](const std::string& key, const uint16_t*& out_ptr) -> bool {
+    const auto it = bf16_u16_cache_.find(key);
+    if (it == bf16_u16_cache_.end() || it->second.size() != HD) {
+      error = "missing_bf16_u16:" + key;
+      return false;
+    }
+    out_ptr = it->second.data();
+    return true;
+  };
+
+  auto run_attn = [&](const std::vector<float>& jq,
+                      const std::vector<float>& jk,
+                      const std::vector<float>& jv,
+                      const uint16_t* tqn, const uint16_t* tkn,
+                      const uint16_t* iqn, const uint16_t* ikn,
+                      std::vector<float>& ja) -> bool {
+#ifdef FELSIC_KERNELS_CUDA
+    if (use_gpu_ops) {
+      const size_t sb = static_cast<size_t>(S) * H * sizeof(float);
+      bool ok = cudaMemcpy(d_jq, jq.data(), sb, cudaMemcpyHostToDevice) == cudaSuccess &&
+                cudaMemcpy(d_jk, jk.data(), sb, cudaMemcpyHostToDevice) == cudaSuccess &&
+                cudaMemcpy(d_jv, jv.data(), sb, cudaMemcpyHostToDevice) == cudaSuccess;
+      if (ok && iqn && ikn) {
+        ok = cudaMemcpy(d_norm, tqn, HD * sizeof(uint16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+             kernels::launch_qk_rmsnorm_bf16scale_f32(d_jq, d_norm, d_jq, txt_len * NH, HD) == 0 &&
+             cudaMemcpy(d_norm, tkn, HD * sizeof(uint16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+             kernels::launch_qk_rmsnorm_bf16scale_f32(d_jk, d_norm, d_jk, txt_len * NH, HD) == 0 &&
+             cudaMemcpy(d_norm, iqn, HD * sizeof(uint16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+             kernels::launch_qk_rmsnorm_bf16scale_f32(d_jq + static_cast<size_t>(txt_len) * H, d_norm, d_jq + static_cast<size_t>(txt_len) * H, img_len * NH, HD) == 0 &&
+             cudaMemcpy(d_norm, ikn, HD * sizeof(uint16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+             kernels::launch_qk_rmsnorm_bf16scale_f32(d_jk + static_cast<size_t>(txt_len) * H, d_norm, d_jk + static_cast<size_t>(txt_len) * H, img_len * NH, HD) == 0;
+      } else if (ok) {
+        ok = cudaMemcpy(d_norm, tqn, HD * sizeof(uint16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+             kernels::launch_qk_rmsnorm_bf16scale_f32(d_jq, d_norm, d_jq, S * NH, HD) == 0 &&
+             cudaMemcpy(d_norm, tkn, HD * sizeof(uint16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+             kernels::launch_qk_rmsnorm_bf16scale_f32(d_jk, d_norm, d_jk, S * NH, HD) == 0;
+      }
+      if (ok &&
+          kernels::launch_rope_apply_f32(d_jq, d_cos, d_sin, d_jqr, S, NH, HD) == 0 &&
+          kernels::launch_rope_apply_f32(d_jk, d_cos, d_sin, d_jkr, S, NH, HD) == 0 &&
+          kernels::launch_sdpa_noncausal_f32(d_jqr, d_jkr, d_jv, d_ja, S, NH, HD, attn_scale) == 0 &&
+          cudaMemcpy(ja.data(), d_ja, sb, cudaMemcpyDeviceToHost) == cudaSuccess) {
+        return true;
+      }
+    }
+#endif
+    std::vector<float> qn = jq, kn = jk, qr(jq.size()), kr(jk.size());
+    if (iqn && ikn) {
+      kernels::qk_rmsnorm_bf16scale_ref_f32(qn.data(), tqn, qn.data(), txt_len * NH, HD);
+      kernels::qk_rmsnorm_bf16scale_ref_f32(kn.data(), tkn, kn.data(), txt_len * NH, HD);
+      kernels::qk_rmsnorm_bf16scale_ref_f32(qn.data() + static_cast<size_t>(txt_len) * H, iqn, qn.data() + static_cast<size_t>(txt_len) * H, img_len * NH, HD);
+      kernels::qk_rmsnorm_bf16scale_ref_f32(kn.data() + static_cast<size_t>(txt_len) * H, ikn, kn.data() + static_cast<size_t>(txt_len) * H, img_len * NH, HD);
+    } else {
+      kernels::qk_rmsnorm_bf16scale_ref_f32(qn.data(), tqn, qn.data(), S * NH, HD);
+      kernels::qk_rmsnorm_bf16scale_ref_f32(kn.data(), tkn, kn.data(), S * NH, HD);
+    }
+    kernels::rope_apply_ref_f32(qn.data(), rope_cos.data(), rope_sin.data(), qr.data(), S, NH, HD);
+    kernels::rope_apply_ref_f32(kn.data(), rope_cos.data(), rope_sin.data(), kr.data(), S, NH, HD);
+    kernels::sdpa_noncausal_ref_f32(qr.data(), kr.data(), jv.data(), ja.data(), S, NH, HD, attn_scale);
+    return true;
+  };
 
   // 4. Double blocks (dual-stream image + text joint attention)
   std::vector<float> img_n(img.size()), txt_n(txt.size());
   std::vector<float> img_qkv(static_cast<size_t>(img_len) * 3u * H), txt_qkv(static_cast<size_t>(txt_len) * 3u * H);
   std::vector<float> jq(static_cast<size_t>(S) * H), jk(static_cast<size_t>(S) * H), jv(static_cast<size_t>(S) * H);
-  std::vector<float> jqr(static_cast<size_t>(S) * H), jkr(static_cast<size_t>(S) * H), ja(static_cast<size_t>(S) * H);
+  std::vector<float> ja(static_cast<size_t>(S) * H);
   std::vector<float> img_proj(img.size()), txt_proj(txt.size());
   std::vector<float> img_gu(static_cast<size_t>(img_len) * 2u * MLP), txt_gu(static_cast<size_t>(txt_len) * 2u * MLP);
   std::vector<float> img_sw(static_cast<size_t>(img_len) * MLP), txt_sw(static_cast<size_t>(txt_len) * MLP);
@@ -215,8 +475,9 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
     const std::string p = "double_blocks." + std::to_string(bi) + ".";
     kernels::adaln_modulate_ref_f32(img.data(), mod_img.data(), mod_img.data() + H, img_n.data(), img_len, H);
     kernels::adaln_modulate_ref_f32(txt.data(), mod_txt.data(), mod_txt.data() + H, txt_n.data(), txt_len, H);
-    if (!run_q40_linear(p + "img_attn.qkv.weight", img_n.data(), img_qkv.data(), img_len, 3u * H, H, error) ||
-        !run_q40_linear(p + "txt_attn.qkv.weight", txt_n.data(), txt_qkv.data(), txt_len, 3u * H, H, error)) {
+    if (!run_q40_fast(p + "img_attn.qkv.weight", img_n.data(), img_qkv.data(), img_len, 3u * H, H) ||
+        !run_q40_fast(p + "txt_attn.qkv.weight", txt_n.data(), txt_qkv.data(), txt_len, 3u * H, H)) {
+      free_scratch();
       return false;
     }
     for (uint32_t t = 0; t < txt_len; ++t) {
@@ -232,22 +493,19 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
       std::memcpy(jv.data() + static_cast<size_t>(txt_len + t) * H, src + 2u * H, H * sizeof(float));
     }
 
-    std::vector<uint16_t> tqn, tkn, iqn, ikn;
-    read_bf16_u16(path_, report_.tensors.at(p + "txt_attn.norm.query_norm.scale"), tqn);
-    read_bf16_u16(path_, report_.tensors.at(p + "txt_attn.norm.key_norm.scale"), tkn);
-    read_bf16_u16(path_, report_.tensors.at(p + "img_attn.norm.query_norm.scale"), iqn);
-    read_bf16_u16(path_, report_.tensors.at(p + "img_attn.norm.key_norm.scale"), ikn);
-    kernels::qk_rmsnorm_bf16scale_ref_f32(jq.data(), tqn.data(), jq.data(), txt_len * NH, HD);
-    kernels::qk_rmsnorm_bf16scale_ref_f32(jk.data(), tkn.data(), jk.data(), txt_len * NH, HD);
-    kernels::qk_rmsnorm_bf16scale_ref_f32(jq.data() + static_cast<size_t>(txt_len) * H, iqn.data(), jq.data() + static_cast<size_t>(txt_len) * H, img_len * NH, HD);
-    kernels::qk_rmsnorm_bf16scale_ref_f32(jk.data() + static_cast<size_t>(txt_len) * H, ikn.data(), jk.data() + static_cast<size_t>(txt_len) * H, img_len * NH, HD);
+    const uint16_t *tqn = nullptr, *tkn = nullptr, *iqn = nullptr, *ikn = nullptr;
+    if (!get_bf16_u16(p + "txt_attn.norm.query_norm.scale", tqn) ||
+        !get_bf16_u16(p + "txt_attn.norm.key_norm.scale", tkn) ||
+        !get_bf16_u16(p + "img_attn.norm.query_norm.scale", iqn) ||
+        !get_bf16_u16(p + "img_attn.norm.key_norm.scale", ikn) ||
+        !run_attn(jq, jk, jv, tqn, tkn, iqn, ikn, ja)) {
+      free_scratch();
+      return false;
+    }
 
-    kernels::rope_apply_ref_f32(jq.data(), rope_cos.data(), rope_sin.data(), jqr.data(), S, NH, HD);
-    kernels::rope_apply_ref_f32(jk.data(), rope_cos.data(), rope_sin.data(), jkr.data(), S, NH, HD);
-    kernels::sdpa_noncausal_ref_f32(jqr.data(), jkr.data(), jv.data(), ja.data(), S, NH, HD, attn_scale);
-
-    if (!run_q40_linear(p + "txt_attn.proj.weight", ja.data(), txt_proj.data(), txt_len, H, H, error) ||
-        !run_q40_linear(p + "img_attn.proj.weight", ja.data() + static_cast<size_t>(txt_len) * H, img_proj.data(), img_len, H, H, error)) {
+    if (!run_q40_fast(p + "txt_attn.proj.weight", ja.data(), txt_proj.data(), txt_len, H, H) ||
+        !run_q40_fast(p + "img_attn.proj.weight", ja.data() + static_cast<size_t>(txt_len) * H, img_proj.data(), img_len, H, H)) {
+      free_scratch();
       return false;
     }
     for (uint32_t t = 0; t < txt_len; ++t) {
@@ -259,8 +517,9 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
 
     kernels::adaln_modulate_ref_f32(txt.data(), mod_txt.data() + 3u * H, mod_txt.data() + 4u * H, txt_n.data(), txt_len, H);
     kernels::adaln_modulate_ref_f32(img.data(), mod_img.data() + 3u * H, mod_img.data() + 4u * H, img_n.data(), img_len, H);
-    if (!run_q40_linear(p + "txt_mlp.0.weight", txt_n.data(), txt_gu.data(), txt_len, 2u * MLP, H, error) ||
-        !run_q40_linear(p + "img_mlp.0.weight", img_n.data(), img_gu.data(), img_len, 2u * MLP, H, error)) {
+    if (!run_q40_fast(p + "txt_mlp.0.weight", txt_n.data(), txt_gu.data(), txt_len, 2u * MLP, H) ||
+        !run_q40_fast(p + "img_mlp.0.weight", img_n.data(), img_gu.data(), img_len, 2u * MLP, H)) {
+      free_scratch();
       return false;
     }
     for (uint32_t t = 0; t < txt_len; ++t) {
@@ -269,8 +528,9 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
     for (uint32_t t = 0; t < img_len; ++t) {
       kernels::swiglu_fused_ref_f32(img_gu.data() + static_cast<size_t>(t) * 2u * MLP, img_gu.data() + static_cast<size_t>(t) * 2u * MLP + MLP, img_sw.data() + static_cast<size_t>(t) * MLP, MLP);
     }
-    if (!run_q40_linear(p + "txt_mlp.2.weight", txt_sw.data(), txt_proj.data(), txt_len, H, MLP, error) ||
-        !run_q40_linear(p + "img_mlp.2.weight", img_sw.data(), img_proj.data(), img_len, H, MLP, error)) {
+    if (!run_q40_fast(p + "txt_mlp.2.weight", txt_sw.data(), txt_proj.data(), txt_len, H, MLP) ||
+        !run_q40_fast(p + "img_mlp.2.weight", img_sw.data(), img_proj.data(), img_len, H, MLP)) {
+      free_scratch();
       return false;
     }
     for (uint32_t t = 0; t < txt_len; ++t) {
@@ -290,7 +550,10 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
   for (uint32_t bi = 0; bi < n_single; ++bi) {
     const std::string p = "single_blocks." + std::to_string(bi) + ".";
     kernels::adaln_modulate_ref_f32(x.data(), mod_single.data(), mod_single.data() + H, xn.data(), S, H);
-    if (!run_q40_linear(p + "linear1.weight", xn.data(), lin1.data(), S, 36864u, H, error)) return false;
+    if (!run_q40_fast(p + "linear1.weight", xn.data(), lin1.data(), S, 36864u, H)) {
+      free_scratch();
+      return false;
+    }
 
     for (uint32_t t = 0; t < S; ++t) {
       const float* src = lin1.data() + static_cast<size_t>(t) * 36864u;
@@ -298,14 +561,13 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
       std::memcpy(jk.data() + static_cast<size_t>(t) * H, src + H, H * sizeof(float));
       std::memcpy(jv.data() + static_cast<size_t>(t) * H, src + 2u * H, H * sizeof(float));
     }
-    std::vector<uint16_t> qn, kn;
-    read_bf16_u16(path_, report_.tensors.at(p + "norm.query_norm.scale"), qn);
-    read_bf16_u16(path_, report_.tensors.at(p + "norm.key_norm.scale"), kn);
-    kernels::qk_rmsnorm_bf16scale_ref_f32(jq.data(), qn.data(), jq.data(), S * NH, HD);
-    kernels::qk_rmsnorm_bf16scale_ref_f32(jk.data(), kn.data(), jk.data(), S * NH, HD);
-    kernels::rope_apply_ref_f32(jq.data(), rope_cos.data(), rope_sin.data(), jqr.data(), S, NH, HD);
-    kernels::rope_apply_ref_f32(jk.data(), rope_cos.data(), rope_sin.data(), jkr.data(), S, NH, HD);
-    kernels::sdpa_noncausal_ref_f32(jqr.data(), jkr.data(), jv.data(), ja.data(), S, NH, HD, attn_scale);
+    const uint16_t *qn = nullptr, *kn = nullptr;
+    if (!get_bf16_u16(p + "norm.query_norm.scale", qn) ||
+        !get_bf16_u16(p + "norm.key_norm.scale", kn) ||
+        !run_attn(jq, jk, jv, qn, kn, nullptr, nullptr, ja)) {
+      free_scratch();
+      return false;
+    }
 
     for (uint32_t t = 0; t < S; ++t) {
       float* dst = concat.data() + static_cast<size_t>(t) * 16384u;
@@ -313,11 +575,16 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
       const float* mlp_src = lin1.data() + static_cast<size_t>(t) * 36864u + 3u * H;
       kernels::swiglu_fused_ref_f32(mlp_src, mlp_src + MLP, dst + H, MLP);
     }
-    if (!run_q40_linear(p + "linear2.weight", concat.data(), s_out.data(), S, H, 16384u, error)) return false;
+    if (!run_q40_fast(p + "linear2.weight", concat.data(), s_out.data(), S, H, 16384u)) {
+      free_scratch();
+      return false;
+    }
     for (uint32_t t = 0; t < S; ++t) {
       for (uint32_t c = 0; c < H; ++c) x[static_cast<size_t>(t) * H + c] += mod_single[2u * H + c] * s_out[static_cast<size_t>(t) * H + c];
     }
   }
+
+  free_scratch();
 
   // 6. Final layer (img slice only) -> [img_len, 128]
   std::vector<float> fmod(2u * H), img_final_n(static_cast<size_t>(img_len) * H);

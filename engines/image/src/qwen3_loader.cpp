@@ -225,36 +225,74 @@ std::vector<int32_t> Qwen3TextEncoderLoader::encode(const std::string& prompt, b
   if (add_bos) ids.push_back(static_cast<int32_t>(cfg_.bos_token_id));
   if (prompt.empty()) return ids;
 
-  // Byte-level GPT-2 BPE encoding over the prompt
-  std::vector<std::string> pieces;
-  pieces.reserve(prompt.size());
-  for (unsigned char c : prompt) {
-    pieces.push_back(byte_to_gpt2_utf8(c));
-  }
+  // Byte-level GPT-2 BPE encoding with exact special-token passthrough
+  // (required for Flux.2 Klein 9B chat template tags).
+  static const char* const kSpecials[] = {
+      "<|im_start|>",
+      "<|im_end|>",
+      "<|endoftext|>",
+      "<think>",
+      "</think>",
+  };
 
-  while (pieces.size() > 1) {
-    uint32_t best_rank = std::numeric_limits<uint32_t>::max();
-    size_t best_i = 0;
-    bool found = false;
-    for (size_t i = 0; i + 1 < pieces.size(); ++i) {
-      const auto it = merge_ranks_.find(pieces[i] + " " + pieces[i + 1]);
-      if (it != merge_ranks_.end() && it->second < best_rank) {
-        best_rank = it->second;
-        best_i = i;
-        found = true;
+  auto encode_plain = [&](const std::string& seg) {
+    if (seg.empty()) return;
+    std::vector<std::string> pieces;
+    pieces.reserve(seg.size());
+    for (unsigned char c : seg) {
+      pieces.push_back(byte_to_gpt2_utf8(c));
+    }
+    while (pieces.size() > 1) {
+      uint32_t best_rank = std::numeric_limits<uint32_t>::max();
+      size_t best_i = 0;
+      bool found = false;
+      for (size_t i = 0; i + 1 < pieces.size(); ++i) {
+        const auto it = merge_ranks_.find(pieces[i] + " " + pieces[i + 1]);
+        if (it != merge_ranks_.end() && it->second < best_rank) {
+          best_rank = it->second;
+          best_i = i;
+          found = true;
+        }
+      }
+      if (!found) break;
+      pieces[best_i] += pieces[best_i + 1];
+      pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(best_i + 1));
+    }
+    ids.reserve(ids.size() + pieces.size());
+    for (const auto& p : pieces) {
+      const auto it = token_to_id_.find(p);
+      if (it != token_to_id_.end()) {
+        ids.push_back(it->second);
       }
     }
-    if (!found) break;
-    pieces[best_i] += pieces[best_i + 1];
-    pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(best_i + 1));
-  }
+  };
 
-  ids.reserve(ids.size() + pieces.size());
-  for (const auto& p : pieces) {
-    const auto it = token_to_id_.find(p);
+  size_t pos = 0;
+  while (pos < prompt.size()) {
+    size_t best_pos = std::string::npos;
+    std::string best_tok;
+    for (const char* sp : kSpecials) {
+      const std::string s(sp);
+      const size_t f = prompt.find(s, pos);
+      if (f != std::string::npos && (best_pos == std::string::npos || f < best_pos)) {
+        best_pos = f;
+        best_tok = s;
+      }
+    }
+    if (best_pos == std::string::npos) {
+      encode_plain(prompt.substr(pos));
+      break;
+    }
+    if (best_pos > pos) {
+      encode_plain(prompt.substr(pos, best_pos - pos));
+    }
+    const auto it = token_to_id_.find(best_tok);
     if (it != token_to_id_.end()) {
       ids.push_back(it->second);
+    } else {
+      encode_plain(best_tok);
     }
+    pos = best_pos + best_tok.size();
   }
   return ids;
 }

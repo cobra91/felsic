@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace felsic::image {
@@ -17,8 +18,13 @@ namespace felsic::image {
 class Klein9BDitRunner {
 public:
   explicit Klein9BDitRunner(std::string gguf_path);
+  ~Klein9BDitRunner();
+
+  Klein9BDitRunner(const Klein9BDitRunner&) = delete;
+  Klein9BDitRunner& operator=(const Klein9BDitRunner&) = delete;
 
   bool load(std::string& error);
+  void release_cache() noexcept;
   bool is_loaded() const noexcept { return report_.ok; }
   const Klein9BGgufReport& report() const noexcept { return report_; }
 
@@ -27,6 +33,7 @@ public:
   //   txt_cond:    [txt_len * 12288] (concatenated Qwen3 hidden states)
   //   timestep:    scalar in [0, 1] (scaled to 0..1000 internally)
   //   max_double / max_single: set > 0 to run a layer prefix for fast smoke testing.
+  //   img_ph / img_pw: latent patch grid height/width (0 = assume square sqrt(img_len)).
   bool predict_velocity_f32(const float* img_patches,
                             uint32_t img_len,
                             const float* txt_cond,
@@ -35,7 +42,9 @@ public:
                             std::vector<float>& out_v_pred,
                             std::string& error,
                             uint32_t max_double = 0,
-                            uint32_t max_single = 0) const;
+                            uint32_t max_single = 0,
+                            uint32_t img_ph = 0,
+                            uint32_t img_pw = 0) const;
 
 private:
   bool read_bf16_f32(const std::string& name, std::vector<float>& out, std::string& error) const;
@@ -56,6 +65,11 @@ private:
 
   std::string path_;
   Klein9BGgufReport report_;
+  std::unordered_map<std::string, std::vector<float>> bf16_cache_;
+  std::unordered_map<std::string, std::vector<uint16_t>> bf16_u16_cache_;
+  std::unordered_map<std::string, void*> q40_dev_cache_;
+  std::unordered_map<std::string, std::vector<uint8_t>> q40_host_cache_;
+  bool cuda_resident_ = false;
 };
 
 } // namespace felsic::image
