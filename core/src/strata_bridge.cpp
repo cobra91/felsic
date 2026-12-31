@@ -110,17 +110,50 @@ StrataBridge::StrataBridge(StrataBridgeConfig cfg) : cfg_(std::move(cfg)) {
   }
 }
 
-bool StrataBridge::parse_endpoint(std::string& host, uint16_t& port, std::string& base_path) const {
-  std::string url = cfg_.endpoint_url;
+bool StrataBridge::is_attached() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return !cfg_.endpoint_url.empty();
+}
+
+std::string StrataBridge::endpoint_url() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return cfg_.endpoint_url;
+}
+
+bool StrataBridge::parse_endpoint_str(const std::string& url_in,
+                                      std::string& host,
+                                      uint16_t& port,
+                                      std::string& base_path) {
+  if (url_in.empty() || url_in.size() > 512) return false;
+  for (unsigned char c : url_in) {
+    if (c <= 0x20 || c == 0x7F || c == '\\') return false;
+  }
+  std::string url = url_in;
   const std::string prefix = "http://";
   if (url.rfind(prefix, 0) == 0) {
     url = url.substr(prefix.size());
   } else if (url.rfind("https://", 0) == 0) {
-    return false; // Plain HTTP local backend supported in POC
+    return false;
   }
   const size_t slash = url.find('/');
   std::string hostport = (slash == std::string::npos) ? url : url.substr(0, slash);
   base_path = (slash == std::string::npos) ? "" : url.substr(slash);
+
+  if (!hostport.empty() && hostport.front() == '[') {
+    const size_t rb = hostport.find(']');
+    if (rb == std::string::npos) return false;
+    host = hostport.substr(1, rb - 1);
+    if (rb + 1 < hostport.size() && hostport[rb + 1] == ':') {
+      const int p = std::atoi(hostport.substr(rb + 2).c_str());
+      if (p <= 0 || p > 65535) return false;
+      port = static_cast<uint16_t>(p);
+    } else if (rb + 1 == hostport.size()) {
+      port = 80;
+    } else {
+      return false;
+    }
+    return !host.empty();
+  }
 
   const size_t colon = hostport.rfind(':');
   if (colon == std::string::npos) {
@@ -133,6 +166,37 @@ bool StrataBridge::parse_endpoint(std::string& host, uint16_t& port, std::string
     port = static_cast<uint16_t>(p);
   }
   return !host.empty();
+}
+
+bool StrataBridge::parse_endpoint(std::string& host, uint16_t& port, std::string& base_path) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return parse_endpoint_str(cfg_.endpoint_url, host, port, base_path);
+}
+
+bool StrataBridge::is_loopback_url(const std::string& url) {
+  if (url.rfind("http://", 0) != 0) return false;
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!parse_endpoint_str(url, host, port, base_path)) return false;
+  const std::string h = to_lower_copy(host);
+  return h == "127.0.0.1" || h == "localhost" || h == "::1";
+}
+
+bool StrataBridge::set_endpoint_url(const std::string& url) {
+  std::string trimmed = url;
+  while (!trimmed.empty() && trimmed.back() == '/') {
+    trimmed.pop_back();
+  }
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!parse_endpoint_str(trimmed, host, port, base_path)) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  cfg_.endpoint_url = std::move(trimmed);
+  return true;
 }
 
 ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json) const {
@@ -260,13 +324,6 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   return resp;
 }
 
-void StrataBridge::set_endpoint_url(const std::string& url) {
-  cfg_.endpoint_url = url;
-  while (!cfg_.endpoint_url.empty() && cfg_.endpoint_url.back() == '/') {
-    cfg_.endpoint_url.pop_back();
-  }
-}
-
 bool StrataBridge::probe_endpoint(const std::string& url, int timeout_ms) {
   StrataBridgeConfig tmp;
   tmp.endpoint_url = url;
@@ -330,9 +387,15 @@ std::string StrataBridge::discover_binary() {
 #endif
 
   for (const char* name : kNames) {
-    candidates.emplace_back(fs::current_path() / name);
-    candidates.emplace_back(fs::current_path() / "third_party" / "strata" / "build" / name);
-    candidates.emplace_back(fs::current_path() / "third_party" / "strata" / "build" / "Release" / name);
+    std::error_code cwd_ec;
+    const fs::path cwd = fs::current_path(cwd_ec);
+    if (!cwd_ec) {
+      candidates.emplace_back(cwd / name);
+      candidates.emplace_back(cwd / "build" / name);
+      candidates.emplace_back(cwd / "build" / "Release" / name);
+      candidates.emplace_back(cwd / "third_party" / "strata" / "build" / name);
+      candidates.emplace_back(cwd / "third_party" / "strata" / "build" / "Release" / name);
+    }
   }
 
   for (const auto& p : candidates) {
@@ -363,16 +426,16 @@ bool StrataBridge::auto_attach_local() {
 }
 
 std::string StrataBridge::status_json() const {
-  const std::string bin_path = discover_binary();
-  const bool binary_found = !bin_path.empty();
-  const char* state = is_attached() ? "connected" : (binary_found ? "binary_ready" : "not_installed");
+  const std::string ep = endpoint_url();
+  const bool attached = !ep.empty();
+  const bool binary_found = !discover_binary().empty();
+  const char* state = attached ? "connected" : (binary_found ? "binary_ready" : "not_installed");
   std::ostringstream os;
   os << "{\"backend\":\"strata\",\"license\":\"MIT\",\"attached\":"
-     << (is_attached() ? "true" : "false")
-     << ",\"endpoint\":\"" << json::escape(cfg_.endpoint_url) << "\""
+     << (attached ? "true" : "false")
+     << ",\"endpoint\":\"" << json::escape(ep) << "\""
      << ",\"state\":\"" << state << "\""
      << ",\"binary_found\":" << (binary_found ? "true" : "false")
-     << ",\"binary_path\":\"" << json::escape(bin_path) << "\""
      << ",\"install_url\":\"" << kInstallUrl << "\"}";
   return os.str();
 }

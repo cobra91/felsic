@@ -485,6 +485,7 @@ const I18N = {
     st_setup: 'Setup needed',
     st_connected: 'Connected',
     st_not_connected: 'Not connected',
+    st_coming_soon: 'Coming soon',
     mode_cross: 'Parallel',
     mode_split: 'Combined',
     mode_cross_desc: '2 tasks at once: GPU 0 chats while GPU 1 creates images',
@@ -535,6 +536,7 @@ const I18N = {
     st_setup: 'Configuration requise',
     st_connected: 'Connecté',
     st_not_connected: 'Non connecté',
+    st_coming_soon: 'Bientôt disponible',
     mode_cross: 'Parallèle',
     mode_split: 'Combiné',
     mode_cross_desc: '2 tâches à la fois : GPU 0 discute pendant que GPU 1 crée des images',
@@ -585,6 +587,7 @@ const I18N = {
     st_setup: 'Configuración necesaria',
     st_connected: 'Conectado',
     st_not_connected: 'No conectado',
+    st_coming_soon: 'Próximamente',
     mode_cross: 'Paralelo',
     mode_split: 'Combinado',
     mode_cross_desc: '2 tareas a la vez: GPU 0 chatea mientras GPU 1 crea imágenes',
@@ -672,6 +675,7 @@ function applyLanguage(lang) {
   });
   updateGpuModeButtons();
   renderHistory();
+  if (typeof activeView !== 'undefined' && activeView === 'models') refreshModels();
   setTaskMode(taskMode);
 }
 
@@ -1236,19 +1240,19 @@ async function refreshModels() {
     grid.innerHTML = list.map(m => {
       const ok = (m.status === 'ready' || m.status === 'attached');
       const info = labels[m.id] || { title: m.id, desc: m.kind };
-      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? 'Coming soon' : i18n('st_not_connected'));
+      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('st_not_connected'));
       let actionHtml = '';
       if (m.id === 'strata-llm' && !modelState.strata) {
         if (strataState === 'binary_ready') {
           actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
             <button type="button" class="pill-btn active" id="strataConnectBtn">${escapeHtml(i18n('strata_connect_btn'))}</button>
-            <span id="strataActionMsg" style="font-size:11px;color:var(--muted)"></span>
+            <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
           </div>`;
         } else {
           actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <a class="pill-btn active" href="${escapeHtml(installUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">${escapeHtml(i18n('strata_install_btn'))}</a>
             <button type="button" class="pill-btn" id="strataConnectBtn">${escapeHtml(i18n('strata_detect_btn'))}</button>
-            <span id="strataActionMsg" style="font-size:11px;color:var(--muted)"></span>
+            <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
           </div>`;
         }
       }
@@ -1269,7 +1273,9 @@ async function refreshModels() {
 }
 
 async function connectStrata() {
+  const btn = document.getElementById('strataConnectBtn');
   const msg = document.getElementById('strataActionMsg');
+  if (btn) btn.disabled = true;
   if (msg) msg.textContent = i18n('strata_connecting');
   try {
     const r = await fetch(API_BASE + '/v1/strata/connect', {
@@ -1278,13 +1284,14 @@ async function connectStrata() {
       body: '{}'
     });
     if (r.ok && r.status === 200) {
-      if (msg) msg.textContent = i18n('strata_found');
       await refreshModels();
     } else {
       if (msg) msg.textContent = i18n('strata_not_found');
     }
   } catch (e) {
     if (msg) msg.textContent = i18n('strata_not_found');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
