@@ -493,6 +493,7 @@ const I18N = {
     st_setup: 'Setup needed',
     st_connected: 'Connected',
     st_not_connected: 'Not connected',
+    st_coming_soon: 'Coming soon',
     mode_cross: 'Parallel',
     mode_split: 'Combined',
     mode_cross_desc: '2 tasks at once: GPU 0 chats while GPU 1 creates images',
@@ -509,6 +510,14 @@ const I18N = {
     done_in: 'Done in',
     done_lbl: 'Done',
     save_png: 'Save PNG',
+    strata_connect_btn: 'Connect Strata',
+    strata_install_btn: 'Install Strata',
+    strata_detect_btn: 'Detect',
+    strata_desc_connected: 'Connected and ready to chat.',
+    strata_desc_binary: 'Strata found on this PC. Click to connect or start it.',
+    strata_desc_missing: 'Strata is not installed yet. Install it to enable local chat.',
+    strata_connecting: 'Looking for Strata…',
+    strata_not_found: 'No running Strata server found.',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
   },
@@ -534,6 +543,7 @@ const I18N = {
     st_setup: 'Configuration requise',
     st_connected: 'Connecté',
     st_not_connected: 'Non connecté',
+    st_coming_soon: 'Bientôt disponible',
     mode_cross: 'Parallèle',
     mode_split: 'Combiné',
     mode_cross_desc: '2 tâches à la fois : GPU 0 discute pendant que GPU 1 crée des images',
@@ -550,6 +560,14 @@ const I18N = {
     done_in: 'Terminé en',
     done_lbl: 'Terminé',
     save_png: 'Enregistrer PNG',
+    strata_connect_btn: 'Connecter Strata',
+    strata_install_btn: 'Installer Strata',
+    strata_detect_btn: 'Détecter',
+    strata_desc_connected: 'Connecté et prêt à discuter.',
+    strata_desc_binary: 'Strata est présent sur ce PC. Cliquez pour le connecter.',
+    strata_desc_missing: 'Strata n’est pas encore installé. Installez-le pour activer le chat local.',
+    strata_connecting: 'Recherche de Strata…',
+    strata_not_found: 'Aucun serveur Strata actif trouvé.',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
   },
@@ -575,6 +593,7 @@ const I18N = {
     st_setup: 'Configuración necesaria',
     st_connected: 'Conectado',
     st_not_connected: 'No conectado',
+    st_coming_soon: 'Próximamente',
     mode_cross: 'Paralelo',
     mode_split: 'Combinado',
     mode_cross_desc: '2 tareas a la vez: GPU 0 chatea mientras GPU 1 crea imágenes',
@@ -591,6 +610,14 @@ const I18N = {
     done_in: 'Listo en',
     done_lbl: 'Listo',
     save_png: 'Guardar PNG',
+    strata_connect_btn: 'Conectar Strata',
+    strata_install_btn: 'Instalar Strata',
+    strata_detect_btn: 'Detectar',
+    strata_desc_connected: 'Conectado y listo para chatear.',
+    strata_desc_binary: 'Strata está en este PC. Haz clic para conectarlo.',
+    strata_desc_missing: 'Strata aún no está instalado. Instálalo para activar el chat local.',
+    strata_connecting: 'Buscando Strata…',
+    strata_not_found: 'No se encontró un servidor Strata activo.',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'
   }
@@ -656,6 +683,7 @@ function applyLanguage(lang) {
   });
   updateGpuModeButtons();
   renderHistory();
+  if (typeof activeView !== 'undefined' && activeView === 'models') refreshModels();
   setTaskMode(taskMode);
 }
 
@@ -1201,24 +1229,78 @@ async function refreshModels() {
     updateModelSub();
     updateModelChip();
 
+    const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
+    const strataState = strataAdapter.state || (modelState.strata ? 'connected' : 'not_installed');
+    const rawInstallUrl = strataAdapter.install_url || 'https://github.com/cobra91/Strata-DualGPU/releases';
+    const installUrl = (typeof rawInstallUrl === 'string' && rawInstallUrl.startsWith('https://'))
+      ? rawInstallUrl
+      : 'https://github.com/cobra91/Strata-DualGPU/releases';
+    const strataDesc = modelState.strata
+      ? i18n('strata_desc_connected')
+      : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
+
     const labels = {
-      'strata-llm': { title: 'Strata Chat LLM', desc: modelState.strata ? 'Connected and ready to chat.' : 'Not connected yet. Launch with --strata-url to enable chat.' },
+      'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: 'Klein 9B (Image)', desc: modelState.klein ? 'Ready to generate images locally.' : 'Configure sd-cli and Klein 9B model paths.' },
       'h3': { title: 'H3 (Video)', desc: 'Planned in a future release (Issue #7).' }
     };
-    document.getElementById('modelsGrid').innerHTML = list.map(m => {
+    const grid = document.getElementById('modelsGrid');
+    grid.innerHTML = list.map(m => {
       const ok = (m.status === 'ready' || m.status === 'attached');
       const info = labels[m.id] || { title: m.id, desc: m.kind };
-      const pillLabel = ok ? 'Ready' : (m.status === 'planned_phase4' ? 'Coming soon' : 'Not connected');
+      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('st_not_connected'));
+      let actionHtml = '';
+      if (m.id === 'strata-llm' && !modelState.strata) {
+        if (strataState === 'binary_ready') {
+          actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+            <button type="button" class="pill-btn active" id="strataConnectBtn">${escapeHtml(i18n('strata_connect_btn'))}</button>
+            <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+          </div>`;
+        } else {
+          actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <a class="pill-btn active" href="${escapeHtml(installUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">${escapeHtml(i18n('strata_install_btn'))}</a>
+            <button type="button" class="pill-btn" id="strataConnectBtn">${escapeHtml(i18n('strata_detect_btn'))}</button>
+            <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+          </div>`;
+        }
+      }
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <h3>${escapeHtml(info.title)}</h3>
-          <span class="badge ${ok ? 'completed' : ''}">${pillLabel}</span>
+          <span class="badge ${ok ? 'completed' : ''}">${escapeHtml(pillLabel)}</span>
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(info.desc)}</div>
+        ${actionHtml}
       </div>`;
     }).join('');
+    const connectBtn = document.getElementById('strataConnectBtn');
+    if (connectBtn) {
+      connectBtn.addEventListener('click', connectStrata);
+    }
   } catch (e) {}
+}
+
+async function connectStrata() {
+  const btn = document.getElementById('strataConnectBtn');
+  const msg = document.getElementById('strataActionMsg');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = i18n('strata_connecting');
+  try {
+    const r = await fetch(API_BASE + '/v1/strata/connect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    });
+    if (r.ok && r.status === 200) {
+      await refreshModels();
+    } else {
+      if (msg) msg.textContent = i18n('strata_not_found');
+    }
+  } catch (e) {
+    if (msg) msg.textContent = i18n('strata_not_found');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function refreshTasks() {

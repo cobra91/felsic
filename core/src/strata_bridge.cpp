@@ -7,9 +7,13 @@
 #include "felsic/json_utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
+#include <vector>
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
@@ -106,17 +110,50 @@ StrataBridge::StrataBridge(StrataBridgeConfig cfg) : cfg_(std::move(cfg)) {
   }
 }
 
-bool StrataBridge::parse_endpoint(std::string& host, uint16_t& port, std::string& base_path) const {
-  std::string url = cfg_.endpoint_url;
+bool StrataBridge::is_attached() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return !cfg_.endpoint_url.empty();
+}
+
+std::string StrataBridge::endpoint_url() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return cfg_.endpoint_url;
+}
+
+bool StrataBridge::parse_endpoint_str(const std::string& url_in,
+                                      std::string& host,
+                                      uint16_t& port,
+                                      std::string& base_path) {
+  if (url_in.empty() || url_in.size() > 512) return false;
+  for (unsigned char c : url_in) {
+    if (c <= 0x20 || c == 0x7F || c == '\\') return false;
+  }
+  std::string url = url_in;
   const std::string prefix = "http://";
   if (url.rfind(prefix, 0) == 0) {
     url = url.substr(prefix.size());
   } else if (url.rfind("https://", 0) == 0) {
-    return false; // Plain HTTP local backend supported in POC
+    return false;
   }
   const size_t slash = url.find('/');
   std::string hostport = (slash == std::string::npos) ? url : url.substr(0, slash);
   base_path = (slash == std::string::npos) ? "" : url.substr(slash);
+
+  if (!hostport.empty() && hostport.front() == '[') {
+    const size_t rb = hostport.find(']');
+    if (rb == std::string::npos) return false;
+    host = hostport.substr(1, rb - 1);
+    if (rb + 1 < hostport.size() && hostport[rb + 1] == ':') {
+      const int p = std::atoi(hostport.substr(rb + 2).c_str());
+      if (p <= 0 || p > 65535) return false;
+      port = static_cast<uint16_t>(p);
+    } else if (rb + 1 == hostport.size()) {
+      port = 80;
+    } else {
+      return false;
+    }
+    return !host.empty();
+  }
 
   const size_t colon = hostport.rfind(':');
   if (colon == std::string::npos) {
@@ -131,9 +168,41 @@ bool StrataBridge::parse_endpoint(std::string& host, uint16_t& port, std::string
   return !host.empty();
 }
 
+bool StrataBridge::parse_endpoint(std::string& host, uint16_t& port, std::string& base_path) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return parse_endpoint_str(cfg_.endpoint_url, host, port, base_path);
+}
+
+bool StrataBridge::is_loopback_url(const std::string& url) {
+  if (url.rfind("http://", 0) != 0) return false;
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!parse_endpoint_str(url, host, port, base_path)) return false;
+  const std::string h = to_lower_copy(host);
+  return h == "127.0.0.1" || h == "localhost";
+}
+
+bool StrataBridge::set_endpoint_url(const std::string& url) {
+  std::string trimmed = url;
+  while (!trimmed.empty() && trimmed.back() == '/') {
+    trimmed.pop_back();
+  }
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!parse_endpoint_str(trimmed, host, port, base_path)) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  cfg_.endpoint_url = std::move(trimmed);
+  return true;
+}
+
 ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json) const {
   ProxyResponse resp;
-  if (!is_attached()) {
+  const std::string ep = endpoint_url();
+  if (ep.empty()) {
     resp.http_status = 503;
     resp.error = "strata_backend_not_attached";
     resp.body = "{\"error\":\"strata_backend_not_attached\"}";
@@ -188,7 +257,7 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
     freeaddrinfo(res);
     resp.http_status = 502;
     resp.error = "strata_unreachable";
-    resp.body = "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(cfg_.endpoint_url) + "\"}";
+    resp.body = "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(ep) + "\"}";
     return resp;
   }
   freeaddrinfo(res);
@@ -256,11 +325,120 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   return resp;
 }
 
+bool StrataBridge::probe_endpoint(const std::string& url, int timeout_ms) {
+  StrataBridgeConfig tmp;
+  tmp.endpoint_url = url;
+  StrataBridge bridge(tmp);
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!bridge.parse_endpoint(host, port, base_path)) return false;
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* res = nullptr;
+  const std::string port_str = std::to_string(port);
+  if (getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res) != 0 || !res) {
+    return false;
+  }
+
+  socket_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+  if (s == kInvalidSock) {
+    freeaddrinfo(res);
+    return false;
+  }
+
+#ifdef _WIN32
+  const DWORD timeout = static_cast<DWORD>((std::max)(timeout_ms, 100));
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+  timeval tv{};
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
+  const bool connected = (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0);
+  close_sock(s);
+  freeaddrinfo(res);
+  return connected;
+}
+
+std::string StrataBridge::discover_binary() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+
+#ifdef _WIN32
+  constexpr std::array<const char*, 2> kNames = {"strata-server.exe", "strata.exe"};
+  if (const char* local_app = std::getenv("LOCALAPPDATA")) {
+    for (const char* name : kNames) {
+      candidates.emplace_back(fs::path(local_app) / "Strata" / name);
+    }
+  }
+#else
+  constexpr std::array<const char*, 2> kNames = {"strata-server", "strata"};
+  if (const char* home = std::getenv("HOME")) {
+    for (const char* name : kNames) {
+      candidates.emplace_back(fs::path(home) / ".local" / "bin" / name);
+    }
+  }
+#endif
+
+  for (const char* name : kNames) {
+    std::error_code cwd_ec;
+    const fs::path cwd = fs::current_path(cwd_ec);
+    if (!cwd_ec) {
+      candidates.emplace_back(cwd / name);
+      candidates.emplace_back(cwd / "build" / name);
+      candidates.emplace_back(cwd / "build" / "Release" / name);
+      candidates.emplace_back(cwd / "third_party" / "strata" / "build" / name);
+      candidates.emplace_back(cwd / "third_party" / "strata" / "build" / "Release" / name);
+    }
+  }
+
+  for (const auto& p : candidates) {
+    std::error_code ec;
+    if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
+      return p.string();
+    }
+  }
+  return "";
+}
+
+bool StrataBridge::auto_attach_local() {
+  const std::string ep = endpoint_url();
+  if (!ep.empty() && probe_endpoint(ep, 400)) {
+    return true;
+  }
+  constexpr std::array<const char*, 3> kCandidates = {
+      "http://127.0.0.1:8080",
+      "http://127.0.0.1:8081",
+      "http://127.0.0.1:11434",
+  };
+  for (const char* url : kCandidates) {
+    if (probe_endpoint(url, 300)) {
+      set_endpoint_url(url);
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string StrataBridge::status_json() const {
+  const std::string ep = endpoint_url();
+  const bool attached = !ep.empty();
+  const bool binary_found = !discover_binary().empty();
+  const char* state = attached ? "connected" : (binary_found ? "binary_ready" : "not_installed");
   std::ostringstream os;
   os << "{\"backend\":\"strata\",\"license\":\"MIT\",\"attached\":"
-     << (is_attached() ? "true" : "false")
-     << ",\"endpoint\":\"" << json::escape(cfg_.endpoint_url) << "\"}";
+     << (attached ? "true" : "false")
+     << ",\"endpoint\":\"" << json::escape(ep) << "\""
+     << ",\"state\":\"" << state << "\""
+     << ",\"binary_found\":" << (binary_found ? "true" : "false")
+     << ",\"install_url\":\"" << kInstallUrl << "\"}";
   return os.str();
 }
 

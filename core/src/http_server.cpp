@@ -195,6 +195,35 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {200, "OK", "application/json", dm_.to_json()};
   }
 
+  if (method == "POST" && path == "/v1/strata/connect") {
+    const std::string requested = json::get_string(body, "endpoint", "");
+    if (!requested.empty()) {
+      if (!StrataBridge::is_loopback_url(requested)) {
+        return {400, "Bad Request", "application/json",
+                "{\"error\":\"non_loopback_endpoint_rejected\",\"hint\":\"Only local loopback http:// URLs are allowed\"}"};
+      }
+      if (StrataBridge::probe_endpoint(requested, 500)) {
+        if (!strata_.set_endpoint_url(requested)) {
+          return {400, "Bad Request", "application/json", "{\"error\":\"invalid_strata_url\"}"};
+        }
+        return {200, "OK", "application/json", strata_.status_json()};
+      }
+      return {502, "Bad Gateway", "application/json",
+              "{\"error\":\"strata_unreachable\",\"endpoint\":\"" + json::escape(requested) +
+                  "\",\"install_url\":\"" + std::string(StrataBridge::kInstallUrl) + "\"}"};
+    }
+
+    if (strata_.auto_attach_local()) {
+      return {200, "OK", "application/json", strata_.status_json()};
+    }
+
+    const std::string bin_path = StrataBridge::discover_binary();
+    if (!bin_path.empty()) {
+      return {503, "Service Unavailable", "application/json", strata_.status_json()};
+    }
+    return {404, "Not Found", "application/json", strata_.status_json()};
+  }
+
   if (method == "GET" && path == "/v1/models") {
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
