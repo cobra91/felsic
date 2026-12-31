@@ -9,6 +9,7 @@ set(FELSIC_KERNEL_SOURCES
 if(FELSIC_ENABLE_CUDA)
   list(APPEND FELSIC_KERNEL_SOURCES
     src/omni_ops.cu
+    src/omni_kquant.cu
   )
 endif()
 
@@ -32,7 +33,7 @@ if(FELSIC_ENABLE_CUDA)
   )
   target_compile_definitions(felsic_kernels PUBLIC FELSIC_KERNELS_CUDA=1)
   target_compile_options(felsic_kernels PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -Xptxas=-v>
   )
   target_link_libraries(felsic_kernels PUBLIC CUDA::cudart)
 endif()
