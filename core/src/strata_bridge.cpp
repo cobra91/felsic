@@ -183,6 +183,18 @@ bool StrataBridge::is_loopback_url(const std::string& url) {
   return h == "127.0.0.1" || h == "localhost";
 }
 
+static bool is_safe_header_token(const std::string& s) noexcept {
+  for (unsigned char c : s) {
+    if (c <= 0x20u || c >= 0x7Fu) return false;
+  }
+  return true;
+}
+
+std::string StrataBridge::api_key() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return cfg_.api_key;
+}
+
 bool StrataBridge::set_endpoint_url(const std::string& url) {
   std::string trimmed = url;
   while (!trimmed.empty() && trimmed.back() == '/') {
@@ -263,12 +275,16 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   freeaddrinfo(res);
 
   const std::string target_path = base_path + "/v1/chat/completions";
+  const std::string key = api_key();
   std::ostringstream req;
   req << "POST " << target_path << " HTTP/1.1\r\n"
       << "Host: " << host << ":" << port << "\r\n"
       << "Content-Type: application/json\r\n"
-      << "Content-Length: " << body_json.size() << "\r\n"
-      << "Connection: close\r\n"
+      << "Content-Length: " << body_json.size() << "\r\n";
+  if (!key.empty() && is_safe_header_token(key)) {
+    req << "Authorization: Bearer " << key << "\r\n";
+  }
+  req << "Connection: close\r\n"
       << "\r\n"
       << body_json;
 
@@ -389,10 +405,14 @@ ProxyResponse StrataBridge::forward_get_models() const {
   freeaddrinfo(res);
 
   const std::string target_path = base_path + "/v1/models";
+  const std::string key = api_key();
   std::ostringstream req;
   req << "GET " << target_path << " HTTP/1.1\r\n"
-      << "Host: " << host << ":" << port << "\r\n"
-      << "Connection: close\r\n"
+      << "Host: " << host << ":" << port << "\r\n";
+  if (!key.empty() && is_safe_header_token(key)) {
+    req << "Authorization: Bearer " << key << "\r\n";
+  }
+  req << "Connection: close\r\n"
       << "\r\n";
 
   if (!send_all_bytes(s, req.str())) {
@@ -518,6 +538,8 @@ std::string StrataBridge::discover_binary() {
       candidates.emplace_back(cwd / "build" / "Release" / name);
       candidates.emplace_back(cwd / "third_party" / "strata" / "build" / name);
       candidates.emplace_back(cwd / "third_party" / "strata" / "build" / "Release" / name);
+      candidates.emplace_back(cwd / "build-strata" / "third_party" / "strata" / "engine" / name);
+      candidates.emplace_back(cwd / "build-strata" / "third_party" / "strata" / "engine" / "Release" / name);
     }
   }
 

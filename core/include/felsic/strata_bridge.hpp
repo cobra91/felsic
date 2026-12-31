@@ -12,6 +12,7 @@ namespace felsic {
 
 struct StrataBridgeConfig {
   std::string endpoint_url; // e.g. http://127.0.0.1:8080 when running an attached Strata server
+  std::string api_key;      // Optional Bearer token (never exposed in status_json)
   int timeout_ms = 120000;
 };
 
@@ -29,6 +30,7 @@ public:
 
   bool is_attached() const;
   std::string endpoint_url() const;
+  std::string api_key() const;
   bool set_endpoint_url(const std::string& url);
 
   // Returns true only when url is http:// with an exact IPv4 loopback host (127.0.0.1, localhost)

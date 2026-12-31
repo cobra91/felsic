@@ -11,6 +11,7 @@
 
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -37,20 +38,20 @@ void print_version() {
 void print_help() {
   std::cout
       << "Usage: felsicd [options]\n"
-      << "  --version            Show version, license, and mandatory attribution\n"
-      << "  --check-gpus         Probe GPUs and display Split/Cross routing plan\n"
-      << "  --serve              Run unified local HTTP API + Felsic Studio Web UI\n"
-      << "  --host <ip>          Bind address for --serve (default: 127.0.0.1)\n"
-      << "  --port <port>        TCP port for --serve (default: 8090)\n"
-      << "  --logo-path <path>   Path to felsic-logo.png for Studio UI\n"
-      << "  --strata-url <url>   Running Strata OpenAI-compatible HTTP endpoint to proxy\n"
-      << "  --sd-cli <path>      Path to sd-cli executable (Klein 9B POC adapter)\n"
-      << "  --klein-dit <path>   Path to flux-2-klein-9b DiT GGUF\n"
-      << "  --klein-te <path>    Path to flux2-klein-9b text encoder GGUF\n"
-      << "  --klein-vae <path>   Path to ae.safetensors VAE\n"
-      << "  --output-dir <dir>   Directory for generated images (default: outputs)\n"
-      << "  --mode <mode>        Set execution mode: cross (default) | split\n"
-      << "  --help               Show this help message\n";
+      << "  --version              Show version, license, and mandatory attribution\n"
+      << "  --check-gpus           Probe GPUs and display Split/Cross routing plan\n"
+      << "  --serve                Run unified local HTTP API + Felsic Studio Web UI\n"
+      << "  --host <ip>            Bind address for --serve (default: 127.0.0.1)\n"
+      << "  --port <port>          TCP port for --serve (default: 8090)\n"
+      << "  --logo-path <path>     Path to felsic-logo.png for Studio UI\n"
+      << "  --strata-url <url>     Running Strata OpenAI-compatible HTTP endpoint to proxy\n"
+      << "  --strata-api-key <key> Optional Bearer token (or FELSIC_STRATA_API_KEY env var)\n"
+      << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
+      << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
+      << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
+      << "  --output-dir <dir>     Directory for generated images (default: outputs)\n"
+      << "  --mode <mode>          Set execution mode: cross (default) | split\n"
+      << "  --help                 Show this help message\n";
 }
 
 } // namespace
@@ -85,7 +86,10 @@ int main(int argc, char** argv) {
       http_cfg.logo_path = argv[++i];
     } else if (arg == "--strata-url" && i + 1 < argc) {
       strata_cfg.endpoint_url = argv[++i];
+    } else if (arg == "--strata-api-key" && i + 1 < argc) {
+      strata_cfg.api_key = argv[++i];
     } else if (arg == "--sd-cli" && i + 1 < argc) {
+      // Deprecated no-op kept for backward CLI compatibility (Klein 9B is now native).
       media_cfg.sd_cli_path = argv[++i];
     } else if (arg == "--klein-dit" && i + 1 < argc) {
       media_cfg.klein_dit_path = argv[++i];
@@ -109,6 +113,12 @@ int main(int argc, char** argv) {
       std::cerr << "Unknown argument: " << arg << "\n";
       print_help();
       return 1;
+    }
+  }
+
+  if (strata_cfg.api_key.empty()) {
+    if (const char* env_key = std::getenv("FELSIC_STRATA_API_KEY")) {
+      strata_cfg.api_key = env_key;
     }
   }
 
