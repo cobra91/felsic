@@ -18,7 +18,7 @@ public:
   bool load_safetensors(const std::string& path, std::string& error);
   bool is_loaded() const noexcept { return loaded_; }
 
-  // Decodes CHW [32, lat_h, lat_w] latents into packed RGB24 [8*lat_h * 8*lat_w * 3].
+  // Decodes CHW [32, lat_h, lat_w] latents into packed RGB24 [8*lat_h * 8*lat_w * 3] on CPU.
   bool decode_to_rgb24(const float* latents,
                        uint32_t lat_h,
                        uint32_t lat_w,
@@ -26,6 +26,18 @@ public:
                        uint32_t& out_h,
                        uint32_t& out_w,
                        std::string& error) const;
+
+#ifdef FELSIC_KERNELS_CUDA
+  // Decodes CHW [32, lat_h, lat_w] latents using custom CUDA kernels (LICENSE-KERNELS).
+  bool decode_to_rgb24_cuda(const float* latents,
+                            uint32_t lat_h,
+                            uint32_t lat_w,
+                            std::vector<uint8_t>& out_rgb,
+                            uint32_t& out_h,
+                            uint32_t& out_w,
+                            std::string& error,
+                            int device_index = 0) const;
+#endif
 
 private:
   struct TensorView {

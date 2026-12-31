@@ -130,6 +130,24 @@ int main() {
       if (!felsic::image::encode_rgb_png(rgb.data(), out_w, out_h, out_png)) return 1;
       std::cout << "  [real_vae_decode] " << out_w << "x" << out_h
                 << " PNG=" << out_png.size() << " bytes (ZERO sd-cli!) -> PASS\n";
+
+#ifdef FELSIC_KERNELS_CUDA
+      std::vector<uint8_t> rgb_cuda;
+      uint32_t ch = 0, cw = 0;
+      if (!dec.decode_to_rgb24_cuda(lat.data(), 2, 2, rgb_cuda, ch, cw, err, 0)) {
+        std::cerr << "  [real_vae_decode_cuda] failed: " << err << "\n";
+        return 1;
+      }
+      if (ch != out_h || cw != out_w || rgb_cuda.size() != rgb.size()) return 1;
+      int max_px_diff = 0;
+      for (size_t i = 0; i < rgb.size(); ++i) {
+        const int d = std::abs(static_cast<int>(rgb_cuda[i]) - static_cast<int>(rgb[i]));
+        if (d > max_px_diff) max_px_diff = d;
+      }
+      std::cout << "  [real_vae_decode_cuda] " << cw << "x" << ch
+                << " max_px_diff=" << max_px_diff << " -> " << (max_px_diff <= 1 ? "PASS" : "FAIL") << "\n";
+      if (max_px_diff > 1) return 1;
+#endif
     }
     const std::string lora_path = R"(C:\Dev\router\sd_models\lora\KLEIN-Unchained-V2.safetensors)";
     if (std::filesystem::exists(lora_path, ec)) {
