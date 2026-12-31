@@ -96,6 +96,22 @@ void test_strata_bridge_unattached() {
   const auto px = bridge.forward_chat_completion("{}");
   EXPECT(!px.ok);
   EXPECT(px.http_status == 503);
+
+  // Strict loopback allow-list (anti-SSRF / anti-prefix-bypass)
+  EXPECT(felsic::StrataBridge::is_loopback_url("http://127.0.0.1:8080"));
+  EXPECT(felsic::StrataBridge::is_loopback_url("http://localhost:8080/v1"));
+  EXPECT(!felsic::StrataBridge::is_loopback_url("http://127.0.0.1.evil.com:8080"));
+  EXPECT(!felsic::StrataBridge::is_loopback_url("http://localhost.attacker.tld:8080"));
+  EXPECT(!felsic::StrataBridge::is_loopback_url("https://127.0.0.1:8080"));
+  EXPECT(!felsic::StrataBridge::is_loopback_url("http://[::1]:8080"));
+
+  // CRLF / control-char / backslash injection rejection in set_endpoint_url()
+  EXPECT(!bridge.set_endpoint_url("http://127.0.0.1:8080/ HTTP/1.1\r\nX-Injected: 1"));
+  EXPECT(!bridge.set_endpoint_url("http://127.0.0.1:8080\\path"));
+  EXPECT(!bridge.set_endpoint_url("http://127.0.0.1:8080\n"));
+  EXPECT(!bridge.is_attached());
+  EXPECT(bridge.set_endpoint_url("http://127.0.0.1:8080/"));
+  EXPECT(bridge.endpoint_url() == "http://127.0.0.1:8080");
 }
 
 void test_omni_config_and_les_planner() {
