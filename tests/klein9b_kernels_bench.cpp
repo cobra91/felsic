@@ -445,7 +445,6 @@ int run_on_device(int dev_idx) {
     float a2 = 0.0f, r2 = 0.0f;
     const bool ok2 = (e2 == 0) && check_allclose(ho, hr, 1e-4f, 1e-4f, a2, r2);
     cudaFree(dw); cudaFree(dx); cudaFree(dy);
-    if (!ok1 || !ok2) return 1;
 
     // QKNorm heads_total=11 (heads_total%8 != 0)
     constexpr uint32_t h_odd = 11, hd = 64;
@@ -466,7 +465,6 @@ int run_on_device(int dev_idx) {
     float a3 = 0.0f, r3 = 0.0f;
     const bool ok3 = (e3 == 0) && check_allclose(hqo, hqr, 1e-4f, 1e-4f, a3, r3);
     cudaFree(dqx); cudaFree(dqsc); cudaFree(dqy);
-    if (!ok3) return 1;
 
     // RoPE tokens=3, heads=5, head_dim=64 (total_hp=160, 160%256 != 0)
     constexpr uint32_t rt = 3, rh = 5, rd = 64;
@@ -493,10 +491,12 @@ int run_on_device(int dev_idx) {
     float a4 = 0.0f, r4 = 0.0f;
     const bool ok4 = (e4 == 0) && check_allclose(hro, hrr, 1e-5f, 1e-5f, a4, r4);
     cudaFree(drx); cudaFree(drc); cudaFree(drs); cudaFree(dry);
-    if (!ok4) return 1;
 
+    const bool ok_bounds = ok1 && ok2 && ok3 && ok4;
     std::cout << "  [Boundary guards      ] GEMV(5) v1=" << std::scientific << std::setprecision(2) << a1
-              << " v2=" << a2 << " QKNorm(11)=" << a3 << " RoPE(3x5x64)=" << a4 << "\n";
+              << " v2=" << a2 << " QKNorm(11)=" << a3 << " RoPE(3x5x64)=" << a4
+              << " | " << (ok_bounds ? "PASS" : "FAIL") << "\n";
+    if (!ok_bounds) return 1;
 
     // SwiGLU vec4 tail (count=1028 -> count4=257, fires idx >= count4 guard in vec4 kernel)
     constexpr uint64_t sw_count = 1028ULL;
