@@ -499,7 +499,11 @@ const I18N = {
     mode_split_desc: 'Both GPUs combined for 1 large model (more VRAM)',
     role_chat: 'Chat / LLM',
     role_media: 'Image / Video',
-    role_shared: 'Combined (VRAM)'
+    role_shared: 'Combined (VRAM)',
+    lang_label: 'Language',
+    click_switch: 'Click to switch.',
+    hint_line: '100% local on your GPU · Toggle Expert mode in the sidebar for VRAM & Dual-GPU controls.',
+    split_err: 'Combined mode is active. Switch to Parallel mode in Expert mode to generate images.'
   },
   fr: {
     new_creation: '+ Nouvelle création',
@@ -529,7 +533,11 @@ const I18N = {
     mode_split_desc: 'Les 2 cartes réunies pour 1 gros modèle (plus de VRAM)',
     role_chat: 'Chat / LLM',
     role_media: 'Image / Vidéo',
-    role_shared: 'Combiné (VRAM)'
+    role_shared: 'Combiné (VRAM)',
+    lang_label: 'Langue',
+    click_switch: 'Cliquez pour changer.',
+    hint_line: '100 % local sur votre GPU · Activez le Mode expert dans la barre latérale pour les réglages Dual-GPU.',
+    split_err: 'Le mode Combiné est actif. Passez en mode Parallèle dans le Mode expert pour générer des images.'
   },
   es: {
     new_creation: '+ Nueva creación',
@@ -559,52 +567,69 @@ const I18N = {
     mode_split_desc: 'Ambas GPUs juntas para 1 modelo grande (más VRAM)',
     role_chat: 'Chat / LLM',
     role_media: 'Imagen / Vídeo',
-    role_shared: 'Combinado (VRAM)'
+    role_shared: 'Combinado (VRAM)',
+    lang_label: 'Idioma',
+    click_switch: 'Haz clic para cambiar.',
+    hint_line: '100 % local en tu GPU · Activa el Modo experto en la barra lateral para los controles Dual-GPU.',
+    split_err: 'El modo Combinado está activo. Cambia al modo Paralelo en el Modo experto para generar imágenes.'
   }
 };
 
 let currentLang = 'en';
-function t(key) {
+function tr(key) {
   return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
 }
 
 function gpuModeLabel(mode) {
   const expert = document.body.classList.contains('expert');
-  const label = mode === 'cross' ? t('mode_cross') : t('mode_split');
+  const label = mode === 'cross' ? tr('mode_cross') : tr('mode_split');
   return expert ? `${label} (${mode})` : label;
+}
+
+function updateGpuModeButtons() {
+  const label = gpuModeLabel(gpuMode);
+  const title = (gpuMode === 'cross' ? tr('mode_cross_desc') : tr('mode_split_desc')) + ' ' + tr('click_switch');
+  const pill = document.getElementById('gpuModePill');
+  if (pill) {
+    pill.textContent = label;
+    pill.title = title;
+    pill.className = 'pill ' + gpuMode + ' expert-only';
+  }
+  const mBtn = document.getElementById('monitorModeBtn');
+  if (mBtn) {
+    mBtn.textContent = label;
+    mBtn.title = title;
+    mBtn.className = 'pill ' + gpuMode;
+  }
 }
 
 function applyLanguage(lang) {
   currentLang = I18N[lang] ? lang : 'en';
   try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
+  document.documentElement.lang = currentLang;
   const sel = document.getElementById('langSelect');
-  if (sel) sel.value = currentLang;
-  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = t(key); };
+  if (sel) {
+    sel.value = currentLang;
+    sel.setAttribute('aria-label', tr('lang_label'));
+  }
+  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = tr(key); };
   setTxt('newSessionBtn', 'new_creation');
   if (!activeSessionId) setTxt('topTitle', 'top_new');
   setTxt('heroTitle', 'hero_title');
+  setTxt('hintLine', 'hint_line');
   setTxt('pillImage', 'img_chip');
   setTxt('pillChat', 'chat_chip');
   const sbLabel = document.querySelector('.sb-label');
-  if (sbLabel) sbLabel.textContent = t('recent');
+  if (sbLabel) sbLabel.textContent = tr('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
-  if (expSpan) expSpan.textContent = t('expert_mode');
+  if (expSpan) expSpan.textContent = tr('expert_mode');
   const navMap = { models: 'models', tasks: 'tasks', monitor: 'monitor' };
   const navIcon = { models: '\u25A3 ', tasks: '\u25F7 ', monitor: '\u25C9 ' };
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
     const v = btn.dataset.view;
-    if (navMap[v]) btn.textContent = navIcon[v] + t(navMap[v]);
+    if (navMap[v]) btn.textContent = navIcon[v] + tr(navMap[v]);
   });
-  const pill = document.getElementById('gpuModePill');
-  if (pill) {
-    pill.textContent = gpuModeLabel(gpuMode);
-    pill.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
-  }
-  const mBtn = document.getElementById('monitorModeBtn');
-  if (mBtn) {
-    mBtn.textContent = gpuModeLabel(gpuMode);
-    mBtn.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
-  }
+  updateGpuModeButtons();
   setTaskMode(taskMode);
 }
 
@@ -729,7 +754,7 @@ function newSession() {
   document.getElementById('hero').classList.remove('hidden');
   document.getElementById('hintLine').classList.remove('hidden');
   document.getElementById('centerStage').classList.remove('has-messages');
-  document.getElementById('topTitle').textContent = 'New creation';
+  document.getElementById('topTitle').textContent = tr('top_new');
   document.getElementById('promptInput').value = '';
   renderHistory();
   showView('home');
@@ -836,12 +861,13 @@ function updateModelSub() {
   if (taskMode === 'image') {
     document.getElementById('modelSub').textContent = expert
       ? 'Flux.2 Q4_0 · Media GPU'
-      : t('sub_image');
+      : tr('sub_image');
   } else {
     document.getElementById('modelSub').textContent = expert
       ? 'Strata HTTP bridge · LLM GPU'
-      : (modelState.strata ? t('sub_chat_ready') : t('sub_chat_off'));
+      : (modelState.strata ? tr('sub_chat_ready') : tr('sub_chat_off'));
   }
+  updateGpuModeButtons();
 }
 
 function setTaskMode(m) {
@@ -854,9 +880,9 @@ function setTaskMode(m) {
   if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
 
   document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
-  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : t('chat_chip');
-  document.getElementById('heroSub').textContent = isImg ? t('hero_image') : t('hero_chat');
-  document.getElementById('promptInput').placeholder = isImg ? t('ph_image') : t('ph_chat');
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : tr('chat_chip');
+  document.getElementById('heroSub').textContent = isImg ? tr('hero_image') : tr('hero_chat');
+  document.getElementById('promptInput').placeholder = isImg ? tr('ph_image') : tr('ph_chat');
   updateModelSub();
   updateModelChip();
 }
@@ -864,10 +890,10 @@ function setTaskMode(m) {
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
   if (taskMode === 'image') {
-    chip.textContent = modelState.klein ? t('st_ready') : t('st_setup');
+    chip.textContent = modelState.klein ? tr('st_ready') : tr('st_setup');
     chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
   } else {
-    chip.textContent = modelState.strata ? t('st_connected') : t('st_not_connected');
+    chip.textContent = modelState.strata ? tr('st_connected') : tr('st_not_connected');
     chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
   }
 }
@@ -948,7 +974,7 @@ async function runImageTurn(session, turnEl, prompt) {
 
   if (!r.ok) {
     const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
-      ? 'Dual-GPU Split mode is active. Switch to Cross mode in Expert mode to generate images.'
+      ? tr('split_err')
       : (job.message || job.error || 'Could not start generation.');
     record.error = friendly;
     saveSessions();
@@ -1093,14 +1119,7 @@ async function refreshGpus() {
     const data = await r.json();
     document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
-    const pill = document.getElementById('gpuModePill');
-    pill.textContent = gpuModeLabel(gpuMode);
-    pill.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
-    pill.className = 'pill ' + gpuMode + ' expert-only';
-    const mBtn = document.getElementById('monitorModeBtn');
-    mBtn.textContent = gpuModeLabel(gpuMode);
-    mBtn.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
-    mBtn.className = 'pill ' + gpuMode;
+    updateGpuModeButtons();
 
     if (!data.gpus.length) {
       document.getElementById('sbGpuTitle').textContent = 'No CUDA GPU';
@@ -1117,7 +1136,7 @@ async function refreshGpus() {
     document.getElementById('gpuGrid').innerHTML = data.gpus.map(g => {
       const used = Math.max(0, g.total_vram_bytes - g.free_vram_bytes) + g.leased_vram_bytes;
       const pct = Math.min(100, (used / Math.max(1, g.total_vram_bytes)) * 100);
-      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? t('role_chat') : t('role_media')) : t('role_shared');
+      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? tr('role_chat') : tr('role_media')) : tr('role_shared');
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <h3>GPU ${g.index} · ${role}</h3>
