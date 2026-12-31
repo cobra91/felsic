@@ -56,6 +56,7 @@ int launch_q4_0_gemm_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
 int launch_adaln_modulate_f32(const float* d_x, const float* d_shift, const float* d_scale, float* d_y,
                               uint32_t rows, uint32_t dim, float eps = 1e-6f, void* stream = nullptr) noexcept;
 
+// QK-RMSNorm with BF16 scale: x [heads_total, head_dim] row-major; d_bf16_scale [head_dim] shared across heads.
 int launch_qk_rmsnorm_bf16scale_f32(const float* d_x, const uint16_t* d_bf16_scale, float* d_y,
                                     uint32_t heads_total, uint32_t head_dim, float eps = 1e-6f,
                                     void* stream = nullptr) noexcept;
@@ -63,9 +64,14 @@ int launch_qk_rmsnorm_bf16scale_f32(const float* d_x, const uint16_t* d_bf16_sca
 int launch_rope_apply_f32(const float* d_x, const float* d_cos_tab, const float* d_sin_tab, float* d_y,
                           uint32_t tokens, uint32_t heads, uint32_t head_dim, void* stream = nullptr) noexcept;
 
+// Fused SwiGLU: y[i] = silu(gate[i]) * up[i] for i in [0, count).
+// Uses float4 vectorized path when all pointers are 16-byte aligned and count % 4 == 0; otherwise scalar fallback.
+// In-place aliasing (d_y == d_gate or d_y == d_up) is supported.
 int launch_swiglu_fused_f32(const float* d_gate, const float* d_up, float* d_y,
                             uint64_t count, void* stream = nullptr) noexcept;
 
+// Non-causal online-softmax SDPA: q, k, v, out in [seq_len, heads, head_dim] row-major layout.
+// Requires 1 <= head_dim <= 128, non-zero seq_len and heads; d_out must not alias d_q/d_k/d_v.
 int launch_sdpa_noncausal_f32(const float* d_q, const float* d_k, const float* d_v, float* d_out,
                               uint32_t seq_len, uint32_t heads, uint32_t head_dim,
                               float scale, void* stream = nullptr) noexcept;

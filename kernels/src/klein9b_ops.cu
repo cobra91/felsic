@@ -291,26 +291,26 @@ __global__ void qk_rmsnorm_bf16scale_f32_kernel(const float* __restrict__ x,
 }
 
 // ---- RoPE Apply (interleaved pairs [2i, 2i+1], cos/sin table [tokens, head_dim/2]) ----
+// 2D grid: blockIdx.y = token, blockIdx.x covers (heads * half_dim) pairs (no 64-bit div).
 __global__ void rope_apply_f32_kernel(const float* __restrict__ x,
                                       const float* __restrict__ cos_tab,
                                       const float* __restrict__ sin_tab,
                                       float* __restrict__ y,
-                                      uint32_t tokens,
                                       uint32_t heads,
+                                      uint32_t half_dim,
                                       uint32_t head_dim) {
-  const uint32_t half_dim = head_dim >> 1;
-  const uint64_t total_pairs = static_cast<uint64_t>(tokens) * heads * half_dim;
-  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (idx >= total_pairs) return;
+  const uint32_t tok = blockIdx.y;
+  const uint32_t hp = blockIdx.x * blockDim.x + threadIdx.x;
+  const uint32_t total_hp = heads * half_dim;
+  if (hp >= total_hp) return;
 
-  const uint32_t pair = static_cast<uint32_t>(idx % half_dim);
-  const uint64_t th = idx / half_dim;
-  const uint32_t tok = static_cast<uint32_t>(th / heads);
+  const uint32_t head = hp / half_dim;
+  const uint32_t pair = hp - head * half_dim;
 
   const float c = cos_tab[static_cast<size_t>(tok) * half_dim + pair];
   const float s = sin_tab[static_cast<size_t>(tok) * half_dim + pair];
 
-  const size_t base = static_cast<size_t>(th) * head_dim + static_cast<size_t>(pair) * 2u;
+  const size_t base = (static_cast<size_t>(tok) * heads + head) * head_dim + static_cast<size_t>(pair) * 2u;
   const float x0 = x[base];
   const float x1 = x[base + 1];
   y[base] = x0 * c - x1 * s;
@@ -346,7 +346,7 @@ __global__ void swiglu_fused_f32_scalar_kernel(const float* __restrict__ gate,
 }
 
 // ---- Non-causal online-softmax SDPA (layout [seq_len, heads, head_dim]) ----
-// One warp handles one (query_token, head) pair with up to 4 elems/lane (head_dim <= 128).
+// 4 warps per block share the same head (blockIdx.y) and collaboratively tile K/V in smem (4x fewer L2 reads).
 __global__ void sdpa_noncausal_f32_kernel(const float* __restrict__ q,
                                           const float* __restrict__ k,
                                           const float* __restrict__ v,
@@ -355,59 +355,82 @@ __global__ void sdpa_noncausal_f32_kernel(const float* __restrict__ q,
                                           uint32_t heads,
                                           uint32_t head_dim,
                                           float scale) {
+  constexpr uint32_t kWarps = 4u;
+  constexpr uint32_t kTile = 16u;
+  __shared__ float s_k[kTile][128];
+  __shared__ float s_v[kTile][128];
+
   const uint32_t warp_in_block = threadIdx.x >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t qh = blockIdx.x * 4u + warp_in_block;
-  const uint32_t total_qh = seq_len * heads;
-  if (qh >= total_qh) return;
-
-  const uint32_t q_tok = qh / heads;
-  const uint32_t head = qh - q_tok * heads;
+  const uint32_t head = blockIdx.y;
+  const uint32_t q_tok = blockIdx.x * kWarps + warp_in_block;
+  const bool valid_q = (q_tok < seq_len);
   const size_t q_base = (static_cast<size_t>(q_tok) * heads + head) * head_dim;
 
   float q_reg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   float o_reg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  #pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
-    if (d < head_dim) q_reg[i] = q[q_base + d] * scale;
+  if (valid_q) {
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+      if (d < head_dim) q_reg[i] = q[q_base + d] * scale;
+    }
   }
 
   float m_i = -1e30f;
   float l_i = 0.0f;
 
-  for (uint32_t k_tok = 0; k_tok < seq_len; ++k_tok) {
-    const size_t kv_base = (static_cast<size_t>(k_tok) * heads + head) * head_dim;
-    float dot = 0.0f;
-    #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-      const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
-      if (d < head_dim) dot += q_reg[i] * k[kv_base + d];
+  for (uint32_t tile_start = 0; tile_start < seq_len; tile_start += kTile) {
+    const uint32_t tile_len = min(kTile, seq_len - tile_start);
+    // All 128 threads cooperate to load K/V tile for this head into shared memory.
+    for (uint32_t idx = threadIdx.x; idx < tile_len * 128u; idx += blockDim.x) {
+      const uint32_t kt_local = idx >> 7;
+      const uint32_t d = idx & 127u;
+      if (d < head_dim) {
+        const size_t kv_base = (static_cast<size_t>(tile_start + kt_local) * heads + head) * head_dim;
+        s_k[kt_local][d] = k[kv_base + d];
+        s_v[kt_local][d] = v[kv_base + d];
+      }
     }
-    dot = warp_reduce_sum(dot);
-    dot = __shfl_sync(0xffffffffu, dot, 0);
+    __syncthreads();
 
-    const float m_new = fmaxf(m_i, dot);
-    const float alpha = __expf(m_i - m_new);
-    const float beta = __expf(dot - m_new);
-    l_i = l_i * alpha + beta;
+    if (valid_q) {
+      for (uint32_t kt_local = 0; kt_local < tile_len; ++kt_local) {
+        float dot = 0.0f;
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+          if (d < head_dim) dot += q_reg[i] * s_k[kt_local][d];
+        }
+        dot = warp_reduce_sum(dot);
+        dot = __shfl_sync(0xffffffffu, dot, 0);
 
+        const float m_new = fmaxf(m_i, dot);
+        const float alpha = __expf(m_i - m_new);
+        const float beta = __expf(dot - m_new);
+        l_i = l_i * alpha + beta;
+
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+          if (d < head_dim) {
+            o_reg[i] = o_reg[i] * alpha + beta * s_v[kt_local][d];
+          }
+        }
+        m_i = m_new;
+      }
+    }
+    __syncthreads();
+  }
+
+  if (valid_q) {
+    const float inv_l = (l_i > 0.0f) ? (1.0f / l_i) : 0.0f;
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
       const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
       if (d < head_dim) {
-        o_reg[i] = o_reg[i] * alpha + beta * v[kv_base + d];
+        out[q_base + d] = o_reg[i] * inv_l;
       }
-    }
-    m_i = m_new;
-  }
-
-  const float inv_l = (l_i > 0.0f) ? (1.0f / l_i) : 0.0f;
-  #pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
-    if (d < head_dim) {
-      out[q_base + d] = o_reg[i] * inv_l;
     }
   }
 }
@@ -602,10 +625,11 @@ int launch_rope_apply_f32(const float* d_x, const float* d_cos_tab, const float*
       head_dim == 0 || (head_dim & 1u) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
-  const uint64_t total_pairs = static_cast<uint64_t>(tokens) * heads * (head_dim >> 1);
-  const uint32_t blocks = static_cast<uint32_t>((total_pairs + 255ULL) / 256ULL);
-  rope_apply_f32_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
-      d_x, d_cos_tab, d_sin_tab, d_y, tokens, heads, head_dim);
+  const uint32_t half_dim = head_dim >> 1;
+  const uint32_t total_hp = heads * half_dim;
+  const dim3 grid((total_hp + 255u) / 256u, tokens);
+  rope_apply_f32_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_cos_tab, d_sin_tab, d_y, heads, half_dim, head_dim);
   return static_cast<int>(cudaGetLastError());
 }
 
@@ -641,8 +665,7 @@ int launch_sdpa_noncausal_f32(const float* d_q, const float* d_k, const float* d
       head_dim == 0 || head_dim > 128u) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
-  const uint32_t total_qh = seq_len * heads;
-  const uint32_t grid = (total_qh + 3u) / 4u;
+  const dim3 grid((seq_len + 3u) / 4u, heads);
   sdpa_noncausal_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(
       d_q, d_k, d_v, d_out, seq_len, heads, head_dim, scale);
   return static_cast<int>(cudaGetLastError());
