@@ -104,6 +104,24 @@ int main() {
                 << " single=" << g.complete_single_blocks << "/24"
                 << " err=" << g.error << "\n";
       if (!g.ok) return 1;
+
+      const auto qn_it = g.tensors.find("double_blocks.0.img_attn.norm.query_norm.scale");
+      if (qn_it == g.tensors.end()) return 1;
+      std::vector<float> qn_f32;
+      if (!felsic::image::read_gguf_bf16_as_f32(dit_path, qn_it->second, qn_f32)) return 1;
+      if (qn_f32.size() != 128) return 1;
+      for (float v : qn_f32) {
+        if (!std::isfinite(v)) return 1;
+      }
+
+      const auto pr_it = g.tensors.find("double_blocks.0.img_attn.proj.weight");
+      if (pr_it == g.tensors.end()) return 1;
+      // [4096, 4096] Q4_0 = 4096 * (4096 / 32) * 18 bytes
+      const uint64_t expected_q40 = 4096ULL * (4096ULL / 32ULL) * 18ULL;
+      std::vector<uint8_t> pr_raw;
+      if (!felsic::image::read_gguf_tensor_bytes(dit_path, pr_it->second, expected_q40, pr_raw)) return 1;
+      std::cout << "  [real_dit_read] qnorm[0]=" << qn_f32[0]
+                << " proj_q40_bytes=" << pr_raw.size() << " -> PASS\n";
     }
     if (std::filesystem::exists(vae_path, ec)) {
       const auto s = felsic::image::inspect_safetensors_header(vae_path);

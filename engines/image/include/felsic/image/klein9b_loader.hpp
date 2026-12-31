@@ -70,4 +70,15 @@ struct Klein9BGgufReport {
 // and verifies all 8 double_blocks + 24 single_blocks bindings.
 Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path);
 
+// Reads raw bytes of an indexed GGUF tensor from gguf_path into out_bytes.
+bool read_gguf_tensor_bytes(const std::string& gguf_path,
+                            const Klein9BTensorEntry& entry,
+                            uint64_t expected_bytes,
+                            std::vector<uint8_t>& out_bytes);
+
+// Reads a BF16 (ggml_type == 30) tensor from gguf_path and converts every element to FP32.
+bool read_gguf_bf16_as_f32(const std::string& gguf_path,
+                           const Klein9BTensorEntry& entry,
+                           std::vector<float>& out_f32);
+
 } // namespace felsic::image

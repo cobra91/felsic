@@ -7,6 +7,7 @@
 #include "felsic/image/klein9b_config.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <string>
 
@@ -154,6 +155,42 @@ Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path) {
   }
   r.ok = true;
   return r;
+}
+
+bool read_gguf_tensor_bytes(const std::string& gguf_path,
+                            const Klein9BTensorEntry& entry,
+                            uint64_t expected_bytes,
+                            std::vector<uint8_t>& out_bytes) {
+  out_bytes.clear();
+  if (expected_bytes == 0) return false;
+  std::ifstream f(gguf_path, std::ios::binary);
+  if (!f.is_open()) return false;
+  f.seekg(static_cast<std::streamoff>(entry.abs_offset), std::ios::beg);
+  out_bytes.resize(static_cast<size_t>(expected_bytes));
+  f.read(reinterpret_cast<char*>(out_bytes.data()), static_cast<std::streamsize>(expected_bytes));
+  return static_cast<uint64_t>(f.gcount()) == expected_bytes;
+}
+
+bool read_gguf_bf16_as_f32(const std::string& gguf_path,
+                           const Klein9BTensorEntry& entry,
+                           std::vector<float>& out_f32) {
+  out_f32.clear();
+  if (entry.ggml_type != 30u || entry.dims.empty()) return false;
+  uint64_t count = 1;
+  for (uint64_t d : entry.dims) {
+    if (d == 0) return false;
+    count *= d;
+  }
+  std::vector<uint8_t> raw;
+  if (!read_gguf_tensor_bytes(gguf_path, entry, count * 2ULL, raw)) return false;
+  out_f32.resize(static_cast<size_t>(count));
+  for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
+    uint16_t bf16 = static_cast<uint16_t>(raw[i * 2u]) |
+                    (static_cast<uint16_t>(raw[i * 2u + 1u]) << 8);
+    uint32_t bits = static_cast<uint32_t>(bf16) << 16;
+    std::memcpy(&out_f32[i], &bits, sizeof(float));
+  }
+  return true;
 }
 
 } // namespace felsic::image
