@@ -124,13 +124,66 @@ int run_on_device(int dev_idx) {
     CUDA_CHECK(cudaMemcpy(h_out.data(), d_y, rows * sizeof(float), cudaMemcpyDeviceToHost));
     float max_abs = 0.0f, max_rel = 0.0f;
     const bool ok = check_allclose(h_out, h_ref, 2e-4f, 1e-4f, max_abs, max_rel);
-    const float ms = measure_median_ms([&] { felsic::kernels::launch_q4_0_gemv_f32(d_w, d_x, d_y, rows, cols); });
+    const float ms_v1 = measure_median_ms([&] { felsic::kernels::launch_q4_0_gemv_f32(d_w, d_x, d_y, rows, cols); });
     const double bytes = static_cast<double>(nblocks * sizeof(felsic::kernels::BlockQ4_0) + (cols + rows) * sizeof(float));
-    std::cout << "  [Q4_0 12288x4096 (qkv)] max_abs=" << std::scientific << std::setprecision(2) << max_abs
-              << " max_rel=" << max_rel << " | median=" << std::fixed << std::setprecision(4) << ms
-              << " ms | " << std::setprecision(1) << ((bytes / (ms * 1e-3)) / 1e9) << " GB/s\n";
+    std::cout << "  [Q4_0 GEMV v1 12288x4k ] max_abs=" << std::scientific << std::setprecision(2) << max_abs
+              << " max_rel=" << max_rel << " | median=" << std::fixed << std::setprecision(4) << ms_v1
+              << " ms | " << std::setprecision(1) << ((bytes / (ms_v1 * 1e-3)) / 1e9) << " GB/s\n";
+
+    // v2 Coalesced GEMV
+    if (felsic::kernels::launch_q4_0_gemv_coalesced_f32(d_w, d_x, d_y, rows, cols) != 0) {
+      cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+      return 1;
+    }
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_y, rows * sizeof(float), cudaMemcpyDeviceToHost));
+    float max_abs2 = 0.0f, max_rel2 = 0.0f;
+    const bool ok2 = check_allclose(h_out, h_ref, 2e-4f, 1e-4f, max_abs2, max_rel2);
+    const float ms_v2 = measure_median_ms([&] { felsic::kernels::launch_q4_0_gemv_coalesced_f32(d_w, d_x, d_y, rows, cols); });
+    std::cout << "  [Q4_0 GEMV v2 coal.   ] max_abs=" << std::scientific << std::setprecision(2) << max_abs2
+              << " max_rel=" << max_rel2 << " | median=" << std::fixed << std::setprecision(4) << ms_v2
+              << " ms | " << std::setprecision(1) << ((bytes / (ms_v2 * 1e-3)) / 1e9) << " GB/s"
+              << " (" << std::setprecision(2) << (ms_v1 / ms_v2) << "x vs v1)\n";
+
+    // Batched DiT GEMM parity (odd tail M=13) + speed (M=64)
+    bool ok_gemm = true;
+    {
+      constexpr uint32_t m_odd = 13;
+      std::vector<float> hx_m(static_cast<size_t>(m_odd) * cols);
+      std::vector<float> hr_m(static_cast<size_t>(m_odd) * rows);
+      std::vector<float> ho_m(static_cast<size_t>(m_odd) * rows);
+      for (auto& v : hx_m) v = val_dist(rng);
+      felsic::kernels::q4_0_gemm_ref_f32(h_w.data(), hx_m.data(), hr_m.data(), m_odd, rows, cols);
+
+      float *d_xm = nullptr, *d_ym = nullptr;
+      CUDA_CHECK(cudaMalloc(&d_xm, hx_m.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&d_ym, ho_m.size() * sizeof(float)));
+      CUDA_CHECK(cudaMemcpy(d_xm, hx_m.data(), hx_m.size() * sizeof(float), cudaMemcpyHostToDevice));
+      if (felsic::kernels::launch_q4_0_gemm_f32(d_w, d_xm, d_ym, m_odd, rows, cols) != 0) {
+        cudaFree(d_xm); cudaFree(d_ym); cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+        return 1;
+      }
+      CUDA_CHECK(cudaMemcpy(ho_m.data(), d_ym, ho_m.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      float ga = 0.0f, gr = 0.0f;
+      ok_gemm = check_allclose(ho_m, hr_m, 2e-4f, 1e-4f, ga, gr);
+      cudaFree(d_xm); cudaFree(d_ym);
+
+      constexpr uint32_t m_bench = 64;
+      CUDA_CHECK(cudaMalloc(&d_xm, static_cast<size_t>(m_bench) * cols * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&d_ym, static_cast<size_t>(m_bench) * rows * sizeof(float)));
+      const float ms_gemm = measure_median_ms([&] {
+        felsic::kernels::launch_q4_0_gemm_f32(d_w, d_xm, d_ym, m_bench, rows, cols);
+      }, 5, 50);
+      const double flops = 2.0 * static_cast<double>(m_bench) * rows * cols;
+      const double tflops = (flops / (ms_gemm * 1e-3)) / 1e12;
+      std::cout << "  [Q4_0 GEMM M=64 DiT   ] max_abs=" << std::scientific << std::setprecision(2) << ga
+                << " max_rel=" << gr << " | median=" << std::fixed << std::setprecision(4) << ms_gemm
+                << " ms | " << std::setprecision(2) << tflops << " TFLOPS"
+                << " (" << std::setprecision(2) << ((ms_v2 * m_bench) / ms_gemm) << "x vs 64x GEMV)\n";
+      cudaFree(d_xm); cudaFree(d_ym);
+    }
+
     cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
-    if (!ok) return 1;
+    if (!ok || !ok2 || !ok_gemm) return 1;
   }
 
   // 2. Fused AdaLN Modulation (1024 tokens x 4096 hidden)
