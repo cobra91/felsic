@@ -844,7 +844,14 @@ async function runChatTurn(session, turnEl, text) {
       let reply = txt;
       try {
         const j = JSON.parse(txt);
-        if (j.choices && j.choices[0] && j.choices[0].message) reply = j.choices[0].message.content;
+        const rawContent = j && j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : null;
+        if (typeof rawContent === 'string') {
+          reply = rawContent;
+        } else if (Array.isArray(rawContent)) {
+          reply = rawContent.map(p => (p && typeof p.text === 'string') ? p.text : '').filter(Boolean).join('\n') || JSON.stringify(rawContent);
+        } else if (rawContent !== null && rawContent !== undefined) {
+          reply = JSON.stringify(rawContent);
+        }
       } catch (e) {}
       b.textContent = reply;
       record.reply = reply;
