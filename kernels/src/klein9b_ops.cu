@@ -186,9 +186,12 @@ __global__ void q4_0_gemm_f32_kernel(const BlockQ4_0* __restrict__ w,
           acc[tm] += w0_lo * xm[0] + w1_lo * xm[1] + w0_hi * xm[16] + w1_hi * xm[17];
         }
       } else {
-        for (uint32_t tm = 0; tm < valid_m; ++tm) {
-          const float* xm = x + static_cast<size_t>(m_base + tm) * k_cols + k_off;
-          acc[tm] += w0_lo * xm[0] + w1_lo * xm[1] + w0_hi * xm[16] + w1_hi * xm[17];
+        #pragma unroll
+        for (int tm = 0; tm < 8; ++tm) {
+          if (static_cast<uint32_t>(tm) < valid_m) {
+            const float* xm = x + static_cast<size_t>(m_base + tm) * k_cols + k_off;
+            acc[tm] += w0_lo * xm[0] + w1_lo * xm[1] + w0_hi * xm[16] + w1_hi * xm[17];
+          }
         }
       }
     }
@@ -215,42 +218,44 @@ __global__ void adaln_modulate_f32_kernel(const float* __restrict__ x,
   float* yr = y + static_cast<size_t>(row) * dim;
 
   float local_sum = 0.0f;
-  float local_sq = 0.0f;
   for (uint32_t c = threadIdx.x; c < dim; c += blockDim.x) {
-    const float v = xr[c];
-    local_sum += v;
-    local_sq += v * v;
+    local_sum += xr[c];
   }
 
   local_sum = warp_reduce_sum(local_sum);
-  local_sq = warp_reduce_sum(local_sq);
   __shared__ float smem_sum[32];
-  __shared__ float smem_sq[32];
+  __shared__ float smem_var[32];
   const int lane = threadIdx.x & 31;
   const int warp = threadIdx.x >> 5;
-  if (lane == 0) {
-    smem_sum[warp] = local_sum;
-    smem_sq[warp] = local_sq;
-  }
+  if (lane == 0) smem_sum[warp] = local_sum;
   __syncthreads();
 
   const int num_warps = (blockDim.x + 31) >> 5;
-  float total_sum = (threadIdx.x < num_warps) ? smem_sum[threadIdx.x] : 0.0f;
-  float total_sq = (threadIdx.x < num_warps) ? smem_sq[threadIdx.x] : 0.0f;
   if (warp == 0) {
+    float total_sum = (threadIdx.x < num_warps) ? smem_sum[threadIdx.x] : 0.0f;
     total_sum = warp_reduce_sum(total_sum);
-    total_sq = warp_reduce_sum(total_sq);
-    if (lane == 0) {
-      const float mean = total_sum / static_cast<float>(dim);
-      const float var = fmaxf(0.0f, total_sq / static_cast<float>(dim) - mean * mean);
-      smem_sum[0] = mean;
-      smem_sq[0] = rsqrtf(var + eps);
-    }
+    if (lane == 0) smem_sum[0] = total_sum / static_cast<float>(dim);
   }
   __syncthreads();
 
   const float mean = smem_sum[0];
-  const float inv_std = smem_sq[0];
+  float local_sq = 0.0f;
+  for (uint32_t c = threadIdx.x; c < dim; c += blockDim.x) {
+    const float diff = xr[c] - mean;
+    local_sq += diff * diff;
+  }
+  local_sq = warp_reduce_sum(local_sq);
+  if (lane == 0) smem_var[warp] = local_sq;
+  __syncthreads();
+
+  if (warp == 0) {
+    float total_sq = (threadIdx.x < num_warps) ? smem_var[threadIdx.x] : 0.0f;
+    total_sq = warp_reduce_sum(total_sq);
+    if (lane == 0) smem_var[0] = rsqrtf(total_sq / static_cast<float>(dim) + eps);
+  }
+  __syncthreads();
+
+  const float inv_std = smem_var[0];
   for (uint32_t c = threadIdx.x; c < dim; c += blockDim.x) {
     const float norm = (xr[c] - mean) * inv_std;
     yr[c] = norm * (1.0f + scale[c]) + shift[c];

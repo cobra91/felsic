@@ -170,6 +170,7 @@ int run_on_device(int dev_idx) {
       constexpr uint32_t m_bench = 64;
       CUDA_CHECK(cudaMalloc(&d_xm, static_cast<size_t>(m_bench) * cols * sizeof(float)));
       CUDA_CHECK(cudaMalloc(&d_ym, static_cast<size_t>(m_bench) * rows * sizeof(float)));
+      CUDA_CHECK(cudaMemset(d_xm, 0, static_cast<size_t>(m_bench) * cols * sizeof(float)));
       const float ms_gemm = measure_median_ms([&] {
         felsic::kernels::launch_q4_0_gemm_f32(d_w, d_xm, d_ym, m_bench, rows, cols);
       }, 5, 50);
@@ -190,7 +191,7 @@ int run_on_device(int dev_idx) {
   {
     constexpr uint32_t rows = 1024, dim = 4096;
     std::vector<float> h_x(rows * dim), h_shift(dim), h_scale(dim), h_ref(rows * dim), h_out(rows * dim);
-    for (auto& v : h_x) v = val_dist(rng);
+    for (auto& v : h_x) v = 1000.0f + val_dist(rng);
     for (auto& v : h_shift) v = 0.25f * val_dist(rng);
     for (auto& v : h_scale) v = 0.25f * val_dist(rng);
     felsic::kernels::adaln_modulate_ref_f32(h_x.data(), h_shift.data(), h_scale.data(), h_ref.data(), rows, dim);
