@@ -322,6 +322,27 @@ int run_on_device(int dev_idx) {
               << " ms | " << std::setprecision(1) << ((bytes / (ms * 1e-3)) / 1e9) << " GB/s\n";
     cudaFree(d_g); cudaFree(d_u); cudaFree(d_y);
     if (!ok) return 1;
+
+    // Scalar fallback parity (count % 4 != 0)
+    constexpr uint64_t odd_count = 1027ULL;
+    std::vector<float> hg_o(odd_count), hu_o(odd_count), hr_o(odd_count), ho_o(odd_count);
+    for (auto& v : hg_o) v = val_dist(rng);
+    for (auto& v : hu_o) v = val_dist(rng);
+    felsic::kernels::swiglu_fused_ref_f32(hg_o.data(), hu_o.data(), hr_o.data(), odd_count);
+    CUDA_CHECK(cudaMalloc(&d_g, odd_count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_u, odd_count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_y, odd_count * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(d_g, hg_o.data(), odd_count * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_u, hu_o.data(), odd_count * sizeof(float), cudaMemcpyHostToDevice));
+    if (felsic::kernels::launch_swiglu_fused_f32(d_g, d_u, d_y, odd_count) != 0) {
+      cudaFree(d_g); cudaFree(d_u); cudaFree(d_y);
+      return 1;
+    }
+    CUDA_CHECK(cudaMemcpy(ho_o.data(), d_y, odd_count * sizeof(float), cudaMemcpyDeviceToHost));
+    float ma_o = 0.0f, mr_o = 0.0f;
+    const bool ok_odd = check_allclose(ho_o, hr_o, 1e-5f, 1e-5f, ma_o, mr_o);
+    cudaFree(d_g); cudaFree(d_u); cudaFree(d_y);
+    if (!ok_odd) return 1;
   }
 
   // 6. Non-causal online-softmax SDPA (seq=256, heads=32, head_dim=128)
@@ -362,6 +383,33 @@ int run_on_device(int dev_idx) {
               << " ms | " << std::setprecision(2) << tflops << " TFLOPS\n";
     cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
     if (!ok) return 1;
+
+    // Edge-case parity: tail-warp guard (5*3=15 warps) & d < head_dim masking (head_dim=96)
+    constexpr uint32_t s_e = 5, h_e = 3, d_e = 96;
+    const float scale_e = 1.0f / std::sqrt(static_cast<float>(d_e));
+    const size_t tot_e = static_cast<size_t>(s_e) * h_e * d_e;
+    std::vector<float> hq_e(tot_e), hk_e(tot_e), hv_e(tot_e), hr_e(tot_e), ho_e(tot_e);
+    for (auto& x : hq_e) x = val_dist(rng);
+    for (auto& x : hk_e) x = val_dist(rng);
+    for (auto& x : hv_e) x = val_dist(rng);
+    felsic::kernels::sdpa_noncausal_ref_f32(hq_e.data(), hk_e.data(), hv_e.data(), hr_e.data(),
+                                            s_e, h_e, d_e, scale_e);
+    CUDA_CHECK(cudaMalloc(&d_q, tot_e * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_k, tot_e * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_v, tot_e * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_o, tot_e * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(d_q, hq_e.data(), tot_e * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_k, hk_e.data(), tot_e * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_v, hv_e.data(), tot_e * sizeof(float), cudaMemcpyHostToDevice));
+    if (felsic::kernels::launch_sdpa_noncausal_f32(d_q, d_k, d_v, d_o, s_e, h_e, d_e, scale_e) != 0) {
+      cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
+      return 1;
+    }
+    CUDA_CHECK(cudaMemcpy(ho_e.data(), d_o, tot_e * sizeof(float), cudaMemcpyDeviceToHost));
+    float ma_e = 0.0f, mr_e = 0.0f;
+    const bool ok_e = check_allclose(ho_e, hr_e, 2e-4f, 2e-4f, ma_e, mr_e);
+    cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
+    if (!ok_e) return 1;
   }
 
   return 0;
