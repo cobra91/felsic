@@ -64,7 +64,7 @@ window.FELSIC_LOCALES.fr = {
     preset_port: 'Portrait',
     attach_img: 'Joindre une image',
     attach_remove: 'Retirer l’image',
-    attach_too_large: 'Image trop lourde (max 8 Mo).',
+    attach_too_large: 'Image trop lourde (max 1 Mo).',
     attach_bad_type: 'Format d’image non supporté (PNG, JPEG, WebP).',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'

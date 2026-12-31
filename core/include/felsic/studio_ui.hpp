@@ -567,7 +567,7 @@ window.FELSIC_LOCALES.en = {
     preset_port: 'Portrait',
     attach_img: 'Attach image',
     attach_remove: 'Remove image',
-    attach_too_large: 'Image too large (max 8 MB).',
+    attach_too_large: 'Image too large (max 1 MB).',
     attach_bad_type: 'Unsupported image type (PNG, JPEG, WebP).',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
@@ -639,7 +639,7 @@ window.FELSIC_LOCALES.fr = {
     preset_port: 'Portrait',
     attach_img: 'Joindre une image',
     attach_remove: 'Retirer l’image',
-    attach_too_large: 'Image trop lourde (max 8 Mo).',
+    attach_too_large: 'Image trop lourde (max 1 Mo).',
     attach_bad_type: 'Format d’image non supporté (PNG, JPEG, WebP).',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
@@ -711,7 +711,7 @@ window.FELSIC_LOCALES.es = {
     preset_port: 'Vertical',
     attach_img: 'Adjuntar imagen',
     attach_remove: 'Quitar imagen',
-    attach_too_large: 'Imagen demasiado grande (máx. 8 MB).',
+    attach_too_large: 'Imagen demasiado grande (máx. 1 MB).',
     attach_bad_type: 'Formato no soportado (PNG, JPEG, WebP).',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'
@@ -725,7 +725,7 @@ const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 
-const MAX_ATTACH_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACH_BYTES = 1 * 1024 * 1024;
 const ALLOWED_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 let pendingImage = null; // { name, type, dataUrl }
 
@@ -767,6 +767,7 @@ function clearPendingImage() {
 function handleAttachFile(file) {
   if (!file) return;
   if (!ALLOWED_IMG_TYPES.has(file.type)) {
+    clearPendingImage();
     const box = document.getElementById('attachPreview');
     if (box) {
       box.classList.remove('hidden');
@@ -775,6 +776,7 @@ function handleAttachFile(file) {
     return;
   }
   if (file.size > MAX_ATTACH_BYTES) {
+    clearPendingImage();
     const box = document.getElementById('attachPreview');
     if (box) {
       box.classList.remove('hidden');
@@ -865,7 +867,7 @@ function applyLanguage(lang) {
   const modelsH = document.querySelector('#view-models h2');
   if (modelsH) modelsH.textContent = i18n('models');
   const modelsSub = document.querySelector('#view-models .desc');
-  if (modelsSub) modelsSub.textContent = i18n('models_sub');,
+  if (modelsSub) modelsSub.textContent = i18n('models_sub');
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
     attachBtn.title = i18n('attach_img');

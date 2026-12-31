@@ -64,7 +64,7 @@ window.FELSIC_LOCALES.es = {
     preset_port: 'Vertical',
     attach_img: 'Adjuntar imagen',
     attach_remove: 'Quitar imagen',
-    attach_too_large: 'Imagen demasiado grande (máx. 8 MB).',
+    attach_too_large: 'Imagen demasiado grande (máx. 1 MB).',
     attach_bad_type: 'Formato no soportado (PNG, JPEG, WebP).',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'

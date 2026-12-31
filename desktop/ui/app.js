@@ -6,7 +6,7 @@ const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 
-const MAX_ATTACH_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACH_BYTES = 1 * 1024 * 1024;
 const ALLOWED_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 let pendingImage = null; // { name, type, dataUrl }
 
@@ -48,6 +48,7 @@ function clearPendingImage() {
 function handleAttachFile(file) {
   if (!file) return;
   if (!ALLOWED_IMG_TYPES.has(file.type)) {
+    clearPendingImage();
     const box = document.getElementById('attachPreview');
     if (box) {
       box.classList.remove('hidden');
@@ -56,6 +57,7 @@ function handleAttachFile(file) {
     return;
   }
   if (file.size > MAX_ATTACH_BYTES) {
+    clearPendingImage();
     const box = document.getElementById('attachPreview');
     if (box) {
       box.classList.remove('hidden');
@@ -146,7 +148,7 @@ function applyLanguage(lang) {
   const modelsH = document.querySelector('#view-models h2');
   if (modelsH) modelsH.textContent = i18n('models');
   const modelsSub = document.querySelector('#view-models .desc');
-  if (modelsSub) modelsSub.textContent = i18n('models_sub');,
+  if (modelsSub) modelsSub.textContent = i18n('models_sub');
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
     attachBtn.title = i18n('attach_img');
