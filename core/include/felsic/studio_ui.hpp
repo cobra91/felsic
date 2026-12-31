@@ -1,13 +1,9 @@
-// Copyright (c) 2026 cobra91.
-// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
-// See LICENSE and NOTICE in the repository root.
-// Generated from desktop/ui/index.html — edit the source HTML and re-sync.
-
 #pragma once
+// Auto-synced from desktop/ui/index.html (UTF-8 no BOM)
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 
 namespace felsic::ui {
-
-inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
+inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -315,7 +311,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
 <aside class="sidebar" id="sidebar">
   <div class="sb-top">
     <a class="brand" href="#home" onclick="showView('home');return false;">
-      <img src="/assets/felsic-logo.png" alt="Felsic" />
+      <img src="felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
       <strong>Felsic</strong>
     </a>
     <button class="icon-btn" title="Toggle sidebar" onclick="toggleSidebar()">&#9776;</button>
@@ -362,7 +358,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
 
       <div class="center-stage" id="centerStage">
         <div class="hero" id="hero">
-          <img src="/assets/felsic-logo.png" alt="Felsic" />
+          <img src="felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
           <h1>What do you want to create?</h1>
           <p id="heroSub">Describe an image in plain words and press Enter.</p>
         </div>
@@ -381,7 +377,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
               </div>
               <div class="top-actions">
                 <button class="gear-btn expert-only" id="advBtn" title="Advanced image options" onclick="toggleAdv()">&#9881;</button>
-                <span class="status-chip ready" id="modelStatus">Checking…</span>
+                <span class="status-chip off" id="modelStatus">Checking…</span>
               </div>
             </div>
 
@@ -460,7 +456,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
 </div>
 
 <script>
-const API_BASE = (location.hostname === '127.0.0.1' && location.port === '8090') ? '' : 'http://127.0.0.1:8090';
+const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 
@@ -560,6 +556,24 @@ function safeOutputUrl(rawPath) {
   return API_BASE + rawPath;
 }
 
+async function downloadPng(fullUrl, filename) {
+  try {
+    const res = await fetch(fullUrl);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename || 'felsic-image.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  } catch (e) {
+    window.open(fullUrl, '_blank', 'noopener');
+  }
+}
+
 function newSession() {
   activeSessionId = null;
   document.getElementById('stream').innerHTML = '';
@@ -586,13 +600,15 @@ function openSession(id) {
   document.getElementById('topTitle').textContent = s.title;
 
   (s.turns || []).forEach(t => {
+    if (!t || typeof t !== 'object') return;
     const el = document.createElement('div');
     el.className = 'turn';
     const u = document.createElement('div');
     u.className = 'bubble-user';
-    u.textContent = t.prompt;
+    u.textContent = typeof t.prompt === 'string' ? t.prompt : '';
     el.appendChild(u);
 
+    let rendered = false;
     if (t.kind === 'image' && t.output_url) {
       const fullUrl = safeOutputUrl(t.output_url);
       if (fullUrl) {
@@ -610,24 +626,29 @@ function openSession(id) {
           : 'Klein 9B';
         const dl = document.createElement('a');
         dl.href = fullUrl;
-        dl.download = '';
+        dl.download = 'felsic-image.png';
         dl.style.cssText = 'color:var(--cyan);text-decoration:none';
         dl.textContent = 'Save PNG';
+        dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
         metaRow.appendChild(labelSpan);
         metaRow.appendChild(dl);
         card.appendChild(img);
         card.appendChild(metaRow);
         el.appendChild(card);
+        rendered = true;
       }
     } else if (t.kind === 'chat' && t.reply) {
       const b = document.createElement('div');
       b.className = t.error ? 'bubble-err' : 'bubble-bot';
       b.textContent = t.reply;
       el.appendChild(b);
-    } else if (t.error) {
+      rendered = true;
+    }
+
+    if (!rendered) {
       const b = document.createElement('div');
       b.className = 'bubble-err';
-      b.textContent = t.error;
+      b.textContent = t.error || (t.kind === 'image' ? 'Image unavailable or render interrupted.' : 'No reply saved for this turn.');
       el.appendChild(b);
     }
     stream.appendChild(el);
@@ -819,7 +840,9 @@ async function runImageTurn(session, turnEl, prompt) {
             : (timeStr ? `Done in ${timeStr}` : 'Done');
           card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
             <div class="media-meta"><span>${label}</span>
-            <a href="${safeUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+            <a href="${safeUrl}" download="felsic-image.png" style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+          const dlLink = card.querySelector('a[download]');
+          if (dlLink) dlLink.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
         } else {
           const errEl = document.createElement('div');
           errEl.className = 'bubble-err';
@@ -857,16 +880,6 @@ async function runChatTurn(session, turnEl, text) {
   const record = { kind: 'chat', prompt: text };
   session.turns.push(record);
 
-  if (!modelState.strata) {
-    record.error = 'No chat model is connected yet. Switch to Image to create now, or start Felsic with a Strata server (--strata-url).';
-    saveSessions();
-    const b = document.createElement('div');
-    b.className = 'bubble-err';
-    b.textContent = record.error;
-    turnEl.appendChild(b);
-    return;
-  }
-
   const b = document.createElement('div');
   b.className = 'bubble-bot';
   b.style.color = 'var(--muted)';
@@ -878,6 +891,10 @@ async function runChatTurn(session, turnEl, text) {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ model: 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
     });
+    if (r.ok && !modelState.strata) {
+      modelState.strata = true;
+      updateModelSub();
+    }
     const txt = await r.text();
     if (!r.ok) {
       let friendly = 'Request failed (HTTP ' + r.status + ').';
@@ -1067,6 +1084,5 @@ setInterval(refreshGpus, 3000);
 </script>
 </body>
 </html>
-)HTML";
-
+)FELSIC_UI";
 } // namespace felsic::ui
