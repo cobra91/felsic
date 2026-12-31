@@ -6,6 +6,7 @@
 #include "felsic/image/klein9b_scheduler.hpp"
 #include "felsic/image/png_writer.hpp"
 #include "felsic/image/safetensors_reader.hpp"
+#include "felsic/image/vae_ops.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -111,6 +112,27 @@ int main() {
     }
   }
 
-  std::cout << "[PASS] klein9b FlowMatchEulerScheduler, PNG writer & SafeTensors reader tests (" << png.size() << " bytes)\n";
+  // VAE reference ops + end-to-end CHW -> RGB24 -> PNG check
+  {
+    std::vector<float> gn_in = {1.0f, 3.0f, 1.0f, 3.0f};
+    std::vector<float> gn_out(4, 0.0f);
+    felsic::image::group_norm_f32(gn_in.data(), nullptr, nullptr, gn_out.data(), 1, 2, 2, 1);
+    if (std::fabs(gn_out[0] - (-1.0f)) > 1e-4f || std::fabs(gn_out[1] - 1.0f) > 1e-4f) return 1;
+
+    std::vector<float> up_out(16, 0.0f);
+    felsic::image::upsample_nearest_2x_f32(gn_out.data(), up_out.data(), 1, 2, 2);
+    if (up_out[0] != gn_out[0] || up_out[1] != gn_out[0] || up_out[4] != gn_out[0]) return 1;
+
+    std::vector<float> chw(3 * 4 * 4, 0.0f);
+    std::vector<uint8_t> rgb_from_chw(4 * 4 * 3, 0);
+    felsic::image::chw_f32_to_rgb24(chw.data(), rgb_from_chw.data(), 4, 4);
+    if (rgb_from_chw[0] != 128) return 1;
+
+    std::vector<uint8_t> vae_png;
+    if (!felsic::image::encode_rgb_png(rgb_from_chw.data(), 4, 4, vae_png)) return 1;
+    if (vae_png[0] != 0x89 || vae_png[1] != 0x50) return 1;
+  }
+
+  std::cout << "[PASS] klein9b FlowMatchEulerScheduler, PNG writer, SafeTensors reader & VAE ops tests (" << png.size() << " bytes)\n";
   return 0;
 }
