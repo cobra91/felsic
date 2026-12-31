@@ -341,6 +341,8 @@ int run_on_device(int dev_idx) {
     CUDA_CHECK(cudaMemcpy(ho_o.data(), d_y, odd_count * sizeof(float), cudaMemcpyDeviceToHost));
     float ma_o = 0.0f, mr_o = 0.0f;
     const bool ok_odd = check_allclose(ho_o, hr_o, 1e-5f, 1e-5f, ma_o, mr_o);
+    std::cout << "  [SwiGLU scalar n=1027 ] max_abs=" << std::scientific << std::setprecision(2) << ma_o
+              << " max_rel=" << mr_o << " | " << (ok_odd ? "PASS" : "FAIL") << "\n";
     cudaFree(d_g); cudaFree(d_u); cudaFree(d_y);
     if (!ok_odd) return 1;
   }
@@ -408,6 +410,8 @@ int run_on_device(int dev_idx) {
     CUDA_CHECK(cudaMemcpy(ho_e.data(), d_o, tot_e * sizeof(float), cudaMemcpyDeviceToHost));
     float ma_e = 0.0f, mr_e = 0.0f;
     const bool ok_e = check_allclose(ho_e, hr_e, 2e-4f, 2e-4f, ma_e, mr_e);
+    std::cout << "  [SDPA edge 5x3x96     ] max_abs=" << std::scientific << std::setprecision(2) << ma_e
+              << " max_rel=" << mr_e << " | " << (ok_e ? "PASS" : "FAIL") << "\n";
     cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
     if (!ok_e) return 1;
   }
