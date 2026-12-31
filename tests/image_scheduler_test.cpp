@@ -7,6 +7,7 @@
 #include "felsic/image/lora_loader.hpp"
 #include "felsic/image/png_writer.hpp"
 #include "felsic/image/qwen3_loader.hpp"
+#include "felsic/image/qwen3_runner.hpp"
 #include "felsic/image/safetensors_reader.hpp"
 #include "felsic/image/vae_decoder.hpp"
 #include "felsic/image/vae_ops.hpp"
@@ -189,6 +190,20 @@ int main() {
                 << " tensors=" << qwen.tensors().size()
                 << " encoded_tokens=" << ids.size() << " -> PASS\n";
       if (qwen.config().block_count != 36 || qwen.tensors().size() != 399 || ids.empty()) return 1;
+
+      // Smoke-test real Qwen3 forward pass (layer 0, Q4_K + Q6_K + RMSNorm + RoPE + SwiGLU -> [T, 12288])
+      felsic::image::Qwen3Runner runner(qwen);
+      std::vector<float> cond;
+      if (!runner.encode_conditioning_f32({ids[0]}, cond, qerr, 1)) {
+        std::cerr << "  [real_qwen3_fwd] failed: " << qerr << "\n";
+        return 1;
+      }
+      if (cond.size() != 12288) return 1;
+      for (float v : cond) {
+        if (!std::isfinite(v)) return 1;
+      }
+      std::cout << "  [real_qwen3_fwd] 1 tok x 1 layer -> cond=" << cond.size()
+                << " cond[0]=" << cond[0] << " (ZERO sd-cli!) -> PASS\n";
     }
   }
 

@@ -8,6 +8,7 @@ add_library(felsic_image STATIC
   src/lora_loader.cpp
   src/png_writer.cpp
   src/qwen3_loader.cpp
+  src/qwen3_runner.cpp
   src/safetensors_reader.cpp
   src/vae_ops.cpp
   src/vae_decoder.cpp
