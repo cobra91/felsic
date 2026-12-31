@@ -41,6 +41,11 @@ function updateGpuModeButtons() {
   }
 }
 
+function setTxt(id, key) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = i18n(key);
+}
+
 function applyLanguage(lang) {
   currentLang = I18N[lang] ? lang : 'en';
   try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
@@ -50,7 +55,6 @@ function applyLanguage(lang) {
     sel.value = currentLang;
     sel.setAttribute('aria-label', i18n('lang_label'));
   }
-  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = i18n(key); };
   setTxt('newSessionBtn', 'new_creation');
   if (!activeSessionId) setTxt('topTitle', 'top_new');
   setTxt('heroTitle', 'hero_title');
@@ -68,9 +72,9 @@ function applyLanguage(lang) {
     ps.options[3].textContent = i18n('preset_land');
     ps.options[4].textContent = i18n('preset_port');
   }
-  const modelsH = document.querySelector('#view-models h1');
+  const modelsH = document.querySelector('#view-models h2');
   if (modelsH) modelsH.textContent = i18n('models');
-  const modelsSub = document.querySelector('#view-models .sub');
+  const modelsSub = document.querySelector('#view-models .desc');
   if (modelsSub) modelsSub.textContent = i18n('models_sub');
   const sbLabel = document.querySelector('.sb-label');
   if (sbLabel) sbLabel.textContent = i18n('recent');
