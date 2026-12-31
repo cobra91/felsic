@@ -4,12 +4,13 @@
 
 <#
 .SYNOPSIS
-  End-to-end smoke test for felsicd (starts daemon on an ephemeral port, probes
-  core HTTP endpoints, verifies attribution header & path-traversal guard, exits cleanly).
+  End-to-end smoke test for felsicd (starts daemon on an ephemeral port by default,
+  probes core HTTP endpoints, verifies attribution header & path-traversal guard, exits cleanly).
 #>
 param(
   [string]$DaemonExe = "build\Release\felsicd.exe",
-  [int]$Port = 18099
+  [int]$Port = 0,
+  [int]$TimeoutSec = 15
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,11 +20,25 @@ if (-not (Test-Path $DaemonExe)) {
   exit 1
 }
 
+if ($Port -le 0) {
+  $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $Port = $listener.LocalEndpoint.Port
+  $listener.Stop()
+}
+
 $base = "http://127.0.0.1:$Port"
-$proc = Start-Process -FilePath $DaemonExe -ArgumentList @("--serve", "--port", "$Port") -PassThru -WindowStyle Hidden
+$logFile = Join-Path ([System.IO.Path]::GetTempPath()) "felsicd-smoke-$Port.log"
+$errFile = Join-Path ([System.IO.Path]::GetTempPath()) "felsicd-smoke-$Port.err.log"
+$proc = Start-Process -FilePath $DaemonExe -ArgumentList @("--serve", "--port", "$Port") -PassThru -WindowStyle Hidden -RedirectStandardOutput $logFile -RedirectStandardError $errFile
 try {
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
   $ready = $false
-  for ($i = 0; $i -lt 30; $i++) {
+  while ((Get-Date) -lt $deadline) {
+    if ($proc.HasExited) {
+      $errOut = if (Test-Path $errFile) { Get-Content $errFile -Raw } else { "" }
+      throw "felsicd exited prematurely (code $($proc.ExitCode)): $errOut"
+    }
     try {
       $r = Invoke-WebRequest -Uri "$base/v1/system/gpus" -UseBasicParsing -TimeoutSec 2
       if ($r.StatusCode -eq 200) { $ready = $true; break }
@@ -32,7 +47,7 @@ try {
     }
   }
   if (-not $ready) {
-    throw "felsicd did not become ready on $base within 6s"
+    throw "felsicd did not become ready on $base within ${TimeoutSec}s"
   }
 
   # 1. /v1/system/gpus + X-Felsic-Attribution header
@@ -51,20 +66,17 @@ try {
   if ($jobs.StatusCode -ne 200) { throw "/v1/jobs returned $($jobs.StatusCode)" }
   Write-Host "[OK] /v1/jobs (200)"
 
-  # 4. Path-traversal guard on /v1/outputs/
-  $blocked = $false
-  try {
-    $null = Invoke-WebRequest -Uri "$base/v1/outputs/..%2F..%2FREADME.md" -UseBasicParsing -TimeoutSec 5
-  } catch {
-    $code = $_.Exception.Response.StatusCode.value__
-    if ($code -eq 400 -or $code -eq 403 -or $code -eq 404) { $blocked = $true }
+  # 4. Path-traversal guard on /v1/outputs/ (require explicit 400 or 403, not 404)
+  $code = & curl.exe -s -o NUL -w "%{http_code}" --path-as-is "$base/v1/outputs/../README.md"
+  if ($code -ne "400" -and $code -ne "403") {
+    throw "Path traversal request was not explicitly rejected (HTTP $code)"
   }
-  if (-not $blocked) { throw "Path traversal request was not rejected" }
-  Write-Host "[OK] /v1/outputs/ traversal guard rejected request"
+  Write-Host "[OK] /v1/outputs/ traversal guard rejected request (HTTP $code)"
 
   Write-Host "`n[PASS] felsicd smoke test succeeded on $base"
 } finally {
   if ($proc -and -not $proc.HasExited) {
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
   }
+  Remove-Item $logFile, $errFile -ErrorAction SilentlyContinue
 }

@@ -6,28 +6,47 @@
 set -euo pipefail
 
 DAEMON_BIN="${DAEMON_BIN:-build/felsicd}"
-PORT="${PORT:-18099}"
-BASE="http://127.0.0.1:${PORT}"
+PORT="${PORT:-0}"
+TIMEOUT_SEC="${TIMEOUT_SEC:-15}"
 
 if [[ ! -x "$DAEMON_BIN" ]]; then
   echo "Error: felsicd binary not found or not executable at $DAEMON_BIN" >&2
   exit 1
 fi
 
-"$DAEMON_BIN" --serve --port "$PORT" >/dev/null 2>&1 &
-PID=$!
-trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true' EXIT
+if [[ "$PORT" -le 0 ]]; then
+  PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+fi
 
+BASE="http://127.0.0.1:${PORT}"
+LOG_FILE="$(mktemp -t felsicd-smoke.XXXXXX.log)"
+
+"$DAEMON_BIN" --serve --port "$PORT" >"$LOG_FILE" 2>&1 &
+PID=$!
+cleanup() {
+  kill "$PID" 2>/dev/null || true
+  wait "$PID" 2>/dev/null || true
+  rm -f "$LOG_FILE"
+}
+trap cleanup EXIT
+
+DEADLINE=$(( SECONDS + TIMEOUT_SEC ))
 READY=0
-for _ in $(seq 1 30); do
-  if curl -sf "${BASE}/v1/system/gpus" >/dev/null 2>&1; then
+while (( SECONDS < DEADLINE )); do
+  if ! kill -0 "$PID" 2>/dev/null; then
+    echo "Error: felsicd exited prematurely. Log:" >&2
+    cat "$LOG_FILE" >&2
+    exit 1
+  fi
+  if curl -sf --max-time 2 "${BASE}/v1/system/gpus" >/dev/null 2>&1; then
     READY=1
     break
   fi
   sleep 0.2
 done
 if [[ "$READY" -ne 1 ]]; then
-  echo "Error: felsicd did not become ready on ${BASE} within 6s" >&2
+  echo "Error: felsicd did not become ready on ${BASE} within ${TIMEOUT_SEC}s. Log:" >&2
+  cat "$LOG_FILE" >&2
   exit 1
 fi
 
@@ -44,10 +63,10 @@ echo "[OK] /v1/models (200)"
 curl -sf "${BASE}/v1/jobs" >/dev/null
 echo "[OK] /v1/jobs (200)"
 
-# 4. Path-traversal guard on /v1/outputs/
-CODE="$(curl -s -o /dev/null -w '%{http_code}' --path-as-is "${BASE}/v1/outputs/../../README.md")"
-if [[ "$CODE" != "400" && "$CODE" != "403" && "$CODE" != "404" ]]; then
-  echo "Error: path traversal returned unexpected HTTP ${CODE}" >&2
+# 4. Path-traversal guard on /v1/outputs/ (require explicit 400 or 403, not 404)
+CODE="$(curl -s -o /dev/null -w '%{http_code}' --path-as-is "${BASE}/v1/outputs/../README.md")"
+if [[ "$CODE" != "400" && "$CODE" != "403" ]]; then
+  echo "Error: path traversal returned unexpected HTTP ${CODE} (expected 400 or 403)" >&2
   exit 1
 fi
 echo "[OK] /v1/outputs/ traversal guard rejected request (HTTP ${CODE})"

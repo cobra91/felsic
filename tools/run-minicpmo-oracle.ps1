@@ -26,29 +26,43 @@ if (-not (Test-Path $ModelPath)) {
   exit 1
 }
 
-# Check free VRAM across GPUs before starting
-$gpus = nvidia-smi --query-gpu=index,name,memory.free,memory.total --format=csv,noheader,nounits
-Write-Host "Current GPU VRAM status:"
-$gpus | ForEach-Object { Write-Host "  $_" }
+# Check free VRAM across GPUs before starting (optional, matches .sh sibling)
+if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+  $gpus = nvidia-smi --query-gpu=index,name,memory.free,memory.total --format=csv,noheader,nounits
+  Write-Host "Current GPU VRAM status:"
+  $gpus | ForEach-Object { Write-Host "  $_" }
+} else {
+  Write-Host "nvidia-smi not found; skipping VRAM check."
+}
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
 # Verified LES 2.0 + full-duplex voice tuning (OpenSQZ/MiniCPM-V-CookBook)
-$env:OMNI_TTS_RETRY_FIRST = "1"
-$env:LLAMA_MOE_KEEP_DECODE = "1"
-$env:LLAMA_MOE_LOOKAHEAD_PREFETCH = "1"
-$env:LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH = "8"
-$env:LLAMA_MOE_IO_THREADS = "8"
-$env:LLAMA_MOE_F_NOCACHE = "0"
-$env:OMNI_O5_EAGER_PCM = "1"
-$env:OMNI_O5_AUDIO_GRACE_MS = "120"
-$env:OMNI_O5_REQUIRE_PROMPT_CACHE = "1"
+$envVars = @{
+  OMNI_TTS_RETRY_FIRST          = "1"
+  LLAMA_MOE_KEEP_DECODE         = "1"
+  LLAMA_MOE_LOOKAHEAD_PREFETCH  = "1"
+  LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH = "8"
+  LLAMA_MOE_IO_THREADS          = "8"
+  LLAMA_MOE_F_NOCACHE           = "0"
+  OMNI_O5_EAGER_PCM             = "1"
+  OMNI_O5_AUDIO_GRACE_MS        = "120"
+  OMNI_O5_REQUIRE_PROMPT_CACHE  = "1"
+}
+
+$prevEnv = @{}
+foreach ($k in $envVars.Keys) {
+  $prevEnv[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
+  [Environment]::SetEnvironmentVariable($k, $envVars[$k], "Process")
+}
 
 Write-Host "`nStarting llama-omni-server on http://127.0.0.1:$Port ..."
 Write-Host "Once healthy, initialize omni context with:"
 Write-Host "  curl.exe -X POST http://127.0.0.1:$Port/v1/stream/omni_init -H `"Content-Type: application/json`" -d `"{`\`"media_type`\`":2,`\`"duplex_mode`\`":true,`\`"use_tts`\`":true,`\`"fc_mode`\`":false,`\`"output_dir`\`":`\`"$($OutputDir -replace '\\','/')`\`"}`""
 
-Push-Location (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ServerExe))))
+# Walk 4 parents from <root>\build\bin\Release\llama-omni-server.exe -> <root>
+$serverRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ServerExe)))
+Push-Location $serverRoot
 try {
   & $ServerExe `
     -m $ModelPath `
@@ -62,4 +76,7 @@ try {
     --port $Port
 } finally {
   Pop-Location
+  foreach ($k in $prevEnv.Keys) {
+    [Environment]::SetEnvironmentVariable($k, $prevEnv[$k], "Process")
+  }
 }
