@@ -6,9 +6,18 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace felsic::image {
+
+struct Klein9BTensorEntry {
+  std::string name;
+  std::vector<uint64_t> dims;
+  uint32_t ggml_type = 0; // 2 = Q4_0, 30 = BF16
+  uint64_t rel_offset = 0;
+  uint64_t abs_offset = 0;
+};
 
 struct Klein9BBlockBindings {
   uint32_t block_index = 0;
@@ -49,13 +58,16 @@ struct Klein9BGgufReport {
   bool ok = false;
   std::string error;
   uint64_t total_tensors = 0;
+  uint64_t data_offset = 0; // 32-byte aligned start of tensor payload
   uint32_t complete_double_blocks = 0;
   uint32_t complete_single_blocks = 0;
   std::vector<Klein9BBlockBindings> double_blocks;
   std::vector<Klein9BSingleBinding> single_blocks;
+  std::unordered_map<std::string, Klein9BTensorEntry> tensors;
 };
 
-// Parses a real flux-2-klein-9b-Q4_0.gguf header and verifies all 8 double_blocks + 24 single_blocks bindings.
+// Parses a real flux-2-klein-9b-Q4_0.gguf header, indexes all tensors with aligned file offsets,
+// and verifies all 8 double_blocks + 24 single_blocks bindings.
 Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path);
 
 } // namespace felsic::image

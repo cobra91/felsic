@@ -28,6 +28,10 @@ bool read_gguf_str(std::ifstream& f, std::string& out) {
   return static_cast<uint64_t>(f.gcount()) == len;
 }
 
+uint64_t align_up(uint64_t v, uint64_t align) noexcept {
+  return ((v + align - 1u) / align) * align;
+}
+
 } // namespace
 
 Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path) {
@@ -78,23 +82,26 @@ Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path) {
       r.error = "invalid_tensor_dims";
       return r;
     }
+    Klein9BTensorEntry entry;
+    entry.name = name;
+    entry.dims.reserve(n_dims);
     for (uint32_t d = 0; d < n_dims; ++d) {
       uint64_t dim = 0;
       if (!read_le(f, dim)) {
         r.error = "truncated_tensor_dim";
         return r;
       }
+      entry.dims.push_back(dim);
     }
-    uint32_t type = 0;
-    uint64_t offset = 0;
-    if (!read_le(f, type) || !read_le(f, offset)) {
+    if (!read_le(f, entry.ggml_type) || !read_le(f, entry.rel_offset)) {
       r.error = "truncated_tensor_meta";
       return r;
     }
+    r.tensors[name] = std::move(entry);
 
     if (name.rfind("double_blocks.", 0) == 0) {
       const size_t dot = name.find('.', 14);
-      if (dot != std::string::npos) {
+      if (dot != std::string::npos && dot > 14) {
         const uint32_t idx = static_cast<uint32_t>(std::stoul(name.substr(14, dot - 14)));
         if (idx < Klein9BConfig::kDoubleBlocks) {
           auto& b = r.double_blocks[idx];
@@ -115,7 +122,7 @@ Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path) {
       }
     } else if (name.rfind("single_blocks.", 0) == 0) {
       const size_t dot = name.find('.', 14);
-      if (dot != std::string::npos) {
+      if (dot != std::string::npos && dot > 14) {
         const uint32_t idx = static_cast<uint32_t>(std::stoul(name.substr(14, dot - 14)));
         if (idx < Klein9BConfig::kSingleBlocks) {
           auto& b = r.single_blocks[idx];
@@ -127,6 +134,16 @@ Klein9BGgufReport audit_klein9b_gguf(const std::string& gguf_path) {
         }
       }
     }
+  }
+
+  const auto pos = f.tellg();
+  if (pos < 0) {
+    r.error = "tellg_failed";
+    return r;
+  }
+  r.data_offset = align_up(static_cast<uint64_t>(pos), 32ULL);
+  for (auto& [_, t] : r.tensors) {
+    t.abs_offset = r.data_offset + t.rel_offset;
   }
 
   for (const auto& b : r.double_blocks) {
