@@ -4,7 +4,29 @@
 
 #include "felsic/scheduler.hpp"
 
+#include <sstream>
+
 namespace felsic {
+
+namespace {
+
+std::string json_escape(const std::string& input) {
+  std::string out;
+  out.reserve(input.size() + 4);
+  for (char c : input) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: out.push_back(c); break;
+    }
+  }
+  return out;
+}
+
+} // namespace
 
 JobRoute Scheduler::plan_route(const JobRequest& req) const {
   JobRoute route;
@@ -27,6 +49,67 @@ JobRoute Scheduler::plan_route(const JobRequest& req) const {
   route.accepted = (route.gpu_index >= 0);
   route.reason = route.accepted ? "routed_to_media_gpu" : "no_gpu_available";
   return route;
+}
+
+JobRecord Scheduler::submit(const JobRequest& req) {
+  const JobRoute route = plan_route(req);
+  std::lock_guard<std::mutex> lock(mutex_);
+  JobRecord rec;
+  rec.id = next_job_id_++;
+  rec.kind = req.kind;
+  rec.gpu_index = route.gpu_index;
+  rec.model_id = req.model_id;
+  rec.status = route.accepted ? JobStatus::Queued : JobStatus::Rejected;
+  rec.message = route.reason;
+  jobs_.push_back(rec);
+  return rec;
+}
+
+std::optional<JobRecord> Scheduler::get_job(uint64_t id) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& j : jobs_) {
+    if (j.id == id) {
+      return j;
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<JobRecord> Scheduler::list_jobs() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return jobs_;
+}
+
+const char* Scheduler::kind_to_string(JobKind kind) noexcept {
+  switch (kind) {
+    case JobKind::Chat: return "chat";
+    case JobKind::Image: return "image";
+    case JobKind::Video: return "video";
+  }
+  return "unknown";
+}
+
+const char* Scheduler::status_to_string(JobStatus status) noexcept {
+  switch (status) {
+    case JobStatus::Queued: return "queued";
+    case JobStatus::Running: return "running";
+    case JobStatus::Completed: return "completed";
+    case JobStatus::Rejected: return "rejected";
+    case JobStatus::Failed: return "failed";
+  }
+  return "unknown";
+}
+
+std::string Scheduler::record_to_json(const JobRecord& rec) {
+  std::ostringstream os;
+  os << "{\"id\":" << rec.id
+     << ",\"kind\":\"" << kind_to_string(rec.kind) << "\""
+     << ",\"status\":\"" << status_to_string(rec.status) << "\""
+     << ",\"gpu_index\":" << rec.gpu_index
+     << ",\"model_id\":\"" << json_escape(rec.model_id) << "\""
+     << ",\"message\":\"" << json_escape(rec.message) << "\""
+     << "}";
+  return os.str();
 }
 
 } // namespace felsic

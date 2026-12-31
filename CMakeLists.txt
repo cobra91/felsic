@@ -12,6 +12,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(FELSIC_ENABLE_CUDA "Enable NVIDIA CUDA probing and custom kernels" OFF)
 option(FELSIC_BUILD_STRATA "Build vendored Strata engine from third_party/strata/engine" OFF)
 
+find_package(Threads REQUIRED)
+
 if(FELSIC_ENABLE_CUDA)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -31,17 +33,26 @@ if(FELSIC_BUILD_STRATA)
   endif()
 endif()
 
-# 3. Felsic Core Library (DeviceManager, Scheduler, unified API)
+# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, HttpServer)
 add_library(felsic_core STATIC
   core/src/device_manager.cpp
   core/src/scheduler.cpp
+  core/src/strata_bridge.cpp
+  core/src/http_server.cpp
 )
 
 target_include_directories(felsic_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/core/include
 )
 
-target_link_libraries(felsic_core PUBLIC felsic_kernels)
+target_link_libraries(felsic_core PUBLIC
+  felsic_kernels
+  Threads::Threads
+)
+
+if(WIN32)
+  target_link_libraries(felsic_core PUBLIC ws2_32)
+endif()
 
 target_compile_definitions(felsic_core PUBLIC
   FELSIC_VERSION="${PROJECT_VERSION}"

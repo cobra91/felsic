@@ -3,13 +3,26 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/device_manager.hpp"
+#include "felsic/http_server.hpp"
 #include "felsic/scheduler.hpp"
+#include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/version.hpp"
 
+#include <csignal>
+#include <cstdint>
 #include <iostream>
+#include <string>
 #include <string_view>
 
 namespace {
+
+felsic::HttpServer* g_server = nullptr;
+
+void handle_signal(int) {
+  if (g_server != nullptr) {
+    g_server->stop();
+  }
+}
 
 void print_version() {
   std::cout
@@ -23,17 +36,24 @@ void print_version() {
 void print_help() {
   std::cout
       << "Usage: felsicd [options]\n"
-      << "  --version        Show version, license, and mandatory attribution\n"
-      << "  --check-gpus     Probe GPUs and display Split/Cross routing plan\n"
-      << "  --mode <mode>    Set execution mode: cross (default) | split\n"
-      << "  --help           Show this help message\n";
+      << "  --version           Show version, license, and mandatory attribution\n"
+      << "  --check-gpus        Probe GPUs and display Split/Cross routing plan\n"
+      << "  --serve             Run unified local HTTP API daemon\n"
+      << "  --host <ip>         Bind address for --serve (default: 127.0.0.1)\n"
+      << "  --port <port>       TCP port for --serve (default: 8090)\n"
+      << "  --strata-url <url>  Optional running Strata HTTP endpoint to attach\n"
+      << "  --mode <mode>       Set execution mode: cross (default) | split\n"
+      << "  --help              Show this help message\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
   felsic::DeviceManager dm;
+  felsic::HttpServerConfig http_cfg;
+  felsic::StrataBridgeConfig strata_cfg;
   bool check_gpus = false;
+  bool serve = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
@@ -47,6 +67,14 @@ int main(int argc, char** argv) {
     }
     if (arg == "--check-gpus") {
       check_gpus = true;
+    } else if (arg == "--serve") {
+      serve = true;
+    } else if (arg == "--host" && i + 1 < argc) {
+      http_cfg.host = argv[++i];
+    } else if (arg == "--port" && i + 1 < argc) {
+      http_cfg.port = static_cast<uint16_t>(std::stoi(argv[++i]));
+    } else if (arg == "--strata-url" && i + 1 < argc) {
+      strata_cfg.endpoint_url = argv[++i];
     } else if (arg == "--mode" && i + 1 < argc) {
       std::string_view m(argv[++i]);
       if (m == "split") {
@@ -71,19 +99,31 @@ int main(int argc, char** argv) {
     std::cout << "\nExecution mode: " << felsic::DeviceManager::mode_to_string(dm.mode()) << "\n";
     if (!found) {
       std::cout << "No CUDA devices detected (or built with FELSIC_ENABLE_CUDA=OFF).\n";
-      return 0;
+    } else {
+      for (const auto& gpu : dm.devices()) {
+        const double total_gb = static_cast<double>(gpu.total_vram_bytes) / (1024.0 * 1024.0 * 1024.0);
+        const double free_gb = static_cast<double>(gpu.free_vram_bytes) / (1024.0 * 1024.0 * 1024.0);
+        std::cout << "  GPU " << gpu.index << ": " << gpu.name
+                  << " (" << free_gb << " / " << total_gb << " GiB free)\n";
+      }
+      felsic::Scheduler sched(dm);
+      const auto chat_r = sched.plan_route({1, felsic::JobKind::Chat, "strata-llm", "{}"});
+      const auto img_r = sched.plan_route({2, felsic::JobKind::Image, "klein-9b", "{}"});
+      std::cout << "  Route [Chat]  -> GPU " << chat_r.gpu_index << " (" << chat_r.reason << ")\n";
+      std::cout << "  Route [Image] -> GPU " << img_r.gpu_index << " (" << img_r.reason << ")\n";
     }
-    for (const auto& gpu : dm.devices()) {
-      const double total_gb = static_cast<double>(gpu.total_vram_bytes) / (1024.0 * 1024.0 * 1024.0);
-      const double free_gb = static_cast<double>(gpu.free_vram_bytes) / (1024.0 * 1024.0 * 1024.0);
-      std::cout << "  GPU " << gpu.index << ": " << gpu.name
-                << " (" << free_gb << " / " << total_gb << " GiB free)\n";
-    }
+  }
+
+  if (serve) {
     felsic::Scheduler sched(dm);
-    const auto chat_r = sched.plan_route({1, felsic::JobKind::Chat, "strata-llm", "{}"});
-    const auto img_r = sched.plan_route({2, felsic::JobKind::Image, "klein-9b", "{}"});
-    std::cout << "  Route [Chat]  -> GPU " << chat_r.gpu_index << " (" << chat_r.reason << ")\n";
-    std::cout << "  Route [Image] -> GPU " << img_r.gpu_index << " (" << img_r.reason << ")\n";
+    felsic::StrataBridge strata(strata_cfg);
+    felsic::HttpServer server(dm, sched, strata, http_cfg);
+    g_server = &server;
+    std::signal(SIGINT, handle_signal);
+    std::signal(SIGTERM, handle_signal);
+    const bool ok = server.run();
+    g_server = nullptr;
+    return ok ? 0 : 1;
   }
 
   return 0;

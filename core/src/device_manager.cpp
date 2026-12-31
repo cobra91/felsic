@@ -4,13 +4,58 @@
 
 #include "felsic/device_manager.hpp"
 
+#include <algorithm>
+#include <sstream>
+
 #ifdef FELSIC_HAS_CUDA
 #include <cuda_runtime.h>
 #endif
 
 namespace felsic {
 
+namespace {
+
+std::string json_escape(const std::string& input) {
+  std::string out;
+  out.reserve(input.size() + 4);
+  for (char c : input) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: out.push_back(c); break;
+    }
+  }
+  return out;
+}
+
+} // namespace
+
+int DeviceManager::find_device_idx_locked(int gpu_index) const noexcept {
+  for (size_t i = 0; i < devices_.size(); ++i) {
+    if (devices_[i].index == gpu_index) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+void DeviceManager::recompute_leased_locked() {
+  for (auto& d : devices_) {
+    d.leased_vram_bytes = 0;
+  }
+  for (const auto& l : leases_) {
+    const int idx = find_device_idx_locked(l.gpu_index);
+    if (idx >= 0) {
+      devices_[static_cast<size_t>(idx)].leased_vram_bytes += l.bytes;
+    }
+  }
+}
+
 bool DeviceManager::probe() {
+  std::lock_guard<std::mutex> lock(mutex_);
   devices_.clear();
 
 #ifdef FELSIC_HAS_CUDA
@@ -35,20 +80,93 @@ bool DeviceManager::probe() {
     info.free_vram_bytes = static_cast<uint64_t>(free_bytes);
     devices_.push_back(std::move(info));
   }
+  recompute_leased_locked();
   return !devices_.empty();
 #else
   return false;
 #endif
 }
 
-int DeviceManager::target_gpu_for_llm() const noexcept {
+void DeviceManager::refresh_memory() {
+  std::lock_guard<std::mutex> lock(mutex_);
+#ifdef FELSIC_HAS_CUDA
+  for (auto& d : devices_) {
+    if (cudaSetDevice(d.index) == cudaSuccess) {
+      size_t free_bytes = 0;
+      size_t total_bytes = 0;
+      if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess) {
+        d.free_vram_bytes = static_cast<uint64_t>(free_bytes);
+        d.total_vram_bytes = static_cast<uint64_t>(total_bytes);
+      }
+    }
+  }
+#endif
+  recompute_leased_locked();
+}
+
+std::vector<GpuDeviceInfo> DeviceManager::devices() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return devices_;
+}
+
+ExecutionMode DeviceManager::mode() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return mode_;
+}
+
+void DeviceManager::set_mode(ExecutionMode mode) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  mode_ = mode;
+}
+
+LeaseResult DeviceManager::acquire_lease(int gpu_index, const std::string& owner, uint64_t bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const int idx = find_device_idx_locked(gpu_index);
+  if (idx < 0) {
+    return {false, 0, "gpu_not_found"};
+  }
+  auto& dev = devices_[static_cast<size_t>(idx)];
+  const uint64_t unleased_free =
+      (dev.free_vram_bytes > dev.leased_vram_bytes)
+          ? (dev.free_vram_bytes - dev.leased_vram_bytes)
+          : 0;
+  if (bytes > unleased_free) {
+    return {false, 0, "insufficient_vram_budget"};
+  }
+
+  const uint64_t id = next_lease_id_++;
+  leases_.push_back({id, gpu_index, owner, bytes});
+  recompute_leased_locked();
+  return {true, id, ""};
+}
+
+bool DeviceManager::release_lease(uint64_t lease_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = std::find_if(leases_.begin(), leases_.end(),
+                         [lease_id](const VramLease& l) { return l.id == lease_id; });
+  if (it == leases_.end()) {
+    return false;
+  }
+  leases_.erase(it);
+  recompute_leased_locked();
+  return true;
+}
+
+std::vector<VramLease> DeviceManager::active_leases() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return leases_;
+}
+
+int DeviceManager::target_gpu_for_llm() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (devices_.empty()) {
     return -1;
   }
   return devices_[0].index;
 }
 
-int DeviceManager::target_gpu_for_media() const noexcept {
+int DeviceManager::target_gpu_for_media() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (devices_.empty()) {
     return -1;
   }
@@ -56,6 +174,34 @@ int DeviceManager::target_gpu_for_media() const noexcept {
     return devices_[1].index;
   }
   return devices_[0].index;
+}
+
+std::string DeviceManager::to_json() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::ostringstream os;
+  os << "{\"mode\":\"" << mode_to_string(mode_) << "\",\"gpus\":[";
+  for (size_t i = 0; i < devices_.size(); ++i) {
+    const auto& d = devices_[i];
+    if (i > 0) os << ",";
+    os << "{\"index\":" << d.index
+       << ",\"name\":\"" << json_escape(d.name) << "\""
+       << ",\"total_vram_bytes\":" << d.total_vram_bytes
+       << ",\"free_vram_bytes\":" << d.free_vram_bytes
+       << ",\"leased_vram_bytes\":" << d.leased_vram_bytes
+       << "}";
+  }
+  os << "],\"leases\":[";
+  for (size_t i = 0; i < leases_.size(); ++i) {
+    const auto& l = leases_[i];
+    if (i > 0) os << ",";
+    os << "{\"id\":" << l.id
+       << ",\"gpu_index\":" << l.gpu_index
+       << ",\"owner\":\"" << json_escape(l.owner) << "\""
+       << ",\"bytes\":" << l.bytes
+       << "}";
+  }
+  os << "]}";
+  return os.str();
 }
 
 const char* DeviceManager::mode_to_string(ExecutionMode mode) noexcept {
