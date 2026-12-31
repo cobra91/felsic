@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 # See LICENSE and NOTICE in the repository root.
 #
-# Syncs desktop/ui/index.html into core/include/felsic/studio_ui.hpp (UTF-8 no BOM).
+# Bundles desktop/ui/{index.html,styles.css,locales/*.js,app.js} into core/include/felsic/studio_ui.hpp (UTF-8 no BOM).
 # Ensures the full license header and daemon-served /assets/felsic-logo.png path are preserved.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_PATH="${REPO_ROOT}/desktop/ui/index.html"
+UI_DIR="${REPO_ROOT}/desktop/ui"
+SRC_PATH="${UI_DIR}/index.html"
 DST_PATH="${REPO_ROOT}/core/include/felsic/studio_ui.hpp"
 
 if [[ ! -f "${SRC_PATH}" ]]; then
@@ -17,26 +18,54 @@ if [[ ! -f "${SRC_PATH}" ]]; then
   exit 1
 fi
 
-python3 - "${SRC_PATH}" "${DST_PATH}" <<'PY'
+python3 - "${UI_DIR}" "${DST_PATH}" <<'PY'
 import sys
 from pathlib import Path
 
-src = Path(sys.argv[1])
+ui_dir = Path(sys.argv[1])
 dst = Path(sys.argv[2])
 
-html = src.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+def read_norm(rel: str) -> str:
+    p = ui_dir / rel
+    if not p.is_file():
+        raise SystemExit(f"Required UI asset not found: {p}")
+    return p.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+html = read_norm("index.html")
+css = read_norm("styles.css")
+en_js = read_norm("locales/en.js")
+fr_js = read_norm("locales/fr.js")
+es_js = read_norm("locales/es.js")
+app_js = read_norm("app.js")
+
+link_tag = '<link rel="stylesheet" href="styles.css" />'
+if link_tag not in html:
+    raise SystemExit("Stylesheet link tag not found in index.html")
+html = html.replace(link_tag, f"<style>\n{css}</style>")
+
+script_block = "\n".join([
+    '<script src="locales/en.js"></script>',
+    '<script src="locales/fr.js"></script>',
+    '<script src="locales/es.js"></script>',
+    '<script src="app.js"></script>',
+])
+if script_block not in html:
+    raise SystemExit("Script block not found in index.html")
+bundled_js = f"{en_js}\n{fr_js}\n{es_js}\n{app_js}"
+html = html.replace(script_block, f"<script>\n{bundled_js}</script>")
+
 old_logo = 'src="felsic-logo.png"'
 new_logo = 'src="/assets/felsic-logo.png"'
 if old_logo in html:
     html = html.replace(old_logo, new_logo)
 elif new_logo not in html:
-    raise SystemExit(f"Logo path pattern not found in {src}")
+    raise SystemExit("Logo path pattern not found in index.html")
 
 header = (
     "// Copyright (c) 2026 cobra91.\n"
     "// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception\n"
     "// See LICENSE and NOTICE in the repository root.\n"
-    "// Auto-synced from desktop/ui/index.html via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).\n"
+    "// Auto-synced from desktop/ui/* via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).\n"
     "\n"
     "#pragma once\n"
     "\n"
@@ -45,5 +74,5 @@ header = (
 )
 footer = ')FELSIC_UI";\n} // namespace felsic::ui\n'
 dst.write_bytes((header + html + footer).encode("utf-8"))
-print(f"[sync-ui] Synced {src} -> {dst} (UTF-8 no BOM, /assets/felsic-logo.png)")
+print(f"[sync-ui] Bundled desktop/ui/* -> {dst} (UTF-8 no BOM, /assets/felsic-logo.png)")
 PY

@@ -212,7 +212,7 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   std::string host;
   uint16_t port = 0;
   std::string base_path;
-  if (!parse_endpoint(host, port, base_path)) {
+  if (!parse_endpoint_str(ep, host, port, base_path)) {
     resp.http_status = 500;
     resp.error = "invalid_strata_url";
     resp.body = "{\"error\":\"invalid_strata_url\",\"hint\":\"Expected http://host:port\"}";
@@ -410,8 +410,9 @@ std::string StrataBridge::discover_binary() {
 
 bool StrataBridge::auto_attach_local() {
   const std::string ep = endpoint_url();
-  if (!ep.empty() && probe_endpoint(ep, 400)) {
-    return true;
+  if (!ep.empty()) {
+    // Respect an explicitly configured --strata-url; never silently replace it with another listener.
+    return probe_endpoint(ep, 400);
   }
   constexpr std::array<const char*, 3> kCandidates = {
       "http://127.0.0.1:8080",

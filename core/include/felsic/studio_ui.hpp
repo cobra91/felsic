@@ -1,7 +1,7 @@
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
-// Auto-synced from desktop/ui/index.html via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).
+// Auto-synced from desktop/ui/* via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).
 
 #pragma once
 
@@ -13,7 +13,12 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Felsic Studio</title>
 <style>
-  :root {
+/* Copyright (c) 2026 cobra91.
+ * SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+ * See LICENSE and NOTICE in the repository root.
+ */
+
+:root {
     --sidebar: #0c0e11;
     --canvas: #12151a;
     --surface: #181c23;
@@ -307,6 +312,15 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     padding: 6px 16px; border-top: 1px solid #1b2028; font-size: 11px; color: var(--subtle);
     display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   }
+  .pill-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 6px 12px; border-radius: 99px; font-size: 12px; font-weight: 500;
+    border: 1px solid var(--border-strong); background: var(--surface);
+    color: var(--text); cursor: pointer; transition: background .15s, border-color .15s;
+  }
+  .pill-btn:hover { background: var(--surface-hover); border-color: var(--muted); }
+  .pill-btn.active { background: var(--cyan); border-color: var(--cyan); color: #09131a; font-weight: 600; }
+  .pill-btn:disabled { opacity: 0.55; cursor: wait; }
 </style>
 </head>
 <body>
@@ -464,14 +478,12 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 </div>
 
 <script>
-const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
-const STORE_KEY = 'felsic_studio_sessions_v1';
-const EXPERT_KEY = 'felsic_studio_expert_v1';
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
 
-const LANG_KEY = 'felsic_studio_lang_v1';
-
-const I18N = {
-  en: {
+window.FELSIC_LOCALES = window.FELSIC_LOCALES || {};
+window.FELSIC_LOCALES.en = {
     new_creation: '+ New creation',
     top_new: 'New creation',
     recent: 'Recent',
@@ -520,8 +532,14 @@ const I18N = {
     strata_not_found: 'No running Strata server found.',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
-  },
-  fr: {
+};
+
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+window.FELSIC_LOCALES = window.FELSIC_LOCALES || {};
+window.FELSIC_LOCALES.fr = {
     new_creation: '+ Nouvelle création',
     top_new: 'Nouvelle création',
     recent: 'Récent',
@@ -570,8 +588,14 @@ const I18N = {
     strata_not_found: 'Aucun serveur Strata actif trouvé.',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
-  },
-  es: {
+};
+
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+window.FELSIC_LOCALES = window.FELSIC_LOCALES || {};
+window.FELSIC_LOCALES.es = {
     new_creation: '+ Nueva creación',
     top_new: 'Nueva creación',
     recent: 'Reciente',
@@ -620,8 +644,19 @@ const I18N = {
     strata_not_found: 'No se encontró un servidor Strata activo.',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'
-  }
 };
+
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
+const STORE_KEY = 'felsic_studio_sessions_v1';
+const EXPERT_KEY = 'felsic_studio_expert_v1';
+
+const LANG_KEY = 'felsic_studio_lang_v1';
+
+const I18N = window.FELSIC_LOCALES || {};
 
 let currentLang = 'en';
 function i18n(key) {
@@ -1293,6 +1328,8 @@ async function connectStrata() {
     });
     if (r.ok && r.status === 200) {
       await refreshModels();
+    } else if (r.status === 503) {
+      if (msg) msg.textContent = i18n('strata_desc_binary');
     } else {
       if (msg) msg.textContent = i18n('strata_not_found');
     }

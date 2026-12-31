@@ -31,7 +31,7 @@ public:
   std::string endpoint_url() const;
   bool set_endpoint_url(const std::string& url);
 
-  // Returns true only when url is http:// with an exact loopback host (127.0.0.1, localhost, ::1)
+  // Returns true only when url is http:// with an exact IPv4 loopback host (127.0.0.1, localhost)
   // and no control characters, whitespace, or backslashes.
   static bool is_loopback_url(const std::string& url);
 
