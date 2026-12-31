@@ -7,6 +7,10 @@
 #include "felsic/image/klein9b_config.hpp"
 #include "felsic_kernels/klein9b_ops.hpp"
 
+#ifdef FELSIC_KERNELS_CUDA
+#include <cuda_runtime.h>
+#endif
+
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -123,6 +127,30 @@ bool Klein9BDitRunner::run_q40_linear(const std::string& name,
   const uint64_t expected_bytes = static_cast<uint64_t>(out_dim) * (in_dim / kernels::kQk40) * sizeof(kernels::BlockQ4_0);
   std::vector<uint8_t> raw;
   if (!read_gguf_tensor_bytes(path_, it->second, expected_bytes, raw)) { error = "read_q40_failed:" + name; return false; }
+
+#ifdef FELSIC_KERNELS_CUDA
+  if (cudaSetDevice(0) == cudaSuccess) {
+    kernels::BlockQ4_0* d_w = nullptr;
+    float *d_x = nullptr, *d_y = nullptr;
+    const size_t x_bytes = static_cast<size_t>(tokens) * in_dim * sizeof(float);
+    const size_t y_bytes = static_cast<size_t>(tokens) * out_dim * sizeof(float);
+    if (cudaMalloc(&d_w, static_cast<size_t>(expected_bytes)) == cudaSuccess &&
+        cudaMalloc(&d_x, x_bytes) == cudaSuccess &&
+        cudaMalloc(&d_y, y_bytes) == cudaSuccess &&
+        cudaMemcpy(d_w, raw.data(), static_cast<size_t>(expected_bytes), cudaMemcpyHostToDevice) == cudaSuccess &&
+        cudaMemcpy(d_x, x, x_bytes, cudaMemcpyHostToDevice) == cudaSuccess &&
+        kernels::launch_q4_0_gemm_f32(d_w, d_x, d_y, tokens, out_dim, in_dim) == 0 &&
+        cudaDeviceSynchronize() == cudaSuccess &&
+        cudaMemcpy(y, d_y, y_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
+      cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+      return true;
+    }
+    if (d_w) cudaFree(d_w);
+    if (d_x) cudaFree(d_x);
+    if (d_y) cudaFree(d_y);
+  }
+#endif
+
   kernels::q4_0_gemm_ref_f32(reinterpret_cast<const kernels::BlockQ4_0*>(raw.data()), x, y, tokens, out_dim, in_dim);
   return true;
 }
