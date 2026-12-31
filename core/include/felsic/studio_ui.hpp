@@ -517,7 +517,9 @@ const I18N = {
     strata_desc_missing: 'Strata is not installed yet. Install it to enable local chat.',
     strata_connecting: 'Looking for Strata…',
     strata_found: 'Strata connected!',
-    strata_not_found: 'No running Strata server found.'
+    strata_not_found: 'No running Strata server found.',
+    thinking: 'Thinking…',
+    start_err: 'Could not start generation.'
   },
   fr: {
     new_creation: '+ Nouvelle création',
@@ -565,7 +567,9 @@ const I18N = {
     strata_desc_missing: 'Strata n’est pas encore installé. Installez-le pour activer le chat local.',
     strata_connecting: 'Recherche de Strata…',
     strata_found: 'Strata connecté !',
-    strata_not_found: 'Aucun serveur Strata actif trouvé.'
+    strata_not_found: 'Aucun serveur Strata actif trouvé.',
+    thinking: 'Réflexion…',
+    start_err: 'Impossible de démarrer la génération.'
   },
   es: {
     new_creation: '+ Nueva creación',
@@ -613,7 +617,9 @@ const I18N = {
     strata_desc_missing: 'Strata aún no está instalado. Instálalo para activar el chat local.',
     strata_connecting: 'Buscando Strata…',
     strata_found: '¡Strata conectado!',
-    strata_not_found: 'No se encontró un servidor Strata activo.'
+    strata_not_found: 'No se encontró un servidor Strata activo.',
+    thinking: 'Pensando…',
+    start_err: 'No se pudo iniciar la generación.'
   }
 };
 
@@ -673,6 +679,7 @@ function applyLanguage(lang) {
     if (navMap[v]) btn.textContent = navIcon[v] + i18n(navMap[v]);
   });
   updateGpuModeButtons();
+  renderHistory();
   setTaskMode(taskMode);
 }
 
@@ -1018,7 +1025,7 @@ async function runImageTurn(session, turnEl, prompt) {
   if (!r.ok) {
     const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
       ? i18n('split_err')
-      : (job.message || job.error || 'Could not start generation.');
+      : (job.message || job.error || i18n('start_err'));
     record.error = friendly;
     saveSessions();
     const errEl = document.createElement('div');
@@ -1096,7 +1103,7 @@ async function runChatTurn(session, turnEl, text) {
   const b = document.createElement('div');
   b.className = 'bubble-bot';
   b.style.color = 'var(--muted)';
-  b.textContent = 'Thinking…';
+  b.textContent = i18n('thinking');
   turnEl.appendChild(b);
 
   try {
