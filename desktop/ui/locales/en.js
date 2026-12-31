@@ -62,6 +62,10 @@ window.FELSIC_LOCALES.en = {
     preset_hd: 'Square (HD)',
     preset_land: 'Landscape',
     preset_port: 'Portrait',
+    attach_img: 'Attach image',
+    attach_remove: 'Remove image',
+    attach_too_large: 'Image too large (max 1 MB).',
+    attach_bad_type: 'Unsupported image type (PNG, JPEG, WebP).',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
 };

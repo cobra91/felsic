@@ -93,12 +93,15 @@
               <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
             </div>
 
+            <div id="attachPreview" class="attach-preview hidden"></div>
             <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
 
             <div class="composer-bot">
               <div class="mode-pills">
                 <button class="chip img-active" id="pillImage">Image</button>
                 <button class="chip" id="pillChat">Chat</button>
+                <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
                 <select class="chip" id="presetSelect" title="Image format">
                   <option value="512x512">Square (Fast)</option>
                   <option value="768x768">Square (Sharp)</option>

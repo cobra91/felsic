@@ -6,6 +6,75 @@ const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 
+const MAX_ATTACH_BYTES = 1 * 1024 * 1024;
+const ALLOWED_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+let pendingImage = null; // { name, type, dataUrl }
+
+function renderAttachPreview() {
+  const box = document.getElementById('attachPreview');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!pendingImage) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const img = document.createElement('img');
+  img.className = 'attach-thumb';
+  img.alt = pendingImage.name;
+  img.src = pendingImage.dataUrl;
+  const name = document.createElement('span');
+  name.className = 'attach-name';
+  name.textContent = pendingImage.name;
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'attach-remove';
+  rm.textContent = '\u00d7';
+  rm.setAttribute('aria-label', i18n('attach_remove'));
+  rm.title = i18n('attach_remove');
+  rm.addEventListener('click', clearPendingImage);
+  box.appendChild(img);
+  box.appendChild(name);
+  box.appendChild(rm);
+}
+
+function clearPendingImage() {
+  pendingImage = null;
+  const input = document.getElementById('imgFileInput');
+  if (input) input.value = '';
+  renderAttachPreview();
+}
+
+function handleAttachFile(file) {
+  if (!file) return;
+  if (!ALLOWED_IMG_TYPES.has(file.type)) {
+    clearPendingImage();
+    const box = document.getElementById('attachPreview');
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = i18n('attach_bad_type');
+    }
+    return;
+  }
+  if (file.size > MAX_ATTACH_BYTES) {
+    clearPendingImage();
+    const box = document.getElementById('attachPreview');
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = i18n('attach_too_large');
+    }
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const result = typeof reader.result === 'string' ? reader.result : '';
+    if (!result.startsWith('data:image/')) return;
+    pendingImage = { name: file.name, type: file.type, dataUrl: result };
+    renderAttachPreview();
+  };
+  reader.readAsDataURL(file);
+}
+
 const LANG_KEY = 'felsic_studio_lang_v1';
 const CHAT_MODEL_KEY = 'felsic_studio_chat_model_v1';
 let strataModels = [];
@@ -80,6 +149,12 @@ function applyLanguage(lang) {
   if (modelsH) modelsH.textContent = i18n('models');
   const modelsSub = document.querySelector('#view-models .desc');
   if (modelsSub) modelsSub.textContent = i18n('models_sub');
+  const attachBtn = document.getElementById('attachImgBtn');
+  if (attachBtn) {
+    attachBtn.title = i18n('attach_img');
+    attachBtn.setAttribute('aria-label', i18n('attach_img'));
+  }
+  if (pendingImage) renderAttachPreview();
   const sbLabel = document.querySelector('.sb-label');
   if (sbLabel) sbLabel.textContent = i18n('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
@@ -531,10 +606,15 @@ async function runChatTurn(session, turnEl, text) {
   turnEl.appendChild(b);
 
   const modelToSend = (selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : 'strata-llm';
+  const attached = pendingImage;
+  clearPendingImage();
+  const msgContent = attached
+    ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: attached.dataUrl } }]
+    : text;
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:text}] })
+      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:msgContent}] })
     });
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
@@ -835,6 +915,14 @@ function bindEvents() {
   on('promptInput', 'keydown', onComposerKey);
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillChat', 'click', () => setTaskMode('chat'));
+  on('attachImgBtn', 'click', () => {
+    const input = document.getElementById('imgFileInput');
+    if (input) input.click();
+  });
+  on('imgFileInput', 'change', e => {
+    const f = e.target && e.target.files ? e.target.files[0] : null;
+    handleAttachFile(f);
+  });
   on('presetSelect', 'change', applyPreset);
   on('chatModelSelect', 'change', () => {
     const cmSel = document.getElementById('chatModelSelect');

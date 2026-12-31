@@ -321,6 +321,25 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   .pill-btn:hover { background: var(--surface-hover); border-color: var(--muted); }
   .pill-btn.active { background: var(--cyan); border-color: var(--cyan); color: #09131a; font-weight: 600; }
   .pill-btn:disabled { opacity: 0.55; cursor: wait; }
+
+.attach-preview {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; margin-bottom: 6px; border-radius: 8px;
+  background: var(--surface-hover); border: 1px solid var(--border);
+  font-size: 12px; color: var(--muted);
+}
+.attach-thumb {
+  width: 36px; height: 36px; object-fit: cover; border-radius: 6px;
+  border: 1px solid var(--border-strong); flex-shrink: 0;
+}
+.attach-name {
+  flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.attach-remove {
+  width: 22px; height: 22px; border-radius: 6px; border: none;
+  background: transparent; color: var(--muted); cursor: pointer; font-size: 14px;
+}
+.attach-remove:hover { background: var(--surface); color: var(--text); }
 </style>
 </head>
 <body>
@@ -410,12 +429,15 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
               <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
             </div>
 
+            <div id="attachPreview" class="attach-preview hidden"></div>
             <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
 
             <div class="composer-bot">
               <div class="mode-pills">
                 <button class="chip img-active" id="pillImage">Image</button>
                 <button class="chip" id="pillChat">Chat</button>
+                <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
                 <select class="chip" id="presetSelect" title="Image format">
                   <option value="512x512">Square (Fast)</option>
                   <option value="768x768">Square (Sharp)</option>
@@ -543,6 +565,10 @@ window.FELSIC_LOCALES.en = {
     preset_hd: 'Square (HD)',
     preset_land: 'Landscape',
     preset_port: 'Portrait',
+    attach_img: 'Attach image',
+    attach_remove: 'Remove image',
+    attach_too_large: 'Image too large (max 1 MB).',
+    attach_bad_type: 'Unsupported image type (PNG, JPEG, WebP).',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.'
 };
@@ -611,6 +637,10 @@ window.FELSIC_LOCALES.fr = {
     preset_hd: 'Carré (HD)',
     preset_land: 'Paysage',
     preset_port: 'Portrait',
+    attach_img: 'Joindre une image',
+    attach_remove: 'Retirer l’image',
+    attach_too_large: 'Image trop lourde (max 1 Mo).',
+    attach_bad_type: 'Format d’image non supporté (PNG, JPEG, WebP).',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.'
 };
@@ -679,6 +709,10 @@ window.FELSIC_LOCALES.es = {
     preset_hd: 'Cuadrado (HD)',
     preset_land: 'Horizontal',
     preset_port: 'Vertical',
+    attach_img: 'Adjuntar imagen',
+    attach_remove: 'Quitar imagen',
+    attach_too_large: 'Imagen demasiado grande (máx. 1 MB).',
+    attach_bad_type: 'Formato no soportado (PNG, JPEG, WebP).',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.'
 };
@@ -690,6 +724,75 @@ window.FELSIC_LOCALES.es = {
 const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
+
+const MAX_ATTACH_BYTES = 1 * 1024 * 1024;
+const ALLOWED_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+let pendingImage = null; // { name, type, dataUrl }
+
+function renderAttachPreview() {
+  const box = document.getElementById('attachPreview');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!pendingImage) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const img = document.createElement('img');
+  img.className = 'attach-thumb';
+  img.alt = pendingImage.name;
+  img.src = pendingImage.dataUrl;
+  const name = document.createElement('span');
+  name.className = 'attach-name';
+  name.textContent = pendingImage.name;
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'attach-remove';
+  rm.textContent = '\u00d7';
+  rm.setAttribute('aria-label', i18n('attach_remove'));
+  rm.title = i18n('attach_remove');
+  rm.addEventListener('click', clearPendingImage);
+  box.appendChild(img);
+  box.appendChild(name);
+  box.appendChild(rm);
+}
+
+function clearPendingImage() {
+  pendingImage = null;
+  const input = document.getElementById('imgFileInput');
+  if (input) input.value = '';
+  renderAttachPreview();
+}
+
+function handleAttachFile(file) {
+  if (!file) return;
+  if (!ALLOWED_IMG_TYPES.has(file.type)) {
+    clearPendingImage();
+    const box = document.getElementById('attachPreview');
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = i18n('attach_bad_type');
+    }
+    return;
+  }
+  if (file.size > MAX_ATTACH_BYTES) {
+    clearPendingImage();
+    const box = document.getElementById('attachPreview');
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = i18n('attach_too_large');
+    }
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const result = typeof reader.result === 'string' ? reader.result : '';
+    if (!result.startsWith('data:image/')) return;
+    pendingImage = { name: file.name, type: file.type, dataUrl: result };
+    renderAttachPreview();
+  };
+  reader.readAsDataURL(file);
+}
 
 const LANG_KEY = 'felsic_studio_lang_v1';
 const CHAT_MODEL_KEY = 'felsic_studio_chat_model_v1';
@@ -765,6 +868,12 @@ function applyLanguage(lang) {
   if (modelsH) modelsH.textContent = i18n('models');
   const modelsSub = document.querySelector('#view-models .desc');
   if (modelsSub) modelsSub.textContent = i18n('models_sub');
+  const attachBtn = document.getElementById('attachImgBtn');
+  if (attachBtn) {
+    attachBtn.title = i18n('attach_img');
+    attachBtn.setAttribute('aria-label', i18n('attach_img'));
+  }
+  if (pendingImage) renderAttachPreview();
   const sbLabel = document.querySelector('.sb-label');
   if (sbLabel) sbLabel.textContent = i18n('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
@@ -1216,10 +1325,15 @@ async function runChatTurn(session, turnEl, text) {
   turnEl.appendChild(b);
 
   const modelToSend = (selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : 'strata-llm';
+  const attached = pendingImage;
+  clearPendingImage();
+  const msgContent = attached
+    ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: attached.dataUrl } }]
+    : text;
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:text}] })
+      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:msgContent}] })
     });
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
@@ -1520,6 +1634,14 @@ function bindEvents() {
   on('promptInput', 'keydown', onComposerKey);
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillChat', 'click', () => setTaskMode('chat'));
+  on('attachImgBtn', 'click', () => {
+    const input = document.getElementById('imgFileInput');
+    if (input) input.click();
+  });
+  on('imgFileInput', 'change', e => {
+    const f = e.target && e.target.files ? e.target.files[0] : null;
+    handleAttachFile(f);
+  });
   on('presetSelect', 'change', applyPreset);
   on('chatModelSelect', 'change', () => {
     const cmSel = document.getElementById('chatModelSelect');
