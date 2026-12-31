@@ -4,6 +4,7 @@
 
 #include "felsic/device_manager.hpp"
 #include "felsic/http_server.hpp"
+#include "felsic/media_engine.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/version.hpp"
@@ -36,14 +37,20 @@ void print_version() {
 void print_help() {
   std::cout
       << "Usage: felsicd [options]\n"
-      << "  --version           Show version, license, and mandatory attribution\n"
-      << "  --check-gpus        Probe GPUs and display Split/Cross routing plan\n"
-      << "  --serve             Run unified local HTTP API daemon\n"
-      << "  --host <ip>         Bind address for --serve (default: 127.0.0.1)\n"
-      << "  --port <port>       TCP port for --serve (default: 8090)\n"
-      << "  --strata-url <url>  Optional running Strata HTTP endpoint to attach\n"
-      << "  --mode <mode>       Set execution mode: cross (default) | split\n"
-      << "  --help              Show this help message\n";
+      << "  --version            Show version, license, and mandatory attribution\n"
+      << "  --check-gpus         Probe GPUs and display Split/Cross routing plan\n"
+      << "  --serve              Run unified local HTTP API + Felsic Studio Web UI\n"
+      << "  --host <ip>          Bind address for --serve (default: 127.0.0.1)\n"
+      << "  --port <port>        TCP port for --serve (default: 8090)\n"
+      << "  --logo-path <path>   Path to felsic-logo.png for Studio UI\n"
+      << "  --strata-url <url>   Running Strata OpenAI-compatible HTTP endpoint to proxy\n"
+      << "  --sd-cli <path>      Path to sd-cli executable (Klein 9B POC adapter)\n"
+      << "  --klein-dit <path>   Path to flux-2-klein-9b DiT GGUF\n"
+      << "  --klein-te <path>    Path to flux2-klein-9b text encoder GGUF\n"
+      << "  --klein-vae <path>   Path to ae.safetensors VAE\n"
+      << "  --output-dir <dir>   Directory for generated images (default: outputs)\n"
+      << "  --mode <mode>        Set execution mode: cross (default) | split\n"
+      << "  --help               Show this help message\n";
 }
 
 } // namespace
@@ -52,6 +59,7 @@ int main(int argc, char** argv) {
   felsic::DeviceManager dm;
   felsic::HttpServerConfig http_cfg;
   felsic::StrataBridgeConfig strata_cfg;
+  felsic::MediaEngineConfig media_cfg;
   bool check_gpus = false;
   bool serve = false;
 
@@ -73,8 +81,20 @@ int main(int argc, char** argv) {
       http_cfg.host = argv[++i];
     } else if (arg == "--port" && i + 1 < argc) {
       http_cfg.port = static_cast<uint16_t>(std::stoi(argv[++i]));
+    } else if (arg == "--logo-path" && i + 1 < argc) {
+      http_cfg.logo_path = argv[++i];
     } else if (arg == "--strata-url" && i + 1 < argc) {
       strata_cfg.endpoint_url = argv[++i];
+    } else if (arg == "--sd-cli" && i + 1 < argc) {
+      media_cfg.sd_cli_path = argv[++i];
+    } else if (arg == "--klein-dit" && i + 1 < argc) {
+      media_cfg.klein_dit_path = argv[++i];
+    } else if (arg == "--klein-te" && i + 1 < argc) {
+      media_cfg.klein_te_path = argv[++i];
+    } else if (arg == "--klein-vae" && i + 1 < argc) {
+      media_cfg.klein_vae_path = argv[++i];
+    } else if (arg == "--output-dir" && i + 1 < argc) {
+      media_cfg.output_dir = argv[++i];
     } else if (arg == "--mode" && i + 1 < argc) {
       std::string_view m(argv[++i]);
       if (m == "split") {
@@ -117,12 +137,15 @@ int main(int argc, char** argv) {
   if (serve) {
     felsic::Scheduler sched(dm);
     felsic::StrataBridge strata(strata_cfg);
-    felsic::HttpServer server(dm, sched, strata, http_cfg);
+    felsic::MediaEngine media(dm, sched, media_cfg);
+    media.start();
+    felsic::HttpServer server(dm, sched, strata, media, http_cfg);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
     const bool ok = server.run();
     g_server = nullptr;
+    media.stop();
     return ok ? 0 : 1;
   }
 

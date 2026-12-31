@@ -5,6 +5,7 @@
 #pragma once
 
 #include "felsic/device_manager.hpp"
+#include "felsic/media_engine.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 
@@ -17,11 +18,16 @@ namespace felsic {
 struct HttpServerConfig {
   std::string host = "127.0.0.1";
   uint16_t port = 8090;
+  std::string logo_path = "assets/felsic-logo.png";
 };
 
 class HttpServer {
 public:
-  HttpServer(DeviceManager& dm, Scheduler& sched, StrataBridge& strata, HttpServerConfig cfg);
+  HttpServer(DeviceManager& dm,
+             Scheduler& sched,
+             StrataBridge& strata,
+             MediaEngine& media,
+             HttpServerConfig cfg);
   ~HttpServer();
 
   // Blocks until stop() is called or a fatal listen error occurs.
@@ -43,6 +49,7 @@ private:
   DeviceManager& dm_;
   Scheduler& sched_;
   StrataBridge& strata_;
+  MediaEngine& media_;
   HttpServerConfig cfg_;
   std::atomic<bool> running_{false};
   intptr_t listen_fd_ = -1;

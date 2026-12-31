@@ -48,6 +48,8 @@ struct JobRecord {
   int gpu_index = -1;
   std::string model_id;
   std::string message;
+  std::string output_file; // relative filename served under /v1/outputs/<output_file>
+  uint64_t elapsed_ms = 0;
 };
 
 class Scheduler {
@@ -56,6 +58,12 @@ public:
 
   JobRoute plan_route(const JobRequest& req) const;
   JobRecord submit(const JobRequest& req);
+  bool update_job(uint64_t id,
+                  JobStatus status,
+                  const std::string& message,
+                  const std::string& output_file = "",
+                  uint64_t elapsed_ms = 0);
+
   std::optional<JobRecord> get_job(uint64_t id) const;
   std::vector<JobRecord> list_jobs() const;
 

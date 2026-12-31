@@ -4,6 +4,8 @@
 
 #include "felsic/device_manager.hpp"
 
+#include "felsic/json_utils.hpp"
+
 #include <algorithm>
 #include <sstream>
 
@@ -12,26 +14,6 @@
 #endif
 
 namespace felsic {
-
-namespace {
-
-std::string json_escape(const std::string& input) {
-  std::string out;
-  out.reserve(input.size() + 4);
-  for (char c : input) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default: out.push_back(c); break;
-    }
-  }
-  return out;
-}
-
-} // namespace
 
 int DeviceManager::find_device_idx_locked(int gpu_index) const noexcept {
   for (size_t i = 0; i < devices_.size(); ++i) {
@@ -184,7 +166,7 @@ std::string DeviceManager::to_json() const {
     const auto& d = devices_[i];
     if (i > 0) os << ",";
     os << "{\"index\":" << d.index
-       << ",\"name\":\"" << json_escape(d.name) << "\""
+       << ",\"name\":\"" << json::escape(d.name) << "\""
        << ",\"total_vram_bytes\":" << d.total_vram_bytes
        << ",\"free_vram_bytes\":" << d.free_vram_bytes
        << ",\"leased_vram_bytes\":" << d.leased_vram_bytes
@@ -196,7 +178,7 @@ std::string DeviceManager::to_json() const {
     if (i > 0) os << ",";
     os << "{\"id\":" << l.id
        << ",\"gpu_index\":" << l.gpu_index
-       << ",\"owner\":\"" << json_escape(l.owner) << "\""
+       << ",\"owner\":\"" << json::escape(l.owner) << "\""
        << ",\"bytes\":" << l.bytes
        << "}";
   }

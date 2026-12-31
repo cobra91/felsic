@@ -4,11 +4,17 @@
 
 #include "felsic/http_server.hpp"
 
+#include "felsic/json_utils.hpp"
+#include "felsic/studio_ui.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
+#include <thread>
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
@@ -81,52 +87,68 @@ size_t parse_content_length(const std::string& headers) {
   const std::string lower = to_lower(headers);
   const std::string key = "content-length:";
   const size_t pos = lower.find(key);
-  if (pos == std::string::npos) {
-    return 0;
-  }
+  if (pos == std::string::npos) return 0;
   size_t start = pos + key.size();
-  while (start < lower.size() && (lower[start] == ' ' || lower[start] == '\t')) {
-    ++start;
-  }
+  while (start < lower.size() && (lower[start] == ' ' || lower[start] == '\t')) ++start;
   size_t end = start;
-  while (end < lower.size() && std::isdigit(static_cast<unsigned char>(lower[end]))) {
-    ++end;
-  }
-  if (end == start) {
-    return 0;
-  }
+  while (end < lower.size() && std::isdigit(static_cast<unsigned char>(lower[end]))) ++end;
+  if (end == start) return 0;
   return static_cast<size_t>(std::stoull(lower.substr(start, end - start)));
 }
 
-std::string extract_json_string(const std::string& body, const std::string& key) {
-  const std::string needle = "\"" + key + "\"";
-  const size_t pos = body.find(needle);
-  if (pos == std::string::npos) return "";
-  const size_t colon = body.find(':', pos + needle.size());
-  if (colon == std::string::npos) return "";
-  const size_t q1 = body.find('"', colon + 1);
-  if (q1 == std::string::npos) return "";
-  const size_t q2 = body.find('"', q1 + 1);
-  if (q2 == std::string::npos) return "";
-  return body.substr(q1 + 1, q2 - q1 - 1);
+bool is_safe_filename(const std::string& name) {
+  if (name.empty() || name.size() > 128) return false;
+  if (name.find("..") != std::string::npos) return false;
+  for (unsigned char c : name) {
+    if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool read_binary_file(const std::string& path, std::string& out) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f.is_open()) return false;
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  out = ss.str();
+  return true;
+}
+
+std::string status_text_for(int code) {
+  switch (code) {
+    case 200: return "OK";
+    case 202: return "Accepted";
+    case 204: return "No Content";
+    case 400: return "Bad Request";
+    case 404: return "Not Found";
+    case 409: return "Conflict";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    default: return "Error";
+  }
 }
 
 } // namespace
 
-HttpServer::HttpServer(DeviceManager& dm, Scheduler& sched, StrataBridge& strata, HttpServerConfig cfg)
-    : dm_(dm), sched_(sched), strata_(strata), cfg_(std::move(cfg)) {}
+HttpServer::HttpServer(DeviceManager& dm,
+                       Scheduler& sched,
+                       StrataBridge& strata,
+                       MediaEngine& media,
+                       HttpServerConfig cfg)
+    : dm_(dm), sched_(sched), strata_(strata), media_(media), cfg_(std::move(cfg)) {}
 
 HttpServer::~HttpServer() {
   stop();
 }
 
 void HttpServer::stop() {
-  const bool was_running = running_.exchange(false);
+  running_.store(false);
   if (listen_fd_ != -1) {
     close_socket(static_cast<socket_t>(listen_fd_));
     listen_fd_ = -1;
   }
-  (void)was_running;
 }
 
 HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
@@ -134,6 +156,18 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
                                                     const std::string& body) {
   if (method == "OPTIONS") {
     return {204, "No Content", "text/plain", ""};
+  }
+
+  if (method == "GET" && (path == "/" || path == "/index.html")) {
+    return {200, "OK", "text/html; charset=utf-8", ui::kStudioHtml};
+  }
+
+  if (method == "GET" && path == "/assets/felsic-logo.png") {
+    std::string png;
+    if (read_binary_file(cfg_.logo_path, png)) {
+      return {200, "OK", "image/png", std::move(png)};
+    }
+    return {404, "Not Found", "application/json", "{\"error\":\"logo_not_found\"}"};
   }
 
   if (method == "GET" && path == "/health") {
@@ -149,7 +183,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   }
 
   if (method == "POST" && path == "/v1/system/mode") {
-    const std::string requested = to_lower(extract_json_string(body, "mode"));
+    const std::string requested = to_lower(json::get_string(body, "mode"));
     if (requested == "split") {
       dm_.set_mode(ExecutionMode::Split);
     } else if (requested == "cross") {
@@ -166,7 +200,8 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     os << "{\"object\":\"list\",\"data\":["
        << "{\"id\":\"strata-llm\",\"kind\":\"chat\",\"status\":\""
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
-       << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\"planned_phase2\"},"
+       << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
+       << (media_.is_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.status_json() << "},"
        << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\"planned_phase4\"}"
        << "]}";
     return {200, "OK", "application/json", os.str()};
@@ -197,29 +232,63 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     }
   }
 
+  if (method == "GET" && path.rfind("/v1/outputs/", 0) == 0) {
+    const std::string fname = path.substr(12);
+    if (!is_safe_filename(fname)) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"invalid_filename\"}"};
+    }
+    const std::filesystem::path full = std::filesystem::path(media_.output_dir()) / fname;
+    std::string data;
+    if (!read_binary_file(full.string(), data)) {
+      return {404, "Not Found", "application/json", "{\"error\":\"output_not_found\"}"};
+    }
+    return {200, "OK", "image/png", std::move(data)};
+  }
+
   if (method == "POST" && path == "/v1/images/generations") {
-    const std::string model = extract_json_string(body, "model");
-    const JobRecord rec = sched_.submit({0, JobKind::Image, model.empty() ? "klein-9b" : model, body});
+    const std::string model = json::get_string(body, "model", "klein-9b");
+    const std::string prompt = json::get_string(body, "prompt");
+    if (prompt.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"prompt_required\"}"};
+    }
+
+    const JobRecord rec = sched_.submit({0, JobKind::Image, model, body});
     if (rec.status == JobStatus::Rejected) {
       return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
     }
+
+    ImageGenTask task;
+    task.job_id = rec.id;
+    task.gpu_index = rec.gpu_index;
+    task.prompt = prompt;
+    task.width = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "width", 512), 256, 1536));
+    task.height = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "height", 512), 256, 1536));
+    task.steps = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "steps", 4), 1, 50));
+    task.cfg_scale = json::get_double(body, "cfg_scale", 1.0);
+    task.seed = json::get_int(body, "seed", 42);
+
+    media_.enqueue(std::move(task));
     return {202, "Accepted", "application/json", Scheduler::record_to_json(rec)};
   }
 
   if (method == "POST" && path == "/v1/chat/completions") {
-    const std::string model = extract_json_string(body, "model");
-    const JobRecord rec = sched_.submit({0, JobKind::Chat, model.empty() ? "strata-llm" : model, body});
+    const std::string model = json::get_string(body, "model", "strata-llm");
+    const JobRecord rec = sched_.submit({0, JobKind::Chat, model, body});
     if (!strata_.is_attached()) {
+      sched_.update_job(rec.id, JobStatus::Failed, "strata_backend_not_attached");
       std::ostringstream os;
       os << "{\"error\":\"strata_backend_not_attached\","
          << "\"hint\":\"Pass --strata-url http://127.0.0.1:8080 when starting felsicd\","
          << "\"job\":" << Scheduler::record_to_json(rec) << "}";
       return {503, "Service Unavailable", "application/json", os.str()};
     }
-    std::ostringstream os;
-    os << "{\"status\":\"routed_to_strata\",\"endpoint\":\"" << strata_.endpoint_url()
-       << "\",\"job\":" << Scheduler::record_to_json(rec) << "}";
-    return {202, "Accepted", "application/json", os.str()};
+
+    sched_.update_job(rec.id, JobStatus::Running, "proxying_to_strata");
+    const ProxyResponse px = strata_.forward_chat_completion(body);
+    sched_.update_job(rec.id,
+                      px.ok ? JobStatus::Completed : JobStatus::Failed,
+                      px.ok ? "strata_completed" : (px.error.empty() ? "strata_error" : px.error));
+    return {px.http_status, status_text_for(px.http_status), px.content_type, px.body};
   }
 
   return {404, "Not Found", "application/json", "{\"error\":\"not_found\"}"};
@@ -271,7 +340,7 @@ bool HttpServer::run() {
     return false;
   }
 
-  if (listen(ls, 16) != 0) {
+  if (listen(ls, 32) != 0) {
     std::cerr << "Failed to listen on " << cfg_.host << ":" << cfg_.port << "\n";
     close_socket(ls);
 #ifdef _WIN32
@@ -282,8 +351,9 @@ bool HttpServer::run() {
 
   listen_fd_ = static_cast<intptr_t>(ls);
   running_.store(true);
-  std::cout << "felsicd HTTP API listening on http://" << cfg_.host << ":" << cfg_.port << "\n";
-  std::cout << "Endpoints: /health, /v1/system/gpus, /v1/system/mode, /v1/models, /v1/jobs, /v1/chat/completions, /v1/images/generations\n";
+  std::cout << "Felsic Studio UI  : http://" << cfg_.host << ":" << cfg_.port << "/\n";
+  std::cout << "Strata LLM bridge : " << (strata_.is_attached() ? strata_.endpoint_url() : "unattached (--strata-url)") << "\n";
+  std::cout << "Klein 9B media    : " << (media_.is_configured() ? "ready" : "unconfigured (--sd-cli / --klein-*)") << "\n";
   std::cout << std::flush;
 
   while (running_.load()) {
@@ -299,47 +369,50 @@ bool HttpServer::run() {
       continue;
     }
 
-    std::string raw;
-    char buf[4096];
-    size_t header_end = std::string::npos;
-    size_t content_length = 0;
+    // Handle each HTTP connection on a detached thread so slow Chat proxy calls never stall /v1/system/gpus or /v1/images/generations.
+    std::thread([this, cs]() {
+      std::string raw;
+      char buf[4096];
+      size_t header_end = std::string::npos;
+      size_t content_length = 0;
 
-    while (raw.size() < 1024 * 1024) {
+      while (raw.size() < 2 * 1024 * 1024) {
 #ifdef _WIN32
-      const int n = recv(cs, buf, sizeof(buf), 0);
+        const int n = recv(cs, buf, sizeof(buf), 0);
 #else
-      const ssize_t n = recv(cs, buf, sizeof(buf), 0);
+        const ssize_t n = recv(cs, buf, sizeof(buf), 0);
 #endif
-      if (n <= 0) break;
-      raw.append(buf, static_cast<size_t>(n));
-      if (header_end == std::string::npos) {
-        header_end = raw.find("\r\n\r\n");
-        if (header_end != std::string::npos) {
-          content_length = parse_content_length(raw.substr(0, header_end));
+        if (n <= 0) break;
+        raw.append(buf, static_cast<size_t>(n));
+        if (header_end == std::string::npos) {
+          header_end = raw.find("\r\n\r\n");
+          if (header_end != std::string::npos) {
+            content_length = parse_content_length(raw.substr(0, header_end));
+          }
+        }
+        if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_length) {
+          break;
         }
       }
-      if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_length) {
-        break;
+
+      if (header_end != std::string::npos) {
+        const std::string header_block = raw.substr(0, header_end);
+        const std::string body = raw.substr(header_end + 4, content_length);
+        const size_t line_end = header_block.find("\r\n");
+        const std::string req_line = header_block.substr(0, line_end);
+        std::istringstream rs(req_line);
+        std::string method, full_path;
+        rs >> method >> full_path;
+        const size_t qpos = full_path.find('?');
+        const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
+
+        const HttpResponse resp = handle_request(method, path, body);
+        const std::string wire = build_http_response(resp.status, resp.status_text, resp.content_type, resp.body);
+        send_all(cs, wire);
       }
-    }
 
-    if (header_end != std::string::npos) {
-      const std::string header_block = raw.substr(0, header_end);
-      const std::string body = raw.substr(header_end + 4, content_length);
-      const size_t line_end = header_block.find("\r\n");
-      const std::string req_line = header_block.substr(0, line_end);
-      std::istringstream rs(req_line);
-      std::string method, full_path;
-      rs >> method >> full_path;
-      const size_t qpos = full_path.find('?');
-      const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
-
-      const HttpResponse resp = handle_request(method, path, body);
-      const std::string wire = build_http_response(resp.status, resp.status_text, resp.content_type, resp.body);
-      send_all(cs, wire);
-    }
-
-    close_socket(cs);
+      close_socket(cs);
+    }).detach();
   }
 
   stop();

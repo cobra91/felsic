@@ -1,6 +1,7 @@
 # Build artifacts
 build/
 out/
+outputs/
 *.obj
 *.o
 *.pdb

@@ -11,6 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(FELSIC_ENABLE_CUDA "Enable NVIDIA CUDA probing and custom kernels" OFF)
 option(FELSIC_BUILD_STRATA "Build vendored Strata engine from third_party/strata/engine" OFF)
+option(FELSIC_BUILD_TESTS "Build C++ unit tests" ON)
 
 find_package(Threads REQUIRED)
 
@@ -33,11 +34,12 @@ if(FELSIC_BUILD_STRATA)
   endif()
 endif()
 
-# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, HttpServer)
+# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, MediaEngine, HttpServer)
 add_library(felsic_core STATIC
   core/src/device_manager.cpp
   core/src/scheduler.cpp
   core/src/strata_bridge.cpp
+  core/src/media_engine.cpp
   core/src/http_server.cpp
 )
 
@@ -69,3 +71,11 @@ add_executable(felsicd
 )
 
 target_link_libraries(felsicd PRIVATE felsic_core)
+
+# 5. Unit Tests
+if(FELSIC_BUILD_TESTS)
+  enable_testing()
+  add_executable(felsic_tests tests/core_tests.cpp)
+  target_link_libraries(felsic_tests PRIVATE felsic_core)
+  add_test(NAME felsic_core_tests COMMAND felsic_tests)
+endif()

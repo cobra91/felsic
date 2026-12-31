@@ -4,29 +4,11 @@
 
 #include "felsic/scheduler.hpp"
 
+#include "felsic/json_utils.hpp"
+
 #include <sstream>
 
 namespace felsic {
-
-namespace {
-
-std::string json_escape(const std::string& input) {
-  std::string out;
-  out.reserve(input.size() + 4);
-  for (char c : input) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default: out.push_back(c); break;
-    }
-  }
-  return out;
-}
-
-} // namespace
 
 JobRoute Scheduler::plan_route(const JobRequest& req) const {
   JobRoute route;
@@ -63,6 +45,28 @@ JobRecord Scheduler::submit(const JobRequest& req) {
   rec.message = route.reason;
   jobs_.push_back(rec);
   return rec;
+}
+
+bool Scheduler::update_job(uint64_t id,
+                           JobStatus status,
+                           const std::string& message,
+                           const std::string& output_file,
+                           uint64_t elapsed_ms) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (auto& j : jobs_) {
+    if (j.id == id) {
+      j.status = status;
+      j.message = message;
+      if (!output_file.empty()) {
+        j.output_file = output_file;
+      }
+      if (elapsed_ms > 0 || status == JobStatus::Completed || status == JobStatus::Failed) {
+        j.elapsed_ms = elapsed_ms;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 std::optional<JobRecord> Scheduler::get_job(uint64_t id) const {
@@ -106,8 +110,12 @@ std::string Scheduler::record_to_json(const JobRecord& rec) {
      << ",\"kind\":\"" << kind_to_string(rec.kind) << "\""
      << ",\"status\":\"" << status_to_string(rec.status) << "\""
      << ",\"gpu_index\":" << rec.gpu_index
-     << ",\"model_id\":\"" << json_escape(rec.model_id) << "\""
-     << ",\"message\":\"" << json_escape(rec.message) << "\""
+     << ",\"model_id\":\"" << json::escape(rec.model_id) << "\""
+     << ",\"message\":\"" << json::escape(rec.message) << "\""
+     << ",\"output_file\":\"" << json::escape(rec.output_file) << "\""
+     << ",\"output_url\":\""
+     << (rec.output_file.empty() ? "" : ("/v1/outputs/" + json::escape(rec.output_file))) << "\""
+     << ",\"elapsed_ms\":" << rec.elapsed_ms
      << "}";
   return os.str();
 }

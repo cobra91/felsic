@@ -56,14 +56,25 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design breakdown.
 
 ---
 
-## Verified Hardware Probe (Phase 0)
+## Verified Hardware Probe & POC Results
 
-Verified empirically on Windows 11 with **MSVC 19.51** and **CUDA 13.5.79** (`.\build\Release\felsicd.exe --check-gpus`):
+Verified empirically on Windows 11 with **MSVC 19.51**, **CUDA 13.5.79**, and `ctest`:
 
 | Device | Detected Name | Free / Total VRAM | `cross` Mode Routing | `split` Mode Routing |
 | --- | --- | --- | --- | --- |
 | `GPU 0` | NVIDIA GeForce RTX 5080 | 14.63 / 15.89 GiB | `Chat` (`routed_to_llm_gpu`) | `Chat` (`routed_to_llm_gpu`) |
 | `GPU 1` | NVIDIA GeForce RTX 4060 Ti | 14.88 / 16.00 GiB | `Image` (`routed_to_media_gpu`) | Blocked (`split_mode_active_switch_to_cross_required`) |
+
+| Check | Measured Result |
+| --- | --- |
+| Unit tests (`ctest -C Release`) | `1/1 felsic_core_tests Passed` (`0.22 sec`) |
+| Studio Web UI (`GET /`) | `200 OK` (`13691` bytes) + `/assets/felsic-logo.png` (`600704` bytes) |
+| Real `Klein 9B` render (`512x512`, `4 steps`, `seed 42`, `cfg 1.0`, `GPU 1`) | `completed` in **`8061 ms`** (`357866` bytes PNG via `GET /v1/outputs/klein9b_job1.png`) |
+| VRAM lease lifecycle during render | Acquired `8589934592` bytes (8 GiB) on `GPU 1`, released cleanly to `0` after render |
+| Concurrent Chat proxy (`POST /v1/chat/completions` while `GPU 1` busy) | `200 OK` (`StrataBridge proxy OK`) |
+| Path traversal guard (`GET /v1/outputs/..%2fREADME.md`) | `400 Bad Request` |
+
+*(The current POC uses prebuilt `sd-cli.exe` pinned via `CUDA_VISIBLE_DEVICES` as a clean baseline before native `engines/image` + `kernels/` replacement.)*
 
 ---
 
@@ -79,15 +90,29 @@ Felsic enforces clear licensing boundaries to protect original engineering work 
 
 ---
 
-## Quick Start (Phase 0)
+## Quick Start (Testable POC Studio)
 
-Prerequisites: **CMake 3.24+**, **MSVC (C++20)**, and **NVIDIA CUDA Toolkit**.
+Prerequisites: **CMake 3.24+**, **C++20 compiler (MSVC / GCC)**, and **NVIDIA CUDA Toolkit**.
 
+**Windows (auto-detects local `sd-cli.exe` and `Klein 9B` models):**
 ```powershell
-cmake -S . -B build -DFELSIC_ENABLE_CUDA=ON
+.\tools\run-poc.ps1
+# Optional: attach a live Strata server for Chat
+.\tools\run-poc.ps1 -StrataUrl http://127.0.0.1:8080
+```
+
+**Linux:**
+```bash
+FELSIC_STRATA_URL=http://127.0.0.1:8080 ./tools/run-poc.sh
+```
+
+Then open **`http://127.0.0.1:8090/`** in your browser for **Felsic Studio** (live Dual-GPU telemetry, `Cross <-> Split` switch, `Klein 9B` image generation, Chat proxy, and Jobs log).
+
+**Build & Run Unit Tests manually:**
+```powershell
+cmake -S . -B build -DFELSIC_ENABLE_CUDA=ON -DFELSIC_BUILD_TESTS=ON
 cmake --build build --config Release
-.\build\Release\felsicd.exe --check-gpus --mode cross
-.\build\Release\felsicd.exe --check-gpus --mode split
+ctest --test-dir build -C Release --output-on-failure
 ```
 
 ---
@@ -95,10 +120,10 @@ cmake --build build --config Release
 ## Roadmap
 
 - [x] **Phase 0 — Foundations**: Repository layout, dual-zone licensing (`LICENSE` + `LICENSE-KERNELS`), brand identity, CMake CUDA build, `felsicd` GPU probe & `split`/`cross` scheduler skeleton.
-- [ ] **Phase 1 — Unified Daemon & LLM Bridge**: Submodule integration (`cobra91/Strata-DualGPU`), VRAM lease accounting, local HTTP/WS API (`/v1/chat/completions`, `/v1/images/generations`, `/v1/system/gpus`).
-- [ ] **Phase 2 — First Image Engine (`Klein 9B`)**: Native reference pipeline inside `felsicd` with deterministic benchmark harness (`ms/step`, peak VRAM).
+- [x] **Phase 1 — Testable POC Daemon & Studio UI**: Submodule aligned on `Niko1221/Strata` `v0.2.47` (`cobra91/Strata-DualGPU`), thread-safe VRAM leases, `StrataBridge` HTTP proxy, async `Klein 9B` POC adapter pinned to Media GPU, embedded Felsic Studio Web UI, CTest suite, and Windows/Linux launchers.
+- [ ] **Phase 2 — Native Image Engine (`Klein 9B`)**: In-process C++/CUDA loader & reference DiT/VAE pipeline inside `engines/image/` with deterministic benchmark baseline (`ms/step`, peak VRAM).
 - [ ] **Phase 3 — Custom CUDA Kernels**: Profile `Klein 9B` hotspots and land empirically verified kernels in `kernels/`.
-- [ ] **Phase 4 — Desktop Studio & Video (`H3`)**: Tauri UI (Chat / Image / Video + Dual-GPU bar + inline Chat → Media cross-calls) and `H3` video pipeline.
+- [ ] **Phase 4 — Tauri Desktop App & Video (`H3`)**: Native Tauri desktop wrapper, inline Chat → Media cross-calls, and `H3` video pipeline.
 
 ---
 
