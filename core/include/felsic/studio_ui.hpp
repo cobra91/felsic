@@ -11,283 +11,741 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Felsic Studio — Dual-GPU Multimodal Engine</title>
+<title>Felsic Studio</title>
 <style>
   :root {
-    --bg: #0d1117;
-    --panel: #161b22;
-    --panel-2: #1c232d;
-    --border: #2a3441;
-    --text: #e6edf3;
-    --muted: #8b949e;
+    --sidebar: #0c0e11;
+    --canvas: #12151a;
+    --surface: #181c23;
+    --surface-hover: #1f242d;
+    --border: #252b34;
+    --border-strong: #323a46;
+    --text: #eceff4;
+    --muted: #8a93a2;
+    --subtle: #5f6876;
     --cyan: #38bdf8;
     --amber: #f59e0b;
-    --green: #3fb950;
-    --red: #f85149;
+    --green: #34d399;
+    --red: #f87171;
+    --radius: 14px;
   }
   * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
   body {
-    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-    background: var(--bg); color: var(--text); min-height: 100vh;
-    display: flex; flex-direction: column;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: var(--sidebar);
+    color: var(--text);
+    display: flex;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
   }
-  header {
+
+  /* Sidebar */
+  aside.sidebar {
+    width: 248px;
+    min-width: 248px;
+    background: var(--sidebar);
+    border-right: 1px solid #1a1e25;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 10px;
+    transition: margin-left .2s ease;
+  }
+  aside.sidebar.collapsed { margin-left: -248px; }
+  .sb-top {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 20px; border-bottom: 1px solid var(--border); background: #0a0e14;
-    gap: 16px; flex-wrap: wrap;
+    padding: 4px 6px 12px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand img { width: 32px; height: 32px; border-radius: 6px; }
-  .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
-  .brand span { color: var(--muted); font-size: 12px; }
-  .gpu-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .gpu-card {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    padding: 6px 10px; min-width: 195px; font-size: 12px;
+  .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; color: inherit; }
+  .brand img { width: 22px; height: 22px; border-radius: 5px; }
+  .brand strong { font-size: 15px; font-weight: 600; letter-spacing: -0.2px; }
+  .icon-btn {
+    width: 28px; height: 28px; border-radius: 7px; border: none;
+    background: transparent; color: var(--muted); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 14px;
   }
-  .gpu-top { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-  .gpu-idx { color: var(--cyan); font-weight: 600; }
-  .gpu-idx.media { color: var(--amber); }
-  .bar { height: 5px; background: #26303d; border-radius: 99px; overflow: hidden; }
-  .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--amber)); }
-  .mode-btn {
-    border: 1px solid var(--border); background: var(--panel); color: var(--text);
-    padding: 7px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 12px;
+  .icon-btn:hover { background: var(--surface); color: var(--text); }
+
+  .new-btn {
+    width: 100%; display: flex; align-items: center; gap: 9px;
+    padding: 9px 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--text); font-size: 13px; font-weight: 500; cursor: pointer;
+    margin-bottom: 14px;
   }
-  .mode-btn.cross { border-color: var(--cyan); color: var(--cyan); }
-  .mode-btn.split { border-color: var(--amber); color: var(--amber); }
-  nav.tabs {
-    display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border);
+  .new-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+
+  .sb-label {
+    font-size: 11px; font-weight: 600; color: var(--subtle);
+    padding: 4px 10px; letter-spacing: 0.2px;
   }
-  nav.tabs button {
-    background: transparent; border: none; color: var(--muted); cursor: pointer;
-    padding: 10px 16px; font-weight: 600; border-bottom: 2px solid transparent;
+  .sb-history {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
   }
-  nav.tabs button.active { color: var(--text); border-bottom-color: var(--cyan); }
-  main { flex: 1; padding: 20px; max-width: 1200px; width: 100%; margin: 0 auto; }
-  .panel {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+  .hist-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 8px 10px; border-radius: 8px; border: none; width: 100%; text-align: left;
+    background: transparent; color: var(--muted); font-size: 13px; cursor: pointer;
   }
+  .hist-item span.t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hist-item small { color: var(--subtle); font-size: 11px; flex-shrink: 0; }
+  .hist-item:hover { background: var(--surface); color: var(--text); }
+  .hist-item.active { background: var(--surface); color: var(--text); font-weight: 500; }
+
+  .sb-bottom {
+    border-top: 1px solid #1a1e25; padding-top: 10px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .status-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 10px; margin-bottom: 6px; cursor: pointer; text-align: left; width: 100%;
+    color: var(--text);
+  }
+  .status-card:hover { border-color: var(--border-strong); }
+  .status-card .sc-title { font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; }
+  .status-card .sc-sub { font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); display: inline-block; }
+  .dot.off { background: var(--amber); }
+
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; border: none; background: transparent;
+    color: var(--muted); font-size: 13px; cursor: pointer; width: 100%; text-align: left;
+  }
+  .nav-item:hover { background: var(--surface); color: var(--text); }
+  .nav-item.active { background: var(--surface); color: var(--text); }
+
+  /* Main Area */
+  .main-wrap {
+    flex: 1; display: flex; flex-direction: column; padding: 8px 8px 8px 0; min-width: 0;
+  }
+  .shell {
+    flex: 1; display: flex; flex-direction: column;
+    background: var(--canvas); border: 1px solid #1f242c; border-radius: 14px;
+    overflow: hidden; min-height: 0;
+  }
+  header.topbar {
+    height: 48px; min-height: 48px; display: flex; align-items: center;
+    justify-content: space-between; padding: 0 16px; border-bottom: 1px solid #1b2028;
+    gap: 12px;
+  }
+  .tb-left, .tb-right { display: flex; align-items: center; gap: 10px; }
+  .tb-title { font-size: 13px; font-weight: 600; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 99px; font-size: 12px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    cursor: pointer;
+  }
+  .pill:hover { color: var(--text); border-color: var(--border-strong); }
+  .pill.cross { color: var(--cyan); border-color: #214a60; }
+  .pill.split { color: var(--amber); border-color: #5b4319; }
+
+  .view { flex: 1; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
   .hidden { display: none !important; }
-  .grid-2 { display: grid; grid-template-columns: 360px 1fr; gap: 16px; }
-  @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
-  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
-  input, textarea, select {
-    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 8px 10px; font-family: inherit; font-size: 13px;
+
+  /* Home / Unified Workspace */
+  .center-stage {
+    flex: 1; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; padding: 28px 20px 36px; gap: 10px;
   }
-  textarea { resize: vertical; min-height: 84px; }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .primary {
-    margin-top: 12px; width: 100%; padding: 10px; border: none; border-radius: 8px;
-    background: linear-gradient(90deg, var(--cyan), #0284c7); color: #051019;
-    font-weight: 700; cursor: pointer; font-size: 13px;
+  .center-stage.has-messages {
+    justify-content: flex-end; padding: 0;
   }
-  .primary.amber { background: linear-gradient(90deg, var(--amber), #d97706); }
-  .preview {
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    min-height: 360px; background: var(--bg); border: 1px dashed var(--border); border-radius: 8px;
-    padding: 12px; text-align: center;
+  .hero {
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    margin-bottom: 12px;
   }
-  .preview img { max-width: 100%; max-height: 520px; border-radius: 6px; }
-  .chat-log {
-    height: 360px; overflow-y: auto; background: var(--bg); border: 1px solid var(--border);
-    border-radius: 8px; padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;
+  .hero img { width: 46px; height: 46px; border-radius: 10px; margin-bottom: 14px; }
+  .hero h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.5px; }
+  .hero p { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
+
+  /* Conversation stream */
+  .stream {
+    flex: 1; width: 100%; max-width: 780px; margin: 0 auto;
+    padding: 24px 20px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px;
   }
-  .msg { padding: 8px 12px; border-radius: 8px; max-width: 85%; font-size: 13px; white-space: pre-wrap; }
-  .msg.user { align-self: flex-end; background: #1e3a5f; }
-  .msg.bot { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); }
-  .msg.err { align-self: flex-start; background: #3b1719; border: 1px solid var(--red); color: #ffb4b0; }
+  .turn { display: flex; flex-direction: column; gap: 6px; }
+  .bubble-user {
+    align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 14px;
+    background: #1d2633; border: 1px solid #293546; font-size: 14px; line-height: 1.5; white-space: pre-wrap;
+  }
+  .bubble-bot {
+    align-self: flex-start; max-width: 88%; font-size: 14px; line-height: 1.6;
+    color: var(--text); white-space: pre-wrap;
+  }
+  .bubble-err {
+    align-self: flex-start; max-width: 88%; padding: 10px 13px; border-radius: 10px;
+    background: #2b181b; border: 1px solid #59262c; color: #fca5a5; font-size: 13px;
+  }
+  .media-card {
+    align-self: flex-start; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px; max-width: 520px; width: 100%;
+  }
+  .media-card img { width: 100%; display: block; border-radius: 8px; background: #0b0d10; }
+  .media-meta {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-top: 8px; font-size: 12px; color: var(--muted); gap: 8px;
+  }
+  .media-loading {
+    height: 190px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; background: #0f1217; border-radius: 8px; color: var(--muted); font-size: 13px;
+  }
+
+  /* Unified Composer Card */
+  .composer-outer { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 16px; }
+  .center-stage.has-messages .composer-outer { max-width: 780px; padding: 8px 20px 16px; }
+  .composer {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    overflow: hidden; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  }
+  .composer-top {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px; border-bottom: 1px solid #202630; gap: 10px;
+  }
+  .model-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .model-badge {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: #10141a; border: 1px solid var(--border);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;
+  }
+  .model-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .model-sub { font-size: 11px; color: var(--muted); }
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+  .gear-btn {
+    width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 14px;
+  }
+  .gear-btn:hover, .gear-btn.open { background: var(--surface-hover); color: var(--text); border-color: var(--border); }
+  .status-chip {
+    padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    background: #232934; color: var(--text); border: 1px solid var(--border-strong);
+  }
+  .status-chip.ready { color: var(--green); border-color: #1f4d3b; background: #12261e; }
+  .status-chip.off { color: var(--muted); }
+
+  /* Collapsible simple options drawer */
+  .adv-drawer {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+    padding: 10px 14px; background: #13171d; border-bottom: 1px solid #202630;
+  }
+  @media (max-width: 640px) { .adv-drawer { grid-template-columns: 1fr 1fr; } }
+  .adv-drawer label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .adv-drawer input {
+    width: 100%; background: var(--canvas); color: var(--text);
+    border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font-size: 12px;
+  }
+
+  .composer textarea {
+    width: 100%; border: none; outline: none; resize: none;
+    background: transparent; color: var(--text); font-family: inherit;
+    font-size: 14px; line-height: 1.5; padding: 14px 16px 8px; min-height: 62px; max-height: 200px;
+  }
+  .composer textarea::placeholder { color: var(--subtle); }
+  .composer-bot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px 12px; gap: 8px; flex-wrap: wrap;
+  }
+  .mode-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    padding: 5px 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .chip:hover { color: var(--text); background: var(--surface-hover); }
+  .chip.active { background: #222936; color: var(--text); border-color: var(--border-strong); }
+  .chip.img-active { background: #2b2214; color: var(--amber); border-color: #5b4319; }
+  .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
+  select.chip { appearance: none; padding-right: 12px; }
+  .send-btn {
+    width: 34px; height: 34px; border-radius: 50%; border: none;
+    background: var(--text); color: #0c0e11; font-size: 16px; font-weight: 700;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .send-btn:hover { opacity: 0.9; }
+  .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  .quick-links {
+    display: flex; align-items: center; justify-content: center; gap: 22px;
+    margin-top: 14px; flex-wrap: wrap;
+  }
+  .quick-links button {
+    border: none; background: transparent; color: var(--muted); font-size: 12px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .quick-links button:hover { color: var(--text); }
+
+  /* Secondary Views (Monitor / Tasks / Models) */
+  .page { max-width: 880px; width: 100%; margin: 0 auto; padding: 28px 24px; }
+  .page h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+  .page p.desc { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+  .card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .card-grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+  }
+  .card h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+  .vram-bar { height: 6px; background: #262c36; border-radius: 99px; overflow: hidden; margin: 12px 0 8px; }
+  .vram-bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--amber)); }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
   .badge {
     display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600;
-    background: #26303d; color: var(--text);
+    background: #252b34; color: var(--text);
   }
-  .badge.completed { background: #163b22; color: var(--green); }
-  .badge.running, .badge.queued { background: #14324a; color: var(--cyan); }
-  .badge.failed, .badge.rejected { background: #42191c; color: var(--red); }
-  footer {
-    border-top: 1px solid var(--border); padding: 10px 20px; font-size: 12px;
-    color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  .badge.completed { background: #122a20; color: var(--green); }
+  .badge.running, .badge.queued { background: #132838; color: var(--cyan); }
+  .badge.failed, .badge.rejected { background: #361a1d; color: var(--red); }
+
+  footer.attr {
+    padding: 6px 16px; border-top: 1px solid #1b2028; font-size: 11px; color: var(--subtle);
+    display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
-    <div>
-      <h1>Felsic Studio</h1>
-      <span>Native C++/CUDA Dual-GPU Engine</span>
-    </div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="sb-top">
+    <a class="brand" href="#" onclick="showView('home');return false;">
+      <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
+      <strong>Felsic</strong>
+    </a>
+    <button class="icon-btn" title="Toggle sidebar" onclick="toggleSidebar()">&#9776;</button>
   </div>
-  <div class="gpu-bar" id="gpuBar"></div>
-  <button class="mode-btn cross" id="modeToggle" onclick="toggleMode()">Mode: cross</button>
-</header>
 
-<nav class="tabs">
-  <button class="active" data-tab="image" onclick="showTab('image')">Image (Klein 9B)</button>
-  <button data-tab="chat" onclick="showTab('chat')">Chat (Strata LLM)</button>
-  <button data-tab="jobs" onclick="showTab('jobs')">Jobs &amp; Status</button>
-</nav>
+  <button class="new-btn" onclick="newSession()">+ New creation</button>
 
-<main>
-  <section id="tab-image" class="panel">
-    <div class="grid-2">
-      <div>
-        <label>Prompt</label>
-        <textarea id="imgPrompt" placeholder="A crystalline obsidian mountain under auroras, volumetric lighting, photorealistic">A crystalline quartz prism split into cyan and amber light inside a dark minimalist studio</textarea>
-        <div class="row">
-          <div><label>Width</label><input id="imgW" type="number" value="512" step="64" min="256" max="1536" /></div>
-          <div><label>Height</label><input id="imgH" type="number" value="512" step="64" min="256" max="1536" /></div>
-        </div>
-        <div class="row">
-          <div><label>Steps</label><input id="imgSteps" type="number" value="4" min="1" max="30" /></div>
-          <div><label>Seed</label><input id="imgSeed" type="number" value="42" /></div>
-        </div>
-        <button class="primary amber" onclick="generateImage()">Generate on Media GPU</button>
-        <div id="imgStatus" style="margin-top:10px;font-size:12px;color:var(--muted)">Ready.</div>
+  <div class="sb-label">Recent</div>
+  <div class="sb-history" id="historyList">
+    <button class="hist-item active" onclick="showView('home')"><span class="t">New workspace</span><small>now</small></button>
+  </div>
+
+  <div class="sb-bottom">
+    <button class="status-card" onclick="showView('monitor')">
+      <div class="sc-title">
+        <span id="sbGpuTitle">Dual-GPU Ready</span>
+        <span class="dot" id="sbDot"></span>
       </div>
-      <div class="preview" id="imgPreview">
-        <span style="color:var(--muted);font-size:13px">Rendered Klein 9B output will appear here.</span>
+      <div class="sc-sub" id="sbGpuSub">Probing devices...</div>
+    </button>
+    <button class="nav-item" data-view="models" onclick="showView('models')">&#9635; Models</button>
+    <button class="nav-item" data-view="tasks" onclick="showView('tasks')">&#9719; Tasks</button>
+    <button class="nav-item" data-view="monitor" onclick="showView('monitor')">&#9673; Monitor</button>
+  </div>
+</aside>
+
+<div class="main-wrap">
+  <div class="shell">
+    <header class="topbar">
+      <div class="tb-left">
+        <button class="icon-btn" id="openSbBtn" style="display:none" onclick="toggleSidebar()">&#9776;</button>
+        <span class="tb-title" id="topTitle">New workspace</span>
+        <button class="pill" id="topModePill" onclick="cycleTaskMode()">Image &middot; Klein 9B</button>
+      </div>
+      <div class="tb-right">
+        <button class="pill cross" id="gpuModePill" onclick="toggleGpuMode()" title="Switch between Cross (parallel LLM + Image) and Split (dual-GPU LLM)">cross</button>
+      </div>
+    </header>
+
+    <!-- Main Unified Home / Stream View -->
+    <div class="view" id="view-home">
+      <div class="center-stage" id="centerStage">
+        <div class="hero" id="hero">
+          <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
+          <h1>What are we creating?</h1>
+          <p>Type a prompt to generate an image, or switch to Chat in one click.</p>
+        </div>
+
+        <div class="stream hidden" id="stream"></div>
+
+        <div class="composer-outer">
+          <div class="composer">
+            <div class="composer-top">
+              <div class="model-info">
+                <div class="model-badge" id="modelIcon">&#10022;</div>
+                <div>
+                  <div class="model-title" id="modelTitle">Klein 9B</div>
+                  <div class="model-sub" id="modelSub">Flux.2 Q4_0 &middot; Media GPU</div>
+                </div>
+              </div>
+              <div class="top-actions">
+                <button class="gear-btn" id="advBtn" title="More options" onclick="toggleAdv()">&#9881;</button>
+                <span class="status-chip ready" id="modelStatus">Ready</span>
+              </div>
+            </div>
+
+            <div class="adv-drawer hidden" id="advDrawer">
+              <div><label>Width</label><input id="optW" type="number" value="512" step="64" min="256" max="1536" /></div>
+              <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
+              <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
+              <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
+            </div>
+
+            <textarea id="promptInput" rows="2" placeholder="Describe the image you want to create..." onkeydown="onComposerKey(event)"></textarea>
+
+            <div class="composer-bot">
+              <div class="mode-pills">
+                <button class="chip img-active" id="pillImage" onclick="setTaskMode('image')">Image</button>
+                <button class="chip" id="pillChat" onclick="setTaskMode('chat')">Chat</button>
+                <select class="chip" id="presetSelect" onchange="applyPreset()" title="Size preset">
+                  <option value="512x512">Square (512)</option>
+                  <option value="768x768">Square (768)</option>
+                  <option value="1024x1024">Square (1024)</option>
+                  <option value="832x512">Landscape</option>
+                  <option value="512x832">Portrait</option>
+                </select>
+              </div>
+              <button class="send-btn" id="sendBtn" title="Run" onclick="submitPrompt()">&#8593;</button>
+            </div>
+          </div>
+
+          <div class="quick-links" id="quickLinks">
+            <button onclick="showView('models')">&#9635; Models</button>
+            <button onclick="showView('tasks')">&#9719; History</button>
+            <button onclick="showView('monitor')">&#9673; GPU Monitor</button>
+          </div>
+        </div>
       </div>
     </div>
-  </section>
 
-  <section id="tab-chat" class="panel hidden">
-    <div class="chat-log" id="chatLog">
-      <div class="msg bot">Connected to Felsic daemon. Attach Strata via <code>--strata-url http://127.0.0.1:8080</code> for live LLM replies.</div>
+    <!-- Monitor View -->
+    <div class="view hidden" id="view-monitor">
+      <div class="page">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px">
+          <div>
+            <h2 style="margin:0">GPU Monitor</h2>
+            <p class="desc" style="margin:4px 0 0">Live VRAM across installed cards. Switch between parallel <strong>cross</strong> mode and dual-GPU <strong>split</strong> mode.</p>
+          </div>
+          <button class="pill cross" id="monitorModeBtn" onclick="toggleGpuMode()" style="padding:8px 16px;font-size:13px">Mode: cross</button>
+        </div>
+        <div class="card-grid" id="gpuGrid"></div>
+      </div>
     </div>
-    <div style="display:flex;gap:8px">
-      <input id="chatInput" placeholder="Ask Strata LLM..." onkeydown="if(event.key==='Enter')sendChat()" />
-      <button class="primary" style="margin:0;width:140px" onclick="sendChat()">Send</button>
+
+    <!-- Models View -->
+    <div class="view hidden" id="view-models">
+      <div class="page">
+        <h2>Models</h2>
+        <p class="desc">Backends detected by <code>felsicd</code> on this machine.</p>
+        <div class="card-grid" id="modelsGrid"></div>
+      </div>
     </div>
-  </section>
 
-  <section id="tab-jobs" class="panel hidden">
-    <table>
-      <thead><tr><th>ID</th><th>Kind</th><th>Model</th><th>GPU</th><th>Status</th><th>Time (ms)</th><th>Message</th></tr></thead>
-      <tbody id="jobsBody"><tr><td colspan="7" style="color:var(--muted)">No jobs yet.</td></tr></tbody>
-    </table>
-  </section>
-</main>
+    <!-- Tasks View -->
+    <div class="view hidden" id="view-tasks">
+      <div class="page">
+        <h2>Tasks</h2>
+        <p class="desc">Recent image and chat requests handled by the unified scheduler.</p>
+        <div class="card" style="padding:6px 14px;overflow-x:auto">
+          <table>
+            <thead><tr><th>ID</th><th>Type</th><th>Model</th><th>GPU</th><th>Status</th><th>Time</th><th>Details</th></tr></thead>
+            <tbody id="tasksBody"><tr><td colspan="7" style="color:var(--muted)">No tasks yet.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
 
-<footer>
-  <span><strong>Felsic</strong> v0.1.0 &copy; 2026 cobra91 &middot; Core: AGPL-3.0 + Sec. 7(b) &middot; Kernels: Source-Available</span>
-  <span>Upstream LLM Engine: <strong>Strata</strong> (MIT) &copy; 2026 Niko1221 &amp; contributors</span>
-</footer>
+    <footer class="attr">
+      <span><strong>Felsic</strong> v0.1.0 &copy; 2026 cobra91 &middot; AGPL-3.0 + Sec. 7(b) &middot; Kernels: Source-Available</span>
+      <span>Upstream LLM Engine: <strong>Strata</strong> (MIT) &copy; 2026 Niko1221 &amp; contributors</span>
+    </footer>
+  </div>
+</div>
 
 <script>
-let currentMode = 'cross';
-function showTab(name) {
-  document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  ['image','chat','jobs'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== name));
-  if (name === 'jobs') refreshJobs();
+let taskMode = 'image';
+let gpuMode = 'cross';
+let modelState = { strata: false, klein: false };
+let hasMessages = false;
+
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  const openBtn = document.getElementById('openSbBtn');
+  sb.classList.toggle('collapsed');
+  openBtn.style.display = sb.classList.contains('collapsed') ? 'inline-flex' : 'none';
 }
+
+function showView(name) {
+  ['home','monitor','models','tasks'].forEach(v => {
+    document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
+  });
+  document.querySelectorAll('.nav-item').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === name);
+  });
+  if (name === 'tasks') refreshTasks();
+  if (name === 'models') refreshModels();
+  if (name === 'monitor') refreshGpus();
+}
+
+function newSession() {
+  hasMessages = false;
+  document.getElementById('stream').innerHTML = '';
+  document.getElementById('stream').classList.add('hidden');
+  document.getElementById('hero').classList.remove('hidden');
+  document.getElementById('quickLinks').classList.remove('hidden');
+  document.getElementById('centerStage').classList.remove('has-messages');
+  document.getElementById('topTitle').textContent = 'New workspace';
+  document.getElementById('promptInput').value = '';
+  showView('home');
+}
+
+function toggleAdv() {
+  const d = document.getElementById('advDrawer');
+  const b = document.getElementById('advBtn');
+  d.classList.toggle('hidden');
+  b.classList.toggle('open', !d.classList.contains('hidden'));
+}
+
+function applyPreset() {
+  const [w, h] = document.getElementById('presetSelect').value.split('x');
+  document.getElementById('optW').value = w;
+  document.getElementById('optH').value = h;
+}
+
+function setTaskMode(m) {
+  taskMode = m;
+  const isImg = m === 'image';
+  document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active' : '');
+  document.getElementById('pillChat').className = 'chip ' + (!isImg ? 'chat-active' : '');
+  document.getElementById('presetSelect').classList.toggle('hidden', !isImg);
+  document.getElementById('advBtn').classList.toggle('hidden', !isImg);
+  if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
+
+  document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : 'Strata LLM';
+  document.getElementById('modelSub').textContent = isImg ? 'Flux.2 Q4_0 · Media GPU' : 'Local OpenAI-compatible bridge · GPU 0';
+  document.getElementById('topModePill').textContent = isImg ? 'Image · Klein 9B' : 'Chat · Strata';
+  document.getElementById('promptInput').placeholder = isImg
+    ? 'Describe the image you want to create...'
+    : 'You can write your question now...';
+  updateModelChip();
+}
+
+function cycleTaskMode() { setTaskMode(taskMode === 'image' ? 'chat' : 'image'); }
+
+function updateModelChip() {
+  const chip = document.getElementById('modelStatus');
+  if (taskMode === 'image') {
+    chip.textContent = modelState.klein ? 'Ready' : 'Not configured';
+    chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
+  } else {
+    chip.textContent = modelState.strata ? 'Connected' : 'Unattached';
+    chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
+  }
+}
+
+function ensureStreamMode(firstPrompt) {
+  if (!hasMessages) {
+    hasMessages = true;
+    document.getElementById('hero').classList.add('hidden');
+    document.getElementById('quickLinks').classList.add('hidden');
+    document.getElementById('stream').classList.remove('hidden');
+    document.getElementById('centerStage').classList.add('has-messages');
+    const shortTitle = firstPrompt.slice(0, 34) + (firstPrompt.length > 34 ? '…' : '');
+    document.getElementById('topTitle').textContent = shortTitle;
+  }
+}
+
+function onComposerKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    submitPrompt();
+  }
+}
+
 function fmtGiB(bytes) { return (bytes / (1024 ** 3)).toFixed(1) + ' GiB'; }
-async function refreshGpus() {
-  try {
-    const r = await fetch('/v1/system/gpus');
-    const data = await r.json();
-    currentMode = data.mode;
-    const btn = document.getElementById('modeToggle');
-    btn.textContent = 'Mode: ' + currentMode;
-    btn.className = 'mode-btn ' + currentMode;
-    const bar = document.getElementById('gpuBar');
-    if (!data.gpus.length) { bar.innerHTML = '<div class="gpu-card">No CUDA GPU detected</div>'; return; }
-    bar.innerHTML = data.gpus.map(g => {
-      const used = Math.max(0, g.total_vram_bytes - g.free_vram_bytes) + g.leased_vram_bytes;
-      const pct = Math.min(100, (used / Math.max(1, g.total_vram_bytes)) * 100);
-      const role = (currentMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? 'LLM' : 'Media') : 'Split/Shared';
-      const cls = (role === 'Media') ? 'gpu-idx media' : 'gpu-idx';
-      return `<div class="gpu-card">
-        <div class="gpu-top"><span class="${cls}">GPU ${g.index} (${role})</span><span>${fmtGiB(g.free_vram_bytes)} free</span></div>
-        <div style="color:var(--muted);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.name}</div>
-        <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
-      </div>`;
-    }).join('');
-  } catch (e) {}
+
+async function submitPrompt() {
+  const input = document.getElementById('promptInput');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  ensureStreamMode(text);
+
+  const stream = document.getElementById('stream');
+  const turn = document.createElement('div');
+  turn.className = 'turn';
+  const u = document.createElement('div');
+  u.className = 'bubble-user';
+  u.textContent = text;
+  turn.appendChild(u);
+  stream.appendChild(turn);
+  stream.scrollTop = stream.scrollHeight;
+
+  if (taskMode === 'image') {
+    await runImageTurn(turn, text);
+  } else {
+    await runChatTurn(turn, text);
+  }
 }
-async function toggleMode() {
-  const next = currentMode === 'cross' ? 'split' : 'cross';
-  await fetch('/v1/system/mode', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode: next}) });
-  refreshGpus();
-}
-async function generateImage() {
-  const status = document.getElementById('imgStatus');
-  const preview = document.getElementById('imgPreview');
+
+async function runImageTurn(turn, prompt) {
+  const card = document.createElement('div');
+  card.className = 'media-card';
+  card.innerHTML = `<div class="media-loading"><span>Sending to Media GPU...</span></div>`;
+  turn.appendChild(card);
+
   const payload = {
     model: 'klein-9b',
-    prompt: document.getElementById('imgPrompt').value,
-    width: parseInt(document.getElementById('imgW').value, 10) || 512,
-    height: parseInt(document.getElementById('imgH').value, 10) || 512,
-    steps: parseInt(document.getElementById('imgSteps').value, 10) || 4,
-    seed: parseInt(document.getElementById('imgSeed').value, 10) || 42
+    prompt,
+    width: parseInt(document.getElementById('optW').value, 10) || 512,
+    height: parseInt(document.getElementById('optH').value, 10) || 512,
+    steps: parseInt(document.getElementById('optSteps').value, 10) || 4,
+    seed: parseInt(document.getElementById('optSeed').value, 10) || 42
   };
-  status.textContent = 'Submitting job...';
-  const r = await fetch('/v1/images/generations', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  const r = await fetch('/v1/images/generations', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
   const job = await r.json();
   if (!r.ok) {
-    status.textContent = 'Rejected (' + r.status + '): ' + (job.message || job.error || 'error');
+    card.outerHTML = `<div class="bubble-err">${(job.message || job.error || 'Request rejected')}</div>`;
     return;
   }
-  status.textContent = `Job #${job.id} queued on GPU ${job.gpu_index}...`;
-  preview.innerHTML = `<span style="color:var(--cyan)">Rendering Job #${job.id} on GPU ${job.gpu_index}...</span>`;
+
+  const stream = document.getElementById('stream');
+  card.innerHTML = `<div class="media-loading"><span>Rendering on GPU ${job.gpu_index}...</span><small style="color:var(--subtle)">Klein 9B &middot; Job #${job.id}</small></div>`;
+  stream.scrollTop = stream.scrollHeight;
+
   const timer = setInterval(async () => {
     const jr = await fetch('/v1/jobs/' + job.id);
     const j = await jr.json();
     refreshGpus();
     if (j.status === 'completed') {
       clearInterval(timer);
-      status.textContent = `Completed Job #${j.id} on GPU ${j.gpu_index} in ${j.elapsed_ms} ms.`;
-      preview.innerHTML = `<img src="${j.output_url}?t=${Date.now()}" alt="Klein 9B output" />`;
+      const sec = (j.elapsed_ms / 1000).toFixed(2);
+      card.innerHTML = `<img src="${j.output_url}?t=${Date.now()}" alt="Generated image" />
+        <div class="media-meta"><span>Klein 9B &middot; GPU ${j.gpu_index} &middot; ${sec}s</span>
+        <a href="${j.output_url}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+      stream.scrollTop = stream.scrollHeight;
     } else if (j.status === 'failed' || j.status === 'rejected') {
       clearInterval(timer);
-      status.textContent = `Job #${j.id} ${j.status}: ${j.message}`;
-      preview.innerHTML = `<span style="color:var(--red)">${j.message}</span>`;
-    } else {
-      status.textContent = `Job #${j.id}: ${j.status} on GPU ${j.gpu_index}...`;
+      card.outerHTML = `<div class="bubble-err">${j.message}</div>`;
     }
-  }, 1000);
+  }, 900);
 }
-async function sendChat() {
-  const input = document.getElementById('chatInput');
-  const text = input.value.trim();
-  if (!text) return;
-  input.value = '';
-  const log = document.getElementById('chatLog');
-  log.innerHTML += `<div class="msg user">${text.replace(/</g,'&lt;')}</div>`;
-  log.scrollTop = log.scrollHeight;
+
+async function runChatTurn(turn, text) {
+  const b = document.createElement('div');
+  b.className = 'bubble-bot';
+  b.style.color = 'var(--muted)';
+  b.textContent = 'Thinking...';
+  turn.appendChild(b);
+
   const r = await fetch('/v1/chat/completions', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ model: 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
   });
   const txt = await r.text();
-  let reply = txt, cls = 'bot';
-  if (!r.ok) cls = 'err';
+  if (!r.ok) {
+    let msg = txt;
+    try { const j = JSON.parse(txt); msg = (j.error || 'Error') + (j.hint ? ' — ' + j.hint : ''); } catch (e) {}
+    b.className = 'bubble-err';
+    b.style.color = '';
+    b.textContent = msg;
+    return;
+  }
+  b.style.color = '';
   try {
     const j = JSON.parse(txt);
-    if (j.choices && j.choices[0] && j.choices[0].message) reply = j.choices[0].message.content;
-    else if (j.error) reply = j.error + (j.hint ? ' — ' + j.hint : '');
-  } catch (e) {}
-  log.innerHTML += `<div class="msg ${cls}">${String(reply).replace(/</g,'&lt;')}</div>`;
-  log.scrollTop = log.scrollHeight;
+    b.textContent = (j.choices && j.choices[0] && j.choices[0].message) ? j.choices[0].message.content : txt;
+  } catch (e) {
+    b.textContent = txt;
+  }
+  document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
 }
-async function refreshJobs() {
+
+async function refreshGpus() {
+  try {
+    const r = await fetch('/v1/system/gpus');
+    const data = await r.json();
+    gpuMode = data.mode;
+    const pill = document.getElementById('gpuModePill');
+    pill.textContent = gpuMode;
+    pill.className = 'pill ' + gpuMode;
+    const mBtn = document.getElementById('monitorModeBtn');
+    mBtn.textContent = 'Mode: ' + gpuMode;
+    mBtn.className = 'pill ' + gpuMode;
+
+    if (!data.gpus.length) {
+      document.getElementById('sbGpuTitle').textContent = 'No CUDA GPU';
+      document.getElementById('sbGpuSub').textContent = 'CPU fallback mode';
+      document.getElementById('sbDot').className = 'dot off';
+      document.getElementById('gpuGrid').innerHTML = '<div class="card">No CUDA devices detected.</div>';
+      return;
+    }
+
+    document.getElementById('sbDot').className = 'dot';
+    document.getElementById('sbGpuTitle').textContent = data.gpus.length >= 2 ? `Dual-GPU · ${gpuMode}` : data.gpus[0].name;
+    document.getElementById('sbGpuSub').textContent = data.gpus.map(g => `GPU ${g.index}: ${fmtGiB(g.free_vram_bytes)} free`).join(' · ');
+
+    document.getElementById('gpuGrid').innerHTML = data.gpus.map(g => {
+      const used = Math.max(0, g.total_vram_bytes - g.free_vram_bytes) + g.leased_vram_bytes;
+      const pct = Math.min(100, (used / Math.max(1, g.total_vram_bytes)) * 100);
+      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? 'Chat / LLM' : 'Image / Video') : 'Shared / Split';
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3>GPU ${g.index} · ${role}</h3>
+          <span class="badge">${fmtGiB(g.free_vram_bytes)} free</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${g.name}</div>
+        <div class="vram-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--subtle)">
+          <span>Total: ${fmtGiB(g.total_vram_bytes)}</span>
+          <span>Leased: ${fmtGiB(g.leased_vram_bytes)}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {}
+}
+
+async function toggleGpuMode() {
+  const next = gpuMode === 'cross' ? 'split' : 'cross';
+  await fetch('/v1/system/mode', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode: next})
+  });
+  refreshGpus();
+}
+
+async function refreshModels() {
+  try {
+    const r = await fetch('/v1/models');
+    const data = await r.json();
+    modelState.strata = data.data[0].status === 'attached';
+    modelState.klein = data.data[1].status === 'ready';
+    updateModelChip();
+    document.getElementById('modelsGrid').innerHTML = data.data.map(m => {
+      const ok = (m.status === 'ready' || m.status === 'attached');
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3>${m.id}</h3>
+          <span class="badge ${ok ? 'completed' : ''}">${m.status}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">Type: ${m.kind}</div>
+      </div>`;
+    }).join('');
+  } catch (e) {}
+}
+
+async function refreshTasks() {
   const r = await fetch('/v1/jobs');
   const data = await r.json();
-  const body = document.getElementById('jobsBody');
-  if (!data.jobs.length) { body.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">No jobs yet.</td></tr>'; return; }
+  const body = document.getElementById('tasksBody');
+  if (!data.jobs.length) {
+    body.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">No tasks yet.</td></tr>';
+    return;
+  }
   body.innerHTML = data.jobs.slice().reverse().map(j =>
     `<tr><td>#${j.id}</td><td>${j.kind}</td><td>${j.model_id}</td><td>${j.gpu_index}</td>` +
-    `<td><span class="badge ${j.status}">${j.status}</span></td><td>${j.elapsed_ms}</td><td>${j.message}</td></tr>`
+    `<td><span class="badge ${j.status}">${j.status}</span></td>` +
+    `<td>${j.elapsed_ms ? (j.elapsed_ms/1000).toFixed(2)+'s' : '—'}</td><td>${j.message}</td></tr>`
   ).join('');
 }
+
 refreshGpus();
-setInterval(refreshGpus, 2500);
+refreshModels();
+setInterval(refreshGpus, 3000);
 </script>
 </body>
 </html>
