@@ -47,7 +47,9 @@ try {
     }
   }
   if (-not $ready) {
-    throw "felsicd did not become ready on $base within ${TimeoutSec}s"
+    $stdOut = if (Test-Path $logFile) { Get-Content $logFile -Raw } else { "" }
+    $errOut = if (Test-Path $errFile) { Get-Content $errFile -Raw } else { "" }
+    throw "felsicd did not become ready on $base within ${TimeoutSec}s.`n--- stdout ---`n$stdOut`n--- stderr ---`n$errOut"
   }
 
   # 1. /v1/system/gpus + X-Felsic-Attribution header

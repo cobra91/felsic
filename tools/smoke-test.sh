@@ -15,7 +15,14 @@ if [[ ! -x "$DAEMON_BIN" ]]; then
 fi
 
 if [[ "$PORT" -le 0 ]]; then
-  PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  if command -v python3 >/dev/null 2>&1; then
+    PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  elif command -v python >/dev/null 2>&1; then
+    PORT="$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  else
+    PORT=$(( 20000 + (RANDOM % 20000) ))
+    echo "Warning: python3 not found; falling back to pseudo-random port ${PORT} (set PORT=<n> to override)." >&2
+  fi
 fi
 
 BASE="http://127.0.0.1:${PORT}"
