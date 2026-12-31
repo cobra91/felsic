@@ -28,6 +28,7 @@ add_subdirectory(kernels)
 
 # 1b. MiniCPM-o 5.5 Omni Engine (AGPL-3.0 + Sec. 7(b), zero MIT code)
 add_subdirectory(engines/omni)
+add_subdirectory(engines/image)
 
 # 2. Optional Strata LLM backend (MIT, third_party/strata/engine)
 if(FELSIC_BUILD_STRATA)
@@ -84,6 +85,10 @@ if(FELSIC_BUILD_TESTS)
   add_executable(felsic_tests tests/core_tests.cpp)
   target_link_libraries(felsic_tests PRIVATE felsic_core felsic_omni)
   add_test(NAME felsic_core_tests COMMAND felsic_tests)
+
+add_executable(felsic_image_scheduler_test tests/image_scheduler_test.cpp)
+target_link_libraries(felsic_image_scheduler_test PRIVATE felsic_image)
+add_test(NAME felsic_image_scheduler_tests COMMAND felsic_image_scheduler_test)
 
   if(FELSIC_ENABLE_CUDA)
     add_executable(felsic_kernels_bench tests/kernels_bench.cpp)
