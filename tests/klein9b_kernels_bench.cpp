@@ -244,7 +244,7 @@ int run_on_device(int dev_idx) {
     }
     CUDA_CHECK(cudaMemcpy(h_out.data(), d_y, h_out.size() * sizeof(float), cudaMemcpyDeviceToHost));
     float max_abs = 0.0f, max_rel = 0.0f;
-    const bool ok = check_allclose(h_out, h_ref, 2e-4f, 1e-4f, max_abs, max_rel);
+    const bool ok = check_allclose(h_out, h_ref, 1e-4f, 1e-4f, max_abs, max_rel);
     const float ms = measure_median_ms([&] { felsic::kernels::launch_qk_rmsnorm_bf16scale_f32(d_x, d_sc, d_y, heads_total, head_dim); });
     const double bytes = static_cast<double>(2ULL * h_x.size() * sizeof(float) + head_dim * sizeof(uint16_t));
     std::cout << "  [QKNorm BF16 32768x128] max_abs=" << std::scientific << std::setprecision(2) << max_abs
@@ -414,6 +414,88 @@ int run_on_device(int dev_idx) {
               << " max_rel=" << mr_e << " | " << (ok_e ? "PASS" : "FAIL") << "\n";
     cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_o);
     if (!ok_e) return 1;
+  }
+
+  // 7. Boundary-guard checks: GEMV rows%4!=0, QKNorm heads%8!=0, RoPE total_hp%256!=0
+  {
+    // GEMV rows=5 (rows%4 != 0)
+    constexpr uint32_t rows = 5, cols = 64;
+    const size_t nblocks = static_cast<size_t>(rows) * (cols / felsic::kernels::kQk40);
+    std::vector<felsic::kernels::BlockQ4_0> hw(nblocks);
+    for (auto& blk : hw) {
+      blk.d = encode_f16_small(scale_dist(rng));
+      for (int i = 0; i < 16; ++i) blk.qs[i] = static_cast<uint8_t>(byte_dist(rng));
+    }
+    std::vector<float> hx(cols), hr(rows), ho(rows);
+    for (auto& v : hx) v = val_dist(rng);
+    felsic::kernels::q4_0_gemv_ref_f32(hw.data(), hx.data(), hr.data(), rows, cols);
+    felsic::kernels::BlockQ4_0* dw = nullptr;
+    float *dx = nullptr, *dy = nullptr;
+    CUDA_CHECK(cudaMalloc(&dw, nblocks * sizeof(felsic::kernels::BlockQ4_0)));
+    CUDA_CHECK(cudaMalloc(&dx, cols * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&dy, rows * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(dw, hw.data(), nblocks * sizeof(felsic::kernels::BlockQ4_0), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dx, hx.data(), cols * sizeof(float), cudaMemcpyHostToDevice));
+    const int e1 = felsic::kernels::launch_q4_0_gemv_f32(dw, dx, dy, rows, cols);
+    CUDA_CHECK(cudaMemcpy(ho.data(), dy, rows * sizeof(float), cudaMemcpyDeviceToHost));
+    float a1 = 0.0f, r1 = 0.0f;
+    const bool ok1 = (e1 == 0) && check_allclose(ho, hr, 1e-4f, 1e-4f, a1, r1);
+    const int e2 = felsic::kernels::launch_q4_0_gemv_coalesced_f32(dw, dx, dy, rows, cols);
+    CUDA_CHECK(cudaMemcpy(ho.data(), dy, rows * sizeof(float), cudaMemcpyDeviceToHost));
+    float a2 = 0.0f, r2 = 0.0f;
+    const bool ok2 = (e2 == 0) && check_allclose(ho, hr, 1e-4f, 1e-4f, a2, r2);
+    cudaFree(dw); cudaFree(dx); cudaFree(dy);
+    if (!ok1 || !ok2) return 1;
+
+    // QKNorm heads_total=11 (heads_total%8 != 0)
+    constexpr uint32_t h_odd = 11, hd = 64;
+    std::vector<float> hqx(h_odd * hd), hqr(h_odd * hd), hqo(h_odd * hd);
+    std::vector<uint16_t> hqsc(hd);
+    for (auto& v : hqx) v = val_dist(rng);
+    for (auto& v : hqsc) v = encode_bf16(0.5f + 0.5f * val_dist(rng));
+    felsic::kernels::qk_rmsnorm_bf16scale_ref_f32(hqx.data(), hqsc.data(), hqr.data(), h_odd, hd);
+    float *dqx = nullptr, *dqy = nullptr;
+    uint16_t* dqsc = nullptr;
+    CUDA_CHECK(cudaMalloc(&dqx, hqx.size() * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&dqsc, hqsc.size() * sizeof(uint16_t)));
+    CUDA_CHECK(cudaMalloc(&dqy, hqo.size() * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(dqx, hqx.data(), hqx.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dqsc, hqsc.data(), hqsc.size() * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    const int e3 = felsic::kernels::launch_qk_rmsnorm_bf16scale_f32(dqx, dqsc, dqy, h_odd, hd);
+    CUDA_CHECK(cudaMemcpy(hqo.data(), dqy, hqo.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    float a3 = 0.0f, r3 = 0.0f;
+    const bool ok3 = (e3 == 0) && check_allclose(hqo, hqr, 1e-4f, 1e-4f, a3, r3);
+    cudaFree(dqx); cudaFree(dqsc); cudaFree(dqy);
+    if (!ok3) return 1;
+
+    // RoPE tokens=3, heads=5, head_dim=64 (total_hp=160, 160%256 != 0)
+    constexpr uint32_t rt = 3, rh = 5, rd = 64;
+    const size_t rtot = static_cast<size_t>(rt) * rh * rd;
+    const size_t rtab = static_cast<size_t>(rt) * (rd / 2);
+    std::vector<float> hrx(rtot), hrc(rtab), hrs(rtab), hrr(rtot), hro(rtot);
+    for (auto& v : hrx) v = val_dist(rng);
+    for (size_t i = 0; i < rtab; ++i) {
+      const float ang = static_cast<float>(i) * 0.05f;
+      hrc[i] = std::cos(ang);
+      hrs[i] = std::sin(ang);
+    }
+    felsic::kernels::rope_apply_ref_f32(hrx.data(), hrc.data(), hrs.data(), hrr.data(), rt, rh, rd);
+    float *drx = nullptr, *drc = nullptr, *drs = nullptr, *dry = nullptr;
+    CUDA_CHECK(cudaMalloc(&drx, rtot * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&drc, rtab * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&drs, rtab * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&dry, rtot * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(drx, hrx.data(), rtot * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(drc, hrc.data(), rtab * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(drs, hrs.data(), rtab * sizeof(float), cudaMemcpyHostToDevice));
+    const int e4 = felsic::kernels::launch_rope_apply_f32(drx, drc, drs, dry, rt, rh, rd);
+    CUDA_CHECK(cudaMemcpy(hro.data(), dry, rtot * sizeof(float), cudaMemcpyDeviceToHost));
+    float a4 = 0.0f, r4 = 0.0f;
+    const bool ok4 = (e4 == 0) && check_allclose(hro, hrr, 1e-5f, 1e-5f, a4, r4);
+    cudaFree(drx); cudaFree(drc); cudaFree(drs); cudaFree(dry);
+    if (!ok4) return 1;
+
+    std::cout << "  [Boundary guards      ] GEMV(5) QKNorm(11) RoPE(3x5x64) | PASS\n";
   }
 
   return 0;
