@@ -198,6 +198,14 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   if (method == "POST" && path == "/v1/strata/connect") {
     const std::string requested = json::get_string(body, "endpoint", "");
     if (!requested.empty()) {
+      const bool is_loopback =
+          requested.rfind("http://127.0.0.1", 0) == 0 ||
+          requested.rfind("http://localhost", 0) == 0 ||
+          requested.rfind("http://[::1]", 0) == 0;
+      if (!is_loopback) {
+        return {400, "Bad Request", "application/json",
+                "{\"error\":\"non_loopback_endpoint_rejected\",\"hint\":\"Only local loopback URLs are allowed\"}"};
+      }
       if (StrataBridge::probe_endpoint(requested, 500)) {
         strata_.set_endpoint_url(requested);
         return {200, "OK", "application/json", strata_.status_json()};
@@ -213,7 +221,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
     const std::string bin_path = StrataBridge::discover_binary();
     if (!bin_path.empty()) {
-      return {202, "Accepted", "application/json", strata_.status_json()};
+      return {503, "Service Unavailable", "application/json", strata_.status_json()};
     }
     return {404, "Not Found", "application/json", strata_.status_json()};
   }

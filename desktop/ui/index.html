@@ -1212,7 +1212,10 @@ async function refreshModels() {
 
     const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
     const strataState = strataAdapter.state || (modelState.strata ? 'connected' : 'not_installed');
-    const installUrl = strataAdapter.install_url || 'https://github.com/cobra91/Strata-DualGPU/releases';
+    const rawInstallUrl = strataAdapter.install_url || 'https://github.com/cobra91/Strata-DualGPU/releases';
+    const installUrl = (typeof rawInstallUrl === 'string' && rawInstallUrl.startsWith('https://'))
+      ? rawInstallUrl
+      : 'https://github.com/cobra91/Strata-DualGPU/releases';
     const strataDesc = modelState.strata
       ? i18n('strata_desc_connected')
       : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
