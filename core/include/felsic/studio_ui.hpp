@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 cobra91.
+// Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
 // Generated from desktop/ui/index.html — edit the source HTML and re-sync.
@@ -469,6 +469,7 @@ let gpuMode = 'cross';
 let modelState = { strata: false, klein: false };
 let sessions = [];
 let activeSessionId = null;
+let activeView = 'home';
 
 function loadState() {
   const expert = localStorage.getItem(EXPERT_KEY) === '1';
@@ -491,9 +492,7 @@ function toggleExpertMode() {
   if (!on) {
     document.getElementById('advDrawer').classList.add('hidden');
     document.getElementById('advBtn').classList.remove('open');
-    const monitorHidden = document.getElementById('view-monitor').classList.contains('hidden');
-    const tasksHidden = document.getElementById('view-tasks').classList.contains('hidden');
-    if (!monitorHidden || !tasksHidden) showView('home');
+    if (activeView === 'monitor' || activeView === 'tasks') showView('home');
   }
   updateModelSub();
 }
@@ -506,6 +505,7 @@ function toggleSidebar() {
 }
 
 function showView(name) {
+  activeView = name;
   ['home','models','monitor','tasks'].forEach(v => {
     document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
   });

@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -460,6 +460,7 @@ let gpuMode = 'cross';
 let modelState = { strata: false, klein: false };
 let sessions = [];
 let activeSessionId = null;
+let activeView = 'home';
 
 function loadState() {
   const expert = localStorage.getItem(EXPERT_KEY) === '1';
@@ -482,9 +483,7 @@ function toggleExpertMode() {
   if (!on) {
     document.getElementById('advDrawer').classList.add('hidden');
     document.getElementById('advBtn').classList.remove('open');
-    const monitorHidden = document.getElementById('view-monitor').classList.contains('hidden');
-    const tasksHidden = document.getElementById('view-tasks').classList.contains('hidden');
-    if (!monitorHidden || !tasksHidden) showView('home');
+    if (activeView === 'monitor' || activeView === 'tasks') showView('home');
   }
   updateModelSub();
 }
@@ -497,6 +496,7 @@ function toggleSidebar() {
 }
 
 function showView(name) {
+  activeView = name;
   ['home','models','monitor','tasks'].forEach(v => {
     document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
   });
