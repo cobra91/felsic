@@ -137,6 +137,9 @@ int main(int argc, char** argv) {
   if (serve) {
     felsic::Scheduler sched(dm);
     felsic::StrataBridge strata(strata_cfg);
+    if (!strata.is_attached()) {
+      strata.auto_attach_local();
+    }
     felsic::MediaEngine media(dm, sched, media_cfg);
     media.start();
     felsic::HttpServer server(dm, sched, strata, media, http_cfg);

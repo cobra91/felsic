@@ -425,6 +425,9 @@ function setTaskMode(m) {
   document.getElementById('presetSelect').classList.toggle('hidden', !isImg);
   const cmSel = document.getElementById('chatModelSelect');
   if (cmSel) cmSel.classList.toggle('hidden', isImg || strataModels.length === 0);
+  const attachBtn = document.getElementById('attachImgBtn');
+  if (attachBtn) attachBtn.classList.toggle('hidden', isImg);
+  if (isImg) clearPendingImage();
   document.getElementById('advBtn').classList.toggle('hidden', !isImg);
   if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
 
