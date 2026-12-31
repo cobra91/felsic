@@ -45,8 +45,8 @@ struct LesRingSlotMeta {
 };
 
 // Deterministic pinned-host -> device ring buffer for LES 2.0 async expert prefetching.
-// Single-producer / single-consumer (SPSC) lifecycle:
-//   acquire_free_slot -> copy into pinned_ptr -> prefetch_async -> poll_slot -> release_slot.
+// Not internally synchronized: callers must use a single thread or external synchronization.
+// Lifecycle: acquire_free_slot -> copy into host_buffer -> prefetch_async -> poll_slot -> release_slot.
 class LesPinnedRingPrefetcher {
 public:
   LesPinnedRingPrefetcher() = default;

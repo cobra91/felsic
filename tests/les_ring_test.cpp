@@ -145,8 +145,8 @@ int main() {
 #ifdef FELSIC_KERNELS_CUDA
   int count = 0;
   if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) {
-    std::cerr << "[FAIL] No CUDA devices found\n";
-    return 1;
+    std::cout << "[SKIP] No CUDA devices found\n";
+    return 0;
   }
   for (int dev = 0; dev < count; ++dev) {
     if (!test_cuda_ring_on_device(dev)) return 1;
