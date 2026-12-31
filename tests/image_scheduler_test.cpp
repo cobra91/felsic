@@ -6,6 +6,7 @@
 #include "felsic/image/klein9b_scheduler.hpp"
 #include "felsic/image/png_writer.hpp"
 #include "felsic/image/safetensors_reader.hpp"
+#include "felsic/image/vae_decoder.hpp"
 #include "felsic/image/vae_ops.hpp"
 
 #include <cmath>
@@ -109,6 +110,25 @@ int main() {
                 << " data_offset=" << s.data_offset
                 << " err=" << s.error << "\n";
       if (!s.ok) return 1;
+
+      // Full end-to-end native Flux VAE decode test on a real [32, 2, 2] latent -> 16x16 RGB24 -> PNG
+      felsic::image::FluxVaeDecoder dec;
+      std::string err;
+      if (!dec.load_safetensors(vae_path, err)) {
+        std::cerr << "  [real_vae_decode] load failed: " << err << "\n";
+        return 1;
+      }
+      std::vector<float> lat(32 * 2 * 2, 0.0f);
+      std::vector<uint8_t> rgb;
+      uint32_t out_h = 0, out_w = 0;
+      if (!dec.decode_to_rgb24(lat.data(), 2, 2, rgb, out_h, out_w, err)) {
+        std::cerr << "  [real_vae_decode] decode failed: " << err << "\n";
+        return 1;
+      }
+      std::vector<uint8_t> out_png;
+      if (!felsic::image::encode_rgb_png(rgb.data(), out_w, out_h, out_png)) return 1;
+      std::cout << "  [real_vae_decode] " << out_w << "x" << out_h
+                << " PNG=" << out_png.size() << " bytes (ZERO sd-cli!) -> PASS\n";
     }
   }
 

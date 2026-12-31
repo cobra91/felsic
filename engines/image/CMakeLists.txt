@@ -8,6 +8,7 @@ add_library(felsic_image STATIC
   src/png_writer.cpp
   src/safetensors_reader.cpp
   src/vae_ops.cpp
+  src/vae_decoder.cpp
 )
 
 target_include_directories(felsic_image PUBLIC
