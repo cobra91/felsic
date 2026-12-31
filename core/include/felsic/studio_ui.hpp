@@ -578,11 +578,28 @@ function openSession(id) {
     if (t.kind === 'image' && t.output_url) {
       const fullUrl = safeOutputUrl(t.output_url);
       if (fullUrl) {
-        const safeUrl = escapeHtml(fullUrl);
-        const meta = t.elapsed_ms ? `Klein 9B &middot; ${(t.elapsed_ms/1000).toFixed(1)}s` : 'Klein 9B';
-        el.innerHTML += `<div class="media-card"><img src="${safeUrl}" alt="Generated image" />
-          <div class="media-meta"><span>${meta}</span>
-          <a href="${safeUrl}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div></div>`;
+        const card = document.createElement('div');
+        card.className = 'media-card';
+        const img = document.createElement('img');
+        img.src = fullUrl;
+        img.alt = 'Generated image';
+        const metaRow = document.createElement('div');
+        metaRow.className = 'media-meta';
+        const labelSpan = document.createElement('span');
+        const elapsed = Number(t.elapsed_ms);
+        labelSpan.textContent = (Number.isFinite(elapsed) && elapsed > 0)
+          ? `Klein 9B · ${(elapsed / 1000).toFixed(1)}s`
+          : 'Klein 9B';
+        const dl = document.createElement('a');
+        dl.href = fullUrl;
+        dl.download = '';
+        dl.style.cssText = 'color:var(--cyan);text-decoration:none';
+        dl.textContent = 'Save PNG';
+        metaRow.appendChild(labelSpan);
+        metaRow.appendChild(dl);
+        card.appendChild(img);
+        card.appendChild(metaRow);
+        el.appendChild(card);
       }
     } else if (t.kind === 'chat' && t.reply) {
       const b = document.createElement('div');
