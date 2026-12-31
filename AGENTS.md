@@ -33,7 +33,8 @@ Single source of truth for any AI agent or contributor working on **Felsic** (`c
 - Never extrapolate, round speculatively, or publish placeholder performance numbers.
 - No parasitic LaTeX syntax in GitHub Markdown (`README.md`, PR bodies, issues).
 
-## 4. Architecture, Cross-Platform & Build Discipline
+## 4. Architecture, Cross-Platform, UX & Build Discipline
+- **UI Rule (Beginner-First + Zero Dead Controls):** Default UI view must stay minimal and beginner-friendly (no GPU jargon, no raw numeric flags, no dead/placeholder buttons). Technical controls (`Monitor`, VRAM leases, `cross <-> split`, `Tasks`, `Width/Height/Steps/Seed`) belong exclusively behind the persisted **`Expert mode`** toggle.
 - **Minimum OS support: Windows and Linux.** Every new helper script in `tools/` MUST ship in both PowerShell (`.ps1`) and POSIX/Bash (`.sh`), and all C++/CUDA code must stay portable (no unguarded Windows-only APIs).
 - Single-process daemon (`felsicd`) owns all GPU VRAM budgets through `DeviceManager` (`Split`: `GPU 0+1 -> LLM` | `Cross`: `GPU 0 -> LLM`, `GPU 1 -> Image/Video`).
 - Check for official prebuilt releases before compiling third-party dependencies from source, unless testing unpublished commits or local changes.
