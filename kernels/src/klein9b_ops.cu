@@ -317,6 +317,101 @@ __global__ void rope_apply_f32_kernel(const float* __restrict__ x,
   y[base + 1] = x0 * s + x1 * c;
 }
 
+// ---- Fused SwiGLU (silu(gate) * up), float4 vectorized when aligned ----
+__device__ __forceinline__ float silu_f32(float x) {
+  return x / (1.0f + __expf(-x));
+}
+
+__global__ void swiglu_fused_f32_vec4_kernel(const float4* __restrict__ gate,
+                                             const float4* __restrict__ up,
+                                             float4* __restrict__ y,
+                                             uint64_t count4) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= count4) return;
+  const float4 g = gate[idx];
+  const float4 u = up[idx];
+  y[idx] = make_float4(silu_f32(g.x) * u.x,
+                       silu_f32(g.y) * u.y,
+                       silu_f32(g.z) * u.z,
+                       silu_f32(g.w) * u.w);
+}
+
+__global__ void swiglu_fused_f32_scalar_kernel(const float* __restrict__ gate,
+                                               const float* __restrict__ up,
+                                               float* __restrict__ y,
+                                               uint64_t count) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= count) return;
+  y[idx] = silu_f32(gate[idx]) * up[idx];
+}
+
+// ---- Non-causal online-softmax SDPA (layout [seq_len, heads, head_dim]) ----
+// One warp handles one (query_token, head) pair with up to 4 elems/lane (head_dim <= 128).
+__global__ void sdpa_noncausal_f32_kernel(const float* __restrict__ q,
+                                          const float* __restrict__ k,
+                                          const float* __restrict__ v,
+                                          float* __restrict__ out,
+                                          uint32_t seq_len,
+                                          uint32_t heads,
+                                          uint32_t head_dim,
+                                          float scale) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t qh = blockIdx.x * 4u + warp_in_block;
+  const uint32_t total_qh = seq_len * heads;
+  if (qh >= total_qh) return;
+
+  const uint32_t q_tok = qh / heads;
+  const uint32_t head = qh - q_tok * heads;
+  const size_t q_base = (static_cast<size_t>(q_tok) * heads + head) * head_dim;
+
+  float q_reg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  float o_reg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  #pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+    if (d < head_dim) q_reg[i] = q[q_base + d] * scale;
+  }
+
+  float m_i = -1e30f;
+  float l_i = 0.0f;
+
+  for (uint32_t k_tok = 0; k_tok < seq_len; ++k_tok) {
+    const size_t kv_base = (static_cast<size_t>(k_tok) * heads + head) * head_dim;
+    float dot = 0.0f;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+      if (d < head_dim) dot += q_reg[i] * k[kv_base + d];
+    }
+    dot = warp_reduce_sum(dot);
+    dot = __shfl_sync(0xffffffffu, dot, 0);
+
+    const float m_new = fmaxf(m_i, dot);
+    const float alpha = __expf(m_i - m_new);
+    const float beta = __expf(dot - m_new);
+    l_i = l_i * alpha + beta;
+
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+      if (d < head_dim) {
+        o_reg[i] = o_reg[i] * alpha + beta * v[kv_base + d];
+      }
+    }
+    m_i = m_new;
+  }
+
+  const float inv_l = (l_i > 0.0f) ? (1.0f / l_i) : 0.0f;
+  #pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+    if (d < head_dim) {
+      out[q_base + d] = o_reg[i] * inv_l;
+    }
+  }
+}
+
 } // namespace
 
 // ---- CPU FP32 Golden References ----
@@ -403,6 +498,48 @@ void rope_apply_ref_f32(const float* x, const float* cos_tab, const float* sin_t
   }
 }
 
+void swiglu_fused_ref_f32(const float* gate, const float* up, float* y, uint64_t count) noexcept {
+  for (uint64_t i = 0; i < count; ++i) {
+    const float g = gate[i];
+    const float s = g / (1.0f + std::exp(-g));
+    y[i] = s * up[i];
+  }
+}
+
+void sdpa_noncausal_ref_f32(const float* q, const float* k, const float* v, float* out,
+                            uint32_t seq_len, uint32_t heads, uint32_t head_dim,
+                            float scale) noexcept {
+  for (uint32_t qt = 0; qt < seq_len; ++qt) {
+    for (uint32_t h = 0; h < heads; ++h) {
+      const size_t q_base = (static_cast<size_t>(qt) * heads + h) * head_dim;
+      double m_i = -1e30;
+      double l_i = 0.0;
+      for (uint32_t d = 0; d < head_dim; ++d) out[q_base + d] = 0.0f;
+      for (uint32_t kt = 0; kt < seq_len; ++kt) {
+        const size_t kv_base = (static_cast<size_t>(kt) * heads + h) * head_dim;
+        double dot = 0.0;
+        for (uint32_t d = 0; d < head_dim; ++d) {
+          dot += static_cast<double>(q[q_base + d]) * static_cast<double>(k[kv_base + d]);
+        }
+        dot *= static_cast<double>(scale);
+        const double m_new = (dot > m_i) ? dot : m_i;
+        const double alpha = std::exp(m_i - m_new);
+        const double beta = std::exp(dot - m_new);
+        l_i = l_i * alpha + beta;
+        for (uint32_t d = 0; d < head_dim; ++d) {
+          out[q_base + d] = static_cast<float>(static_cast<double>(out[q_base + d]) * alpha +
+                                               beta * static_cast<double>(v[kv_base + d]));
+        }
+        m_i = m_new;
+      }
+      const double inv_l = (l_i > 0.0) ? (1.0 / l_i) : 0.0;
+      for (uint32_t d = 0; d < head_dim; ++d) {
+        out[q_base + d] = static_cast<float>(static_cast<double>(out[q_base + d]) * inv_l);
+      }
+    }
+  }
+}
+
 // ---- CUDA Launchers ----
 
 int launch_q4_0_gemv_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
@@ -469,6 +606,45 @@ int launch_rope_apply_f32(const float* d_x, const float* d_cos_tab, const float*
   const uint32_t blocks = static_cast<uint32_t>((total_pairs + 255ULL) / 256ULL);
   rope_apply_f32_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
       d_x, d_cos_tab, d_sin_tab, d_y, tokens, heads, head_dim);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_swiglu_fused_f32(const float* d_gate, const float* d_up, float* d_y,
+                            uint64_t count, void* stream) noexcept {
+  if (!d_gate || !d_up || !d_y || count == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uintptr_t align_mask = 15u;
+  const bool aligned = ((reinterpret_cast<uintptr_t>(d_gate) & align_mask) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_up) & align_mask) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_y) & align_mask) == 0u);
+  if (aligned && (count % 4ULL) == 0ULL) {
+    const uint64_t count4 = count >> 2;
+    const uint32_t blocks = static_cast<uint32_t>((count4 + 255ULL) / 256ULL);
+    swiglu_fused_f32_vec4_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        reinterpret_cast<const float4*>(d_gate),
+        reinterpret_cast<const float4*>(d_up),
+        reinterpret_cast<float4*>(d_y),
+        count4);
+  } else {
+    const uint32_t blocks = static_cast<uint32_t>((count + 255ULL) / 256ULL);
+    swiglu_fused_f32_scalar_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        d_gate, d_up, d_y, count);
+  }
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_sdpa_noncausal_f32(const float* d_q, const float* d_k, const float* d_v, float* d_out,
+                              uint32_t seq_len, uint32_t heads, uint32_t head_dim,
+                              float scale, void* stream) noexcept {
+  if (!d_q || !d_k || !d_v || !d_out || seq_len == 0 || heads == 0 ||
+      head_dim == 0 || head_dim > 128u) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t total_qh = seq_len * heads;
+  const uint32_t grid = (total_qh + 3u) / 4u;
+  sdpa_noncausal_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_q, d_k, d_v, d_out, seq_len, heads, head_dim, scale);
   return static_cast<int>(cudaGetLastError());
 }
 
