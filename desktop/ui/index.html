@@ -343,7 +343,12 @@
         <span class="tb-title" id="topTitle">New creation</span>
       </div>
       <div class="tb-right">
-        <button class="pill cross expert-only" id="gpuModePill" title="Switch between Cross (parallel LLM + Image) and Split (dual-GPU)">cross</button>
+        <button class="pill cross expert-only" id="gpuModePill" title="Parallel: 1 GPU chats, 1 GPU creates images. Combined: 2 GPUs together for 1 large model.">Parallel</button>
+        <select id="langSelect" class="chip" aria-label="Language" style="padding:4px 8px;font-size:12px">
+          <option value="en">EN</option>
+          <option value="fr">FR</option>
+          <option value="es">ES</option>
+        </select>
       </div>
     </header>
 
@@ -354,7 +359,7 @@
       <div class="center-stage" id="centerStage">
         <div class="hero" id="hero">
           <img src="felsic-logo.png" alt="Felsic" data-logo="1" />
-          <h1>What do you want to create?</h1>
+          <h1 id="heroTitle">What do you want to create?</h1>
           <p id="heroSub">Describe an image in plain words and press Enter.</p>
         </div>
 
@@ -454,6 +459,146 @@
 const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
+
+const LANG_KEY = 'felsic_studio_lang_v1';
+
+const I18N = {
+  en: {
+    new_creation: '+ New creation',
+    top_new: 'New creation',
+    recent: 'Recent',
+    models: 'Models',
+    tasks: 'Tasks',
+    monitor: 'Monitor',
+    expert_mode: 'Expert mode',
+    hero_title: 'What do you want to create?',
+    hero_image: 'Describe an image in plain words and press Enter.',
+    hero_chat: 'Ask a question to your local chat model.',
+    ph_image: 'A cozy cabin in snowy mountains at sunset...',
+    ph_chat: 'Ask anything...',
+    img_chip: 'Image',
+    chat_chip: 'Chat',
+    sub_image: 'Fast local image generation',
+    sub_chat_ready: 'Ready for conversation',
+    sub_chat_off: 'Start a local Strata server to chat',
+    st_ready: 'Ready',
+    st_setup: 'Setup needed',
+    st_connected: 'Connected',
+    st_not_connected: 'Not connected',
+    mode_cross: 'Parallel',
+    mode_split: 'Combined',
+    mode_cross_desc: '2 tasks at once: GPU 0 chats while GPU 1 creates images',
+    mode_split_desc: 'Both GPUs combined for 1 large model (more VRAM)',
+    role_chat: 'Chat / LLM',
+    role_media: 'Image / Video',
+    role_shared: 'Combined (VRAM)'
+  },
+  fr: {
+    new_creation: '+ Nouvelle création',
+    top_new: 'Nouvelle création',
+    recent: 'Récent',
+    models: 'Modèles',
+    tasks: 'Tâches',
+    monitor: 'Moniteur',
+    expert_mode: 'Mode expert',
+    hero_title: 'Que voulez-vous créer ?',
+    hero_image: 'Décrivez une image en mots simples puis appuyez sur Entrée.',
+    hero_chat: 'Posez une question à votre modèle de chat local.',
+    ph_image: 'Un chalet chaleureux dans la neige au coucher du soleil...',
+    ph_chat: 'Demandez ce que vous voulez...',
+    img_chip: 'Image',
+    chat_chip: 'Chat',
+    sub_image: 'Génération d’image locale rapide',
+    sub_chat_ready: 'Prêt pour la conversation',
+    sub_chat_off: 'Lancez un serveur Strata local pour discuter',
+    st_ready: 'Prêt',
+    st_setup: 'Configuration requise',
+    st_connected: 'Connecté',
+    st_not_connected: 'Non connecté',
+    mode_cross: 'Parallèle',
+    mode_split: 'Combiné',
+    mode_cross_desc: '2 tâches à la fois : GPU 0 discute pendant que GPU 1 crée des images',
+    mode_split_desc: 'Les 2 cartes réunies pour 1 gros modèle (plus de VRAM)',
+    role_chat: 'Chat / LLM',
+    role_media: 'Image / Vidéo',
+    role_shared: 'Combiné (VRAM)'
+  },
+  es: {
+    new_creation: '+ Nueva creación',
+    top_new: 'Nueva creación',
+    recent: 'Reciente',
+    models: 'Modelos',
+    tasks: 'Tareas',
+    monitor: 'Monitor',
+    expert_mode: 'Modo experto',
+    hero_title: '¿Qué quieres crear?',
+    hero_image: 'Describe una imagen con palabras sencillas y pulsa Enter.',
+    hero_chat: 'Haz una pregunta a tu modelo de chat local.',
+    ph_image: 'Una cabaña acogedora en la nieve al atardecer...',
+    ph_chat: 'Pregunta lo que quieras...',
+    img_chip: 'Imagen',
+    chat_chip: 'Chat',
+    sub_image: 'Generación local rápida de imágenes',
+    sub_chat_ready: 'Listo para conversar',
+    sub_chat_off: 'Inicia un servidor Strata local para chatear',
+    st_ready: 'Listo',
+    st_setup: 'Configuración necesaria',
+    st_connected: 'Conectado',
+    st_not_connected: 'No conectado',
+    mode_cross: 'Paralelo',
+    mode_split: 'Combinado',
+    mode_cross_desc: '2 tareas a la vez: GPU 0 chatea mientras GPU 1 crea imágenes',
+    mode_split_desc: 'Ambas GPUs juntas para 1 modelo grande (más VRAM)',
+    role_chat: 'Chat / LLM',
+    role_media: 'Imagen / Vídeo',
+    role_shared: 'Combinado (VRAM)'
+  }
+};
+
+let currentLang = 'en';
+function t(key) {
+  return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+}
+
+function gpuModeLabel(mode) {
+  const expert = document.body.classList.contains('expert');
+  const label = mode === 'cross' ? t('mode_cross') : t('mode_split');
+  return expert ? `${label} (${mode})` : label;
+}
+
+function applyLanguage(lang) {
+  currentLang = I18N[lang] ? lang : 'en';
+  try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) {}
+  const sel = document.getElementById('langSelect');
+  if (sel) sel.value = currentLang;
+  const setTxt = (id, key) => { const el = document.getElementById(id); if (el) el.textContent = t(key); };
+  setTxt('newSessionBtn', 'new_creation');
+  if (!activeSessionId) setTxt('topTitle', 'top_new');
+  setTxt('heroTitle', 'hero_title');
+  setTxt('pillImage', 'img_chip');
+  setTxt('pillChat', 'chat_chip');
+  const sbLabel = document.querySelector('.sb-label');
+  if (sbLabel) sbLabel.textContent = t('recent');
+  const expSpan = document.querySelector('#expertSwitch > span');
+  if (expSpan) expSpan.textContent = t('expert_mode');
+  const navMap = { models: 'models', tasks: 'tasks', monitor: 'monitor' };
+  const navIcon = { models: '\u25A3 ', tasks: '\u25F7 ', monitor: '\u25C9 ' };
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    const v = btn.dataset.view;
+    if (navMap[v]) btn.textContent = navIcon[v] + t(navMap[v]);
+  });
+  const pill = document.getElementById('gpuModePill');
+  if (pill) {
+    pill.textContent = gpuModeLabel(gpuMode);
+    pill.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
+  }
+  const mBtn = document.getElementById('monitorModeBtn');
+  if (mBtn) {
+    mBtn.textContent = gpuModeLabel(gpuMode);
+    mBtn.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
+  }
+  setTaskMode(taskMode);
+}
 
 let taskMode = 'image';
 let gpuMode = 'cross';
@@ -683,11 +828,11 @@ function updateModelSub() {
   if (taskMode === 'image') {
     document.getElementById('modelSub').textContent = expert
       ? 'Flux.2 Q4_0 · Media GPU'
-      : 'Fast local image generation';
+      : t('sub_image');
   } else {
     document.getElementById('modelSub').textContent = expert
       ? 'Strata HTTP bridge · LLM GPU'
-      : (modelState.strata ? 'Ready for conversation' : 'Connect a Strata server to chat');
+      : (modelState.strata ? t('sub_chat_ready') : t('sub_chat_off'));
   }
 }
 
@@ -701,13 +846,9 @@ function setTaskMode(m) {
   if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
 
   document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
-  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : 'Chat';
-  document.getElementById('heroSub').textContent = isImg
-    ? 'Describe an image in plain words and press Enter.'
-    : 'Ask a question to your local Strata model.';
-  document.getElementById('promptInput').placeholder = isImg
-    ? 'A cozy cabin in snowy mountains at sunset...'
-    : 'Ask anything...';
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : t('chat_chip');
+  document.getElementById('heroSub').textContent = isImg ? t('hero_image') : t('hero_chat');
+  document.getElementById('promptInput').placeholder = isImg ? t('ph_image') : t('ph_chat');
   updateModelSub();
   updateModelChip();
 }
@@ -715,10 +856,10 @@ function setTaskMode(m) {
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
   if (taskMode === 'image') {
-    chip.textContent = modelState.klein ? 'Ready' : 'Setup needed';
+    chip.textContent = modelState.klein ? t('st_ready') : t('st_setup');
     chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
   } else {
-    chip.textContent = modelState.strata ? 'Connected' : 'Not connected';
+    chip.textContent = modelState.strata ? t('st_connected') : t('st_not_connected');
     chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
   }
 }
@@ -945,10 +1086,12 @@ async function refreshGpus() {
     document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
     const pill = document.getElementById('gpuModePill');
-    pill.textContent = gpuMode;
+    pill.textContent = gpuModeLabel(gpuMode);
+    pill.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
     pill.className = 'pill ' + gpuMode + ' expert-only';
     const mBtn = document.getElementById('monitorModeBtn');
-    mBtn.textContent = 'Mode: ' + gpuMode;
+    mBtn.textContent = gpuModeLabel(gpuMode);
+    mBtn.title = gpuMode === 'cross' ? t('mode_cross_desc') : t('mode_split_desc');
     mBtn.className = 'pill ' + gpuMode;
 
     if (!data.gpus.length) {
@@ -966,7 +1109,7 @@ async function refreshGpus() {
     document.getElementById('gpuGrid').innerHTML = data.gpus.map(g => {
       const used = Math.max(0, g.total_vram_bytes - g.free_vram_bytes) + g.leased_vram_bytes;
       const pct = Math.min(100, (used / Math.max(1, g.total_vram_bytes)) * 100);
-      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? 'Chat / LLM' : 'Image / Video') : 'Shared / Split';
+      const role = (gpuMode === 'cross' && data.gpus.length >= 2) ? (g.index === 0 ? t('role_chat') : t('role_media')) : t('role_shared');
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <h3>GPU ${g.index} · ${role}</h3>
@@ -1096,6 +1239,7 @@ function bindEvents() {
   on('pillChat', 'click', () => setTaskMode('chat'));
   on('presetSelect', 'change', applyPreset);
   on('sendBtn', 'click', submitPrompt);
+  on('langSelect', 'change', e => applyLanguage(e.target.value));
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
     btn.addEventListener('click', () => showView(btn.dataset.view));
   });
@@ -1107,6 +1251,16 @@ function bindEvents() {
 
 bindEvents();
 loadState();
+let initLang = 'en';
+try {
+  const saved = localStorage.getItem(LANG_KEY);
+  if (saved && I18N[saved]) initLang = saved;
+  else {
+    const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+    if (I18N[nav]) initLang = nav;
+  }
+} catch (e) {}
+applyLanguage(initLang);
 refreshGpus();
 refreshModels();
 setInterval(refreshGpus, 3000);
