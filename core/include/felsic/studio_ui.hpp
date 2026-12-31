@@ -1,12 +1,12 @@
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
+// Auto-synced from desktop/ui/index.html (UTF-8 no BOM, daemon logo path /assets/felsic-logo.png).
 
 #pragma once
 
 namespace felsic::ui {
-
-inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
+inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -27,7 +27,6 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     --amber: #f59e0b;
     --green: #34d399;
     --red: #f87171;
-    --radius: 14px;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
@@ -39,8 +38,9 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
+  /* Expert-only visibility */
+  body:not(.expert) .expert-only { display: none !important; }
 
-  /* Sidebar */
   aside.sidebar {
     width: 248px;
     min-width: 248px;
@@ -56,7 +56,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     display: flex; align-items: center; justify-content: space-between;
     padding: 4px 6px 12px;
   }
-  .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; color: inherit; }
+  .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; color: inherit; cursor: pointer; }
   .brand img { width: 22px; height: 22px; border-radius: 5px; }
   .brand strong { font-size: 15px; font-weight: 600; letter-spacing: -0.2px; }
   .icon-btn {
@@ -115,6 +115,24 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
   .nav-item:hover { background: var(--surface); color: var(--text); }
   .nav-item.active { background: var(--surface); color: var(--text); }
 
+  /* Expert Mode Switch */
+  .expert-row {
+    display: flex; align-items: center; justify-content: space-between; width: 100%;
+    padding: 8px 10px; margin-top: 4px; border-radius: 8px; border: none; background: transparent;
+    font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; text-align: left;
+  }
+  .expert-row:hover { background: var(--surface); color: var(--text); }
+  .switch {
+    position: relative; width: 32px; height: 18px; background: #262c36;
+    border-radius: 99px; transition: background .2s ease; flex-shrink: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+    border-radius: 50%; background: var(--muted); transition: transform .2s ease, background .2s ease;
+  }
+  body.expert .switch { background: #1d4e66; }
+  body.expert .switch::after { transform: translateX(14px); background: var(--cyan); }
+
   /* Main Area */
   .main-wrap {
     flex: 1; display: flex; flex-direction: column; padding: 8px 8px 8px 0; min-width: 0;
@@ -129,13 +147,13 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     justify-content: space-between; padding: 0 16px; border-bottom: 1px solid #1b2028;
     gap: 12px;
   }
-  .tb-left, .tb-right { display: flex; align-items: center; gap: 10px; }
-  .tb-title { font-size: 13px; font-weight: 600; }
+  .tb-left, .tb-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .tb-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 4px 10px; border-radius: 99px; font-size: 12px;
     border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-    cursor: pointer;
+    cursor: pointer; flex-shrink: 0;
   }
   .pill:hover { color: var(--text); border-color: var(--border-strong); }
   .pill.cross { color: var(--cyan); border-color: #214a60; }
@@ -144,28 +162,21 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
   .view { flex: 1; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
   .hidden { display: none !important; }
 
-  /* Home / Unified Workspace */
   .center-stage {
     flex: 1; display: flex; flex-direction: column; align-items: center;
     justify-content: center; padding: 28px 20px 36px; gap: 10px;
   }
-  .center-stage.has-messages {
-    justify-content: flex-end; padding: 0;
-  }
-  .hero {
-    display: flex; flex-direction: column; align-items: center; text-align: center;
-    margin-bottom: 12px;
-  }
-  .hero img { width: 46px; height: 46px; border-radius: 10px; margin-bottom: 14px; }
+  .center-stage.has-messages { justify-content: flex-end; padding: 0; }
+  .hero { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 14px; }
+  .hero img { width: 48px; height: 48px; border-radius: 11px; margin-bottom: 14px; }
   .hero h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.5px; }
   .hero p { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
 
-  /* Conversation stream */
   .stream {
     flex: 1; width: 100%; max-width: 780px; margin: 0 auto;
     padding: 24px 20px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px;
   }
-  .turn { display: flex; flex-direction: column; gap: 6px; }
+  .turn { display: flex; flex-direction: column; gap: 8px; }
   .bubble-user {
     align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 14px;
     background: #1d2633; border: 1px solid #293546; font-size: 14px; line-height: 1.5; white-space: pre-wrap;
@@ -188,11 +199,10 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     margin-top: 8px; font-size: 12px; color: var(--muted); gap: 8px;
   }
   .media-loading {
-    height: 190px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 8px; background: #0f1217; border-radius: 8px; color: var(--muted); font-size: 13px;
   }
 
-  /* Unified Composer Card */
   .composer-outer { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 16px; }
   .center-stage.has-messages .composer-outer { max-width: 780px; padding: 8px 20px 16px; }
   .composer {
@@ -209,7 +219,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     background: #10141a; border: 1px solid var(--border);
     display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;
   }
-  .model-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .model-title { font-size: 13px; font-weight: 600; }
   .model-sub { font-size: 11px; color: var(--muted); }
   .top-actions { display: flex; align-items: center; gap: 8px; }
   .gear-btn {
@@ -224,7 +234,6 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
   .status-chip.ready { color: var(--green); border-color: #1f4d3b; background: #12261e; }
   .status-chip.off { color: var(--muted); }
 
-  /* Collapsible simple options drawer */
   .adv-drawer {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
     padding: 10px 14px; background: #13171d; border-bottom: 1px solid #202630;
@@ -252,7 +261,6 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
   }
   .chip:hover { color: var(--text); background: var(--surface-hover); }
-  .chip.active { background: #222936; color: var(--text); border-color: var(--border-strong); }
   .chip.img-active { background: #2b2214; color: var(--amber); border-color: #5b4319; }
   .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
   select.chip { appearance: none; padding-right: 12px; }
@@ -264,17 +272,15 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
   .send-btn:hover { opacity: 0.9; }
   .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-  .quick-links {
-    display: flex; align-items: center; justify-content: center; gap: 22px;
-    margin-top: 14px; flex-wrap: wrap;
+  .hint-line {
+    text-align: center; margin-top: 10px; font-size: 12px; color: var(--subtle);
   }
-  .quick-links button {
-    border: none; background: transparent; color: var(--muted); font-size: 12px;
-    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  .offline-banner {
+    margin: 12px auto 0; max-width: 680px; width: calc(100% - 32px);
+    padding: 10px 14px; border-radius: 10px; font-size: 13px;
+    background: #2b181b; border: 1px solid #59262c; color: #fca5a5; text-align: center;
   }
-  .quick-links button:hover { color: var(--text); }
 
-  /* Secondary Views (Monitor / Tasks / Models) */
   .page { max-width: 880px; width: 100%; margin: 0 auto; padding: 28px 24px; }
   .page h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
   .page p.desc { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
@@ -307,7 +313,7 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
 
 <aside class="sidebar" id="sidebar">
   <div class="sb-top">
-    <a class="brand" href="#" onclick="showView('home');return false;">
+    <a class="brand" href="#home" onclick="showView('home');return false;">
       <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
       <strong>Felsic</strong>
     </a>
@@ -317,21 +323,23 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
   <button class="new-btn" onclick="newSession()">+ New creation</button>
 
   <div class="sb-label">Recent</div>
-  <div class="sb-history" id="historyList">
-    <button class="hist-item active" onclick="showView('home')"><span class="t">New workspace</span><small>now</small></button>
-  </div>
+  <div class="sb-history" id="historyList"></div>
 
   <div class="sb-bottom">
-    <button class="status-card" onclick="showView('monitor')">
+    <button class="status-card expert-only" onclick="showView('monitor')">
       <div class="sc-title">
-        <span id="sbGpuTitle">Dual-GPU Ready</span>
+        <span id="sbGpuTitle">GPU Status</span>
         <span class="dot" id="sbDot"></span>
       </div>
-      <div class="sc-sub" id="sbGpuSub">Probing devices...</div>
+      <div class="sc-sub" id="sbGpuSub">Connecting...</div>
     </button>
     <button class="nav-item" data-view="models" onclick="showView('models')">&#9635; Models</button>
-    <button class="nav-item" data-view="tasks" onclick="showView('tasks')">&#9719; Tasks</button>
-    <button class="nav-item" data-view="monitor" onclick="showView('monitor')">&#9673; Monitor</button>
+    <button class="nav-item expert-only" data-view="tasks" onclick="showView('tasks')">&#9719; Tasks</button>
+    <button class="nav-item expert-only" data-view="monitor" onclick="showView('monitor')">&#9673; Monitor</button>
+    <button type="button" class="expert-row" id="expertSwitch" role="switch" aria-checked="false" onclick="toggleExpertMode()" title="Show or hide GPU routing, advanced sliders, and task logs">
+      <span>Expert mode</span>
+      <span class="switch" aria-hidden="true"></span>
+    </button>
   </div>
 </aside>
 
@@ -340,21 +348,22 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     <header class="topbar">
       <div class="tb-left">
         <button class="icon-btn" id="openSbBtn" style="display:none" onclick="toggleSidebar()">&#9776;</button>
-        <span class="tb-title" id="topTitle">New workspace</span>
-        <button class="pill" id="topModePill" onclick="cycleTaskMode()">Image &middot; Klein 9B</button>
+        <span class="tb-title" id="topTitle">New creation</span>
       </div>
       <div class="tb-right">
-        <button class="pill cross" id="gpuModePill" onclick="toggleGpuMode()" title="Switch between Cross (parallel LLM + Image) and Split (dual-GPU LLM)">cross</button>
+        <button class="pill cross expert-only" id="gpuModePill" onclick="toggleGpuMode()" title="Switch between Cross (parallel LLM + Image) and Split (dual-GPU)">cross</button>
       </div>
     </header>
 
     <!-- Main Unified Home / Stream View -->
     <div class="view" id="view-home">
+      <div class="offline-banner hidden" id="offlineBanner">Local engine (<code>felsicd</code>) is not reachable on <code>127.0.0.1:8090</code>. Restart Felsic Studio to reconnect.</div>
+
       <div class="center-stage" id="centerStage">
         <div class="hero" id="hero">
           <img src="/assets/felsic-logo.png" alt="Felsic" onerror="this.style.display='none'" />
-          <h1>What are we creating?</h1>
-          <p>Type a prompt to generate an image, or switch to Chat in one click.</p>
+          <h1>What do you want to create?</h1>
+          <p id="heroSub">Describe an image in plain words and press Enter.</p>
         </div>
 
         <div class="stream hidden" id="stream"></div>
@@ -366,50 +375,55 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
                 <div class="model-badge" id="modelIcon">&#10022;</div>
                 <div>
                   <div class="model-title" id="modelTitle">Klein 9B</div>
-                  <div class="model-sub" id="modelSub">Flux.2 Q4_0 &middot; Media GPU</div>
+                  <div class="model-sub" id="modelSub">Fast local image generation</div>
                 </div>
               </div>
               <div class="top-actions">
-                <button class="gear-btn" id="advBtn" title="More options" onclick="toggleAdv()">&#9881;</button>
-                <span class="status-chip ready" id="modelStatus">Ready</span>
+                <button class="gear-btn expert-only" id="advBtn" title="Advanced image options" onclick="toggleAdv()">&#9881;</button>
+                <span class="status-chip off" id="modelStatus">Checking…</span>
               </div>
             </div>
 
-            <div class="adv-drawer hidden" id="advDrawer">
+            <div class="adv-drawer hidden expert-only" id="advDrawer">
               <div><label>Width</label><input id="optW" type="number" value="512" step="64" min="256" max="1536" /></div>
               <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
               <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
               <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
             </div>
 
-            <textarea id="promptInput" rows="2" placeholder="Describe the image you want to create..." onkeydown="onComposerKey(event)"></textarea>
+            <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..." onkeydown="onComposerKey(event)"></textarea>
 
             <div class="composer-bot">
               <div class="mode-pills">
                 <button class="chip img-active" id="pillImage" onclick="setTaskMode('image')">Image</button>
                 <button class="chip" id="pillChat" onclick="setTaskMode('chat')">Chat</button>
-                <select class="chip" id="presetSelect" onchange="applyPreset()" title="Size preset">
-                  <option value="512x512">Square (512)</option>
-                  <option value="768x768">Square (768)</option>
-                  <option value="1024x1024">Square (1024)</option>
+                <select class="chip" id="presetSelect" onchange="applyPreset()" title="Image format">
+                  <option value="512x512">Square (Fast)</option>
+                  <option value="768x768">Square (Sharp)</option>
+                  <option value="1024x1024">Square (HD)</option>
                   <option value="832x512">Landscape</option>
                   <option value="512x832">Portrait</option>
                 </select>
               </div>
-              <button class="send-btn" id="sendBtn" title="Run" onclick="submitPrompt()">&#8593;</button>
+              <button class="send-btn" id="sendBtn" title="Send" onclick="submitPrompt()">&#8593;</button>
             </div>
           </div>
 
-          <div class="quick-links" id="quickLinks">
-            <button onclick="showView('models')">&#9635; Models</button>
-            <button onclick="showView('tasks')">&#9719; History</button>
-            <button onclick="showView('monitor')">&#9673; GPU Monitor</button>
-          </div>
+          <div class="hint-line" id="hintLine">100% local on your GPU &middot; Toggle <strong>Expert mode</strong> in the sidebar for VRAM &amp; Dual-GPU controls.</div>
         </div>
       </div>
     </div>
 
-    <!-- Monitor View -->
+    <!-- Models View (simple, honest, real backend status only) -->
+    <div class="view hidden" id="view-models">
+      <div class="page">
+        <h2>Models</h2>
+        <p class="desc">Live status of local models detected by Felsic on this computer.</p>
+        <div class="card-grid" id="modelsGrid"></div>
+      </div>
+    </div>
+
+    <!-- Monitor View (Expert Mode) -->
     <div class="view hidden" id="view-monitor">
       <div class="page">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px">
@@ -423,20 +437,11 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
       </div>
     </div>
 
-    <!-- Models View -->
-    <div class="view hidden" id="view-models">
-      <div class="page">
-        <h2>Models</h2>
-        <p class="desc">Backends detected by <code>felsicd</code> on this machine.</p>
-        <div class="card-grid" id="modelsGrid"></div>
-      </div>
-    </div>
-
-    <!-- Tasks View -->
+    <!-- Tasks View (Expert Mode) -->
     <div class="view hidden" id="view-tasks">
       <div class="page">
         <h2>Tasks</h2>
-        <p class="desc">Recent image and chat requests handled by the unified scheduler.</p>
+        <p class="desc">Job history handled by the unified local scheduler.</p>
         <div class="card" style="padding:6px 14px;overflow-x:auto">
           <table>
             <thead><tr><th>ID</th><th>Type</th><th>Model</th><th>GPU</th><th>Status</th><th>Time</th><th>Details</th></tr></thead>
@@ -447,17 +452,56 @@ inline constexpr const char* kStudioHtml = R"HTML(<!doctype html>
     </div>
 
     <footer class="attr">
-      <span><strong>Felsic</strong> v0.1.0 &copy; 2026 cobra91 &middot; AGPL-3.0 + Sec. 7(b) &middot; Kernels: Source-Available</span>
-      <span>Upstream LLM Engine: <strong>Strata</strong> (MIT) &copy; 2026 Niko1221 &amp; contributors</span>
+      <span><strong>Felsic</strong> v0.1.0 &copy; 2026 cobra91 &middot; AGPL-3.0 + Sec. 7(b)</span>
+      <span>Upstream LLM Engine: <strong>Strata</strong> (MIT) &copy; 2026 Niko1221</span>
     </footer>
   </div>
 </div>
 
 <script>
+const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
+const STORE_KEY = 'felsic_studio_sessions_v1';
+const EXPERT_KEY = 'felsic_studio_expert_v1';
+
 let taskMode = 'image';
 let gpuMode = 'cross';
 let modelState = { strata: false, klein: false };
-let hasMessages = false;
+let sessions = [];
+let activeSessionId = null;
+let activeView = 'home';
+
+function loadState() {
+  let expert = false;
+  try { expert = localStorage.getItem(EXPERT_KEY) === '1'; } catch (e) {}
+  document.body.classList.toggle('expert', expert);
+  const sw = document.getElementById('expertSwitch');
+  if (sw) sw.setAttribute('aria-checked', expert ? 'true' : 'false');
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+    sessions = Array.isArray(raw)
+      ? raw.filter(s => s && typeof s.id === 'string' && typeof s.title === 'string' && Array.isArray(s.turns))
+      : [];
+  } catch (e) { sessions = []; }
+  renderHistory();
+}
+
+function saveSessions() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(sessions.slice(0, 30))); } catch (e) {}
+}
+
+function toggleExpertMode() {
+  const on = !document.body.classList.contains('expert');
+  document.body.classList.toggle('expert', on);
+  const sw = document.getElementById('expertSwitch');
+  if (sw) sw.setAttribute('aria-checked', on ? 'true' : 'false');
+  try { localStorage.setItem(EXPERT_KEY, on ? '1' : '0'); } catch (e) {}
+  if (!on) {
+    document.getElementById('advDrawer').classList.add('hidden');
+    document.getElementById('advBtn').classList.remove('open');
+    if (activeView === 'monitor' || activeView === 'tasks') showView('home');
+  }
+  updateModelSub();
+}
 
 function toggleSidebar() {
   const sb = document.getElementById('sidebar');
@@ -467,7 +511,8 @@ function toggleSidebar() {
 }
 
 function showView(name) {
-  ['home','monitor','models','tasks'].forEach(v => {
+  activeView = name;
+  ['home','models','monitor','tasks'].forEach(v => {
     document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
   });
   document.querySelectorAll('.nav-item').forEach(b => {
@@ -478,16 +523,154 @@ function showView(name) {
   if (name === 'monitor') refreshGpus();
 }
 
+function renderHistory() {
+  const list = document.getElementById('historyList');
+  list.innerHTML = '';
+  if (!sessions.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'padding:8px 10px;font-size:12px;color:var(--subtle)';
+    empty.textContent = 'No creations yet';
+    list.appendChild(empty);
+    return;
+  }
+  sessions.forEach(s => {
+    const btn = document.createElement('button');
+    btn.className = 'hist-item' + (s.id === activeSessionId ? ' active' : '');
+    btn.type = 'button';
+    btn.addEventListener('click', () => openSession(s.id));
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 't';
+    titleSpan.textContent = s.title;
+    const countEl = document.createElement('small');
+    countEl.textContent = String(s.turns ? s.turns.length : 0);
+    btn.appendChild(titleSpan);
+    btn.appendChild(countEl);
+    list.appendChild(btn);
+  });
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function safeOutputUrl(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.startsWith('/v1/outputs/')) return null;
+  if (rawPath.includes('..') || rawPath.includes('\\')) return null;
+  return API_BASE + rawPath;
+}
+
+async function downloadPng(fullUrl, filename) {
+  try {
+    const res = await fetch(fullUrl);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename || 'felsic-image.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  } catch (e) {
+    window.open(fullUrl, '_blank', 'noopener');
+  }
+}
+
 function newSession() {
-  hasMessages = false;
+  activeSessionId = null;
   document.getElementById('stream').innerHTML = '';
   document.getElementById('stream').classList.add('hidden');
   document.getElementById('hero').classList.remove('hidden');
-  document.getElementById('quickLinks').classList.remove('hidden');
+  document.getElementById('hintLine').classList.remove('hidden');
   document.getElementById('centerStage').classList.remove('has-messages');
-  document.getElementById('topTitle').textContent = 'New workspace';
+  document.getElementById('topTitle').textContent = 'New creation';
   document.getElementById('promptInput').value = '';
+  renderHistory();
   showView('home');
+}
+
+function openSession(id) {
+  const s = sessions.find(x => x.id === id);
+  if (!s) return;
+  activeSessionId = id;
+  const stream = document.getElementById('stream');
+  stream.innerHTML = '';
+  document.getElementById('hero').classList.add('hidden');
+  document.getElementById('hintLine').classList.add('hidden');
+  stream.classList.remove('hidden');
+  document.getElementById('centerStage').classList.add('has-messages');
+  document.getElementById('topTitle').textContent = s.title;
+
+  (s.turns || []).forEach(t => {
+    if (!t || typeof t !== 'object') return;
+    const el = document.createElement('div');
+    el.className = 'turn';
+    const u = document.createElement('div');
+    u.className = 'bubble-user';
+    u.textContent = typeof t.prompt === 'string' ? t.prompt : '';
+    el.appendChild(u);
+
+    let rendered = false;
+    if (t.kind === 'image' && t.output_url) {
+      const fullUrl = safeOutputUrl(t.output_url);
+      if (fullUrl) {
+        const card = document.createElement('div');
+        card.className = 'media-card';
+        const img = document.createElement('img');
+        img.src = fullUrl;
+        img.alt = 'Generated image';
+        const metaRow = document.createElement('div');
+        metaRow.className = 'media-meta';
+        const labelSpan = document.createElement('span');
+        const elapsed = Number(t.elapsed_ms);
+        labelSpan.textContent = (Number.isFinite(elapsed) && elapsed > 0)
+          ? `Klein 9B · ${(elapsed / 1000).toFixed(1)}s`
+          : 'Klein 9B';
+        const dl = document.createElement('a');
+        dl.href = fullUrl;
+        dl.download = 'felsic-image.png';
+        dl.style.cssText = 'color:var(--cyan);text-decoration:none';
+        dl.textContent = 'Save PNG';
+        dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
+        metaRow.appendChild(labelSpan);
+        metaRow.appendChild(dl);
+        card.appendChild(img);
+        card.appendChild(metaRow);
+        el.appendChild(card);
+        rendered = true;
+      }
+    } else if (t.kind === 'chat' && t.reply) {
+      const b = document.createElement('div');
+      b.className = t.error ? 'bubble-err' : 'bubble-bot';
+      b.textContent = t.reply;
+      el.appendChild(b);
+      rendered = true;
+    }
+
+    if (!rendered) {
+      const b = document.createElement('div');
+      b.className = 'bubble-err';
+      b.textContent = t.error || (t.kind === 'image' ? 'Image unavailable or render interrupted.' : 'No reply saved for this turn.');
+      el.appendChild(b);
+    }
+    stream.appendChild(el);
+  });
+  stream.scrollTop = stream.scrollHeight;
+  renderHistory();
+  showView('home');
+}
+
+function getOrCreateSession(firstPrompt) {
+  let s = sessions.find(x => x.id === activeSessionId);
+  if (!s) {
+    const shortTitle = firstPrompt.slice(0, 32) + (firstPrompt.length > 32 ? '…' : '');
+    s = { id: 's_' + Date.now(), title: shortTitle, turns: [] };
+    sessions.unshift(s);
+    activeSessionId = s.id;
+    document.getElementById('topTitle').textContent = shortTitle;
+  }
+  return s;
 }
 
 function toggleAdv() {
@@ -503,6 +686,19 @@ function applyPreset() {
   document.getElementById('optH').value = h;
 }
 
+function updateModelSub() {
+  const expert = document.body.classList.contains('expert');
+  if (taskMode === 'image') {
+    document.getElementById('modelSub').textContent = expert
+      ? 'Flux.2 Q4_0 · Media GPU'
+      : 'Fast local image generation';
+  } else {
+    document.getElementById('modelSub').textContent = expert
+      ? 'Strata HTTP bridge · LLM GPU'
+      : (modelState.strata ? 'Ready for conversation' : 'Connect a Strata server to chat');
+  }
+}
+
 function setTaskMode(m) {
   taskMode = m;
   const isImg = m === 'image';
@@ -513,37 +709,25 @@ function setTaskMode(m) {
   if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
 
   document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
-  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : 'Strata LLM';
-  document.getElementById('modelSub').textContent = isImg ? 'Flux.2 Q4_0 · Media GPU' : 'Local OpenAI-compatible bridge · GPU 0';
-  document.getElementById('topModePill').textContent = isImg ? 'Image · Klein 9B' : 'Chat · Strata';
+  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : 'Chat';
+  document.getElementById('heroSub').textContent = isImg
+    ? 'Describe an image in plain words and press Enter.'
+    : 'Ask a question to your local Strata model.';
   document.getElementById('promptInput').placeholder = isImg
-    ? 'Describe the image you want to create...'
-    : 'You can write your question now...';
+    ? 'A cozy cabin in snowy mountains at sunset...'
+    : 'Ask anything...';
+  updateModelSub();
   updateModelChip();
 }
-
-function cycleTaskMode() { setTaskMode(taskMode === 'image' ? 'chat' : 'image'); }
 
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
   if (taskMode === 'image') {
-    chip.textContent = modelState.klein ? 'Ready' : 'Not configured';
+    chip.textContent = modelState.klein ? 'Ready' : 'Setup needed';
     chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
   } else {
-    chip.textContent = modelState.strata ? 'Connected' : 'Unattached';
+    chip.textContent = modelState.strata ? 'Connected' : 'Not connected';
     chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
-  }
-}
-
-function ensureStreamMode(firstPrompt) {
-  if (!hasMessages) {
-    hasMessages = true;
-    document.getElementById('hero').classList.add('hidden');
-    document.getElementById('quickLinks').classList.add('hidden');
-    document.getElementById('stream').classList.remove('hidden');
-    document.getElementById('centerStage').classList.add('has-messages');
-    const shortTitle = firstPrompt.slice(0, 34) + (firstPrompt.length > 34 ? '…' : '');
-    document.getElementById('topTitle').textContent = shortTitle;
   }
 }
 
@@ -561,30 +745,40 @@ async function submitPrompt() {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
-  ensureStreamMode(text);
 
+  const s = getOrCreateSession(text);
+  document.getElementById('hero').classList.add('hidden');
+  document.getElementById('hintLine').classList.add('hidden');
   const stream = document.getElementById('stream');
-  const turn = document.createElement('div');
-  turn.className = 'turn';
+  stream.classList.remove('hidden');
+  document.getElementById('centerStage').classList.add('has-messages');
+
+  const turnEl = document.createElement('div');
+  turnEl.className = 'turn';
   const u = document.createElement('div');
   u.className = 'bubble-user';
   u.textContent = text;
-  turn.appendChild(u);
-  stream.appendChild(turn);
+  turnEl.appendChild(u);
+  stream.appendChild(turnEl);
   stream.scrollTop = stream.scrollHeight;
 
   if (taskMode === 'image') {
-    await runImageTurn(turn, text);
+    await runImageTurn(s, turnEl, text);
   } else {
-    await runChatTurn(turn, text);
+    await runChatTurn(s, turnEl, text);
   }
+  renderHistory();
 }
 
-async function runImageTurn(turn, prompt) {
+async function runImageTurn(session, turnEl, prompt) {
+  const record = { kind: 'image', prompt };
+  session.turns.push(record);
+  saveSessions();
+
   const card = document.createElement('div');
   card.className = 'media-card';
-  card.innerHTML = `<div class="media-loading"><span>Sending to Media GPU...</span></div>`;
-  turn.appendChild(card);
+  card.innerHTML = `<div class="media-loading"><span>Creating your image…</span></div>`;
+  turnEl.appendChild(card);
 
   const payload = {
     model: 'klein-9b',
@@ -594,76 +788,173 @@ async function runImageTurn(turn, prompt) {
     steps: parseInt(document.getElementById('optSteps').value, 10) || 4,
     seed: parseInt(document.getElementById('optSeed').value, 10) || 42
   };
-  const r = await fetch('/v1/images/generations', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
-  });
-  const job = await r.json();
+
+  let r, job;
+  try {
+    r = await fetch(API_BASE + '/v1/images/generations', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    job = await r.json();
+  } catch (e) {
+    record.error = 'Local engine unreachable.';
+    saveSessions();
+    const errEl = document.createElement('div');
+    errEl.className = 'bubble-err';
+    errEl.textContent = record.error;
+    card.replaceWith(errEl);
+    return;
+  }
+
   if (!r.ok) {
-    card.outerHTML = `<div class="bubble-err">${(job.message || job.error || 'Request rejected')}</div>`;
+    const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
+      ? 'Dual-GPU Split mode is active. Switch to Cross mode in Expert mode to generate images.'
+      : (job.message || job.error || 'Could not start generation.');
+    record.error = friendly;
+    saveSessions();
+    const errEl = document.createElement('div');
+    errEl.className = 'bubble-err';
+    errEl.textContent = friendly;
+    card.replaceWith(errEl);
     return;
   }
 
   const stream = document.getElementById('stream');
-  card.innerHTML = `<div class="media-loading"><span>Rendering on GPU ${job.gpu_index}...</span><small style="color:var(--subtle)">Klein 9B &middot; Job #${job.id}</small></div>`;
-  stream.scrollTop = stream.scrollHeight;
-
+  let pollFailures = 0;
+  const maxPollFailures = 10;
   const timer = setInterval(async () => {
-    const jr = await fetch('/v1/jobs/' + job.id);
-    const j = await jr.json();
-    refreshGpus();
-    if (j.status === 'completed') {
-      clearInterval(timer);
-      const sec = (j.elapsed_ms / 1000).toFixed(2);
-      card.innerHTML = `<img src="${j.output_url}?t=${Date.now()}" alt="Generated image" />
-        <div class="media-meta"><span>Klein 9B &middot; GPU ${j.gpu_index} &middot; ${sec}s</span>
-        <a href="${j.output_url}" download style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
-      stream.scrollTop = stream.scrollHeight;
-    } else if (j.status === 'failed' || j.status === 'rejected') {
-      clearInterval(timer);
-      card.outerHTML = `<div class="bubble-err">${j.message}</div>`;
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs/' + job.id);
+      if (!jr.ok) throw new Error('HTTP ' + jr.status);
+      const j = await jr.json();
+      pollFailures = 0;
+      if (j.status === 'completed') {
+        clearInterval(timer);
+        record.output_url = j.output_url;
+        record.elapsed_ms = j.elapsed_ms;
+        saveSessions();
+        const fullUrl = safeOutputUrl(j.output_url);
+        if (fullUrl) {
+          const safeUrl = escapeHtml(fullUrl);
+          const expert = document.body.classList.contains('expert');
+          const elapsed = Number(j.elapsed_ms);
+          const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
+          const label = expert
+            ? (timeStr ? `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)}`)
+            : (timeStr ? `Done in ${timeStr}` : 'Done');
+          card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
+            <div class="media-meta"><span>${label}</span>
+            <a href="${safeUrl}" download="felsic-image.png" style="color:var(--cyan);text-decoration:none">Save PNG</a></div>`;
+          const dlLink = card.querySelector('a[download]');
+          if (dlLink) dlLink.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
+        } else {
+          const errEl = document.createElement('div');
+          errEl.className = 'bubble-err';
+          errEl.textContent = 'Invalid output path returned by daemon.';
+          card.replaceWith(errEl);
+        }
+        stream.scrollTop = stream.scrollHeight;
+        refreshGpus();
+      } else if (j.status === 'failed' || j.status === 'rejected') {
+        clearInterval(timer);
+        record.error = j.message || 'Generation failed.';
+        saveSessions();
+        const errEl = document.createElement('div');
+        errEl.className = 'bubble-err';
+        errEl.textContent = record.error;
+        card.replaceWith(errEl);
+        refreshGpus();
+      }
+    } catch (e) {
+      pollFailures += 1;
+      if (pollFailures >= maxPollFailures) {
+        clearInterval(timer);
+        record.error = 'Lost connection to local engine while rendering.';
+        saveSessions();
+        const errEl = document.createElement('div');
+        errEl.className = 'bubble-err';
+        errEl.textContent = record.error;
+        card.replaceWith(errEl);
+      }
     }
-  }, 900);
+  }, 850);
 }
 
-async function runChatTurn(turn, text) {
+async function runChatTurn(session, turnEl, text) {
+  const record = { kind: 'chat', prompt: text };
+  session.turns.push(record);
+
   const b = document.createElement('div');
   b.className = 'bubble-bot';
   b.style.color = 'var(--muted)';
-  b.textContent = 'Thinking...';
-  turn.appendChild(b);
+  b.textContent = 'Thinking…';
+  turnEl.appendChild(b);
 
-  const r = await fetch('/v1/chat/completions', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ model: 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
-  });
-  const txt = await r.text();
-  if (!r.ok) {
-    let msg = txt;
-    try { const j = JSON.parse(txt); msg = (j.error || 'Error') + (j.hint ? ' — ' + j.hint : ''); } catch (e) {}
+  try {
+    const r = await fetch(API_BASE + '/v1/chat/completions', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ model: 'strata-llm', stream: false, messages: [{role:'user', content:text}] })
+    });
+    if (r.ok && !modelState.strata) {
+      modelState.strata = true;
+      updateModelSub();
+      updateModelChip();
+    } else if (r.status === 503 && modelState.strata) {
+      modelState.strata = false;
+      updateModelSub();
+      updateModelChip();
+    }
+    const txt = await r.text();
+    if (!r.ok) {
+      let friendly = 'Request failed (HTTP ' + r.status + ').';
+      try {
+        const j = JSON.parse(txt);
+        if (j && j.error) {
+          const errStr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
+          friendly = errStr + (j.hint ? ' — ' + j.hint : '');
+        }
+      } catch (e) {
+        if (txt && txt.trim()) friendly = txt.slice(0, 240);
+      }
+      b.className = 'bubble-err';
+      b.style.color = '';
+      b.textContent = friendly;
+      record.error = friendly;
+    } else {
+      b.style.color = '';
+      let reply = txt;
+      try {
+        const j = JSON.parse(txt);
+        const rawContent = j && j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : null;
+        if (typeof rawContent === 'string') {
+          reply = rawContent;
+        } else if (Array.isArray(rawContent)) {
+          reply = rawContent.map(p => (p && typeof p.text === 'string') ? p.text : '').filter(Boolean).join('\n') || JSON.stringify(rawContent);
+        } else if (rawContent !== null && rawContent !== undefined) {
+          reply = JSON.stringify(rawContent);
+        }
+      } catch (e) {}
+      b.textContent = reply;
+      record.reply = reply;
+    }
+  } catch (e) {
     b.className = 'bubble-err';
     b.style.color = '';
-    b.textContent = msg;
-    return;
+    b.textContent = 'Local engine unreachable.';
+    record.error = b.textContent;
   }
-  b.style.color = '';
-  try {
-    const j = JSON.parse(txt);
-    b.textContent = (j.choices && j.choices[0] && j.choices[0].message) ? j.choices[0].message.content : txt;
-  } catch (e) {
-    b.textContent = txt;
-  }
+  saveSessions();
   document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
 }
 
 async function refreshGpus() {
   try {
-    const r = await fetch('/v1/system/gpus');
+    const r = await fetch(API_BASE + '/v1/system/gpus');
     const data = await r.json();
+    document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
     const pill = document.getElementById('gpuModePill');
     pill.textContent = gpuMode;
-    pill.className = 'pill ' + gpuMode;
+    pill.className = 'pill ' + gpuMode + ' expert-only';
     const mBtn = document.getElementById('monitorModeBtn');
     mBtn.textContent = 'Mode: ' + gpuMode;
     mBtn.className = 'pill ' + gpuMode;
@@ -689,7 +980,7 @@ async function refreshGpus() {
           <h3>GPU ${g.index} · ${role}</h3>
           <span class="badge">${fmtGiB(g.free_vram_bytes)} free</span>
         </div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px">${g.name}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${escapeHtml(g.name)}</div>
         <div class="vram-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
         <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--subtle)">
           <span>Total: ${fmtGiB(g.total_vram_bytes)}</span>
@@ -697,12 +988,14 @@ async function refreshGpus() {
         </div>
       </div>`;
     }).join('');
-  } catch (e) {}
+  } catch (e) {
+    document.getElementById('offlineBanner').classList.remove('hidden');
+  }
 }
 
 async function toggleGpuMode() {
   const next = gpuMode === 'cross' ? 'split' : 'cross';
-  await fetch('/v1/system/mode', {
+  await fetch(API_BASE + '/v1/system/mode', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode: next})
   });
   refreshGpus();
@@ -710,45 +1003,94 @@ async function toggleGpuMode() {
 
 async function refreshModels() {
   try {
-    const r = await fetch('/v1/models');
+    const r = await fetch(API_BASE + '/v1/models');
     const data = await r.json();
-    modelState.strata = data.data[0].status === 'attached';
-    modelState.klein = data.data[1].status === 'ready';
+    const list = Array.isArray(data.data) ? data.data : [];
+    const strataEntry = list.find(m => m && m.id === 'strata-llm');
+    const kleinEntry = list.find(m => m && m.id === 'klein-9b');
+    modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
+    modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
+    updateModelSub();
     updateModelChip();
-    document.getElementById('modelsGrid').innerHTML = data.data.map(m => {
+
+    const labels = {
+      'strata-llm': { title: 'Strata Chat LLM', desc: modelState.strata ? 'Connected and ready to chat.' : 'Not connected yet. Launch with --strata-url to enable chat.' },
+      'klein-9b': { title: 'Klein 9B (Image)', desc: modelState.klein ? 'Ready to generate images locally.' : 'Configure sd-cli and Klein 9B model paths.' },
+      'h3': { title: 'H3 (Video)', desc: 'Planned in a future release (Issue #7).' }
+    };
+    document.getElementById('modelsGrid').innerHTML = list.map(m => {
       const ok = (m.status === 'ready' || m.status === 'attached');
+      const info = labels[m.id] || { title: m.id, desc: m.kind };
+      const pillLabel = ok ? 'Ready' : (m.status === 'planned_phase4' ? 'Coming soon' : 'Not connected');
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <h3>${m.id}</h3>
-          <span class="badge ${ok ? 'completed' : ''}">${m.status}</span>
+          <h3>${escapeHtml(info.title)}</h3>
+          <span class="badge ${ok ? 'completed' : ''}">${pillLabel}</span>
         </div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">Type: ${m.kind}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(info.desc)}</div>
       </div>`;
     }).join('');
   } catch (e) {}
 }
 
 async function refreshTasks() {
-  const r = await fetch('/v1/jobs');
-  const data = await r.json();
-  const body = document.getElementById('tasksBody');
-  if (!data.jobs.length) {
-    body.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">No tasks yet.</td></tr>';
-    return;
-  }
-  body.innerHTML = data.jobs.slice().reverse().map(j =>
-    `<tr><td>#${j.id}</td><td>${j.kind}</td><td>${j.model_id}</td><td>${j.gpu_index}</td>` +
-    `<td><span class="badge ${j.status}">${j.status}</span></td>` +
-    `<td>${j.elapsed_ms ? (j.elapsed_ms/1000).toFixed(2)+'s' : '—'}</td><td>${j.message}</td></tr>`
-  ).join('');
+  try {
+    const r = await fetch(API_BASE + '/v1/jobs');
+    const data = await r.json();
+    const body = document.getElementById('tasksBody');
+    body.innerHTML = '';
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    if (!jobs.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.style.color = 'var(--muted)';
+      td.textContent = 'No tasks yet.';
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    jobs.slice().reverse().forEach(j => {
+      const tr = document.createElement('tr');
+      const cells = [
+        '#' + (j.id ?? ''),
+        String(j.kind ?? ''),
+        String(j.model_id ?? ''),
+        String(j.gpu_index ?? ''),
+      ];
+      cells.forEach(val => {
+        const td = document.createElement('td');
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+      const tdStatus = document.createElement('td');
+      const badge = document.createElement('span');
+      const st = String(j.status ?? 'unknown');
+      badge.className = 'badge ' + st.replace(/[^a-z_-]/gi, '');
+      badge.textContent = st;
+      tdStatus.appendChild(badge);
+      tr.appendChild(tdStatus);
+
+      const tdTime = document.createElement('td');
+      const ms = Number(j.elapsed_ms);
+      tdTime.textContent = (Number.isFinite(ms) && ms > 0) ? (ms / 1000).toFixed(2) + 's' : '—';
+      tr.appendChild(tdTime);
+
+      const tdMsg = document.createElement('td');
+      tdMsg.textContent = String(j.message ?? '');
+      tr.appendChild(tdMsg);
+
+      body.appendChild(tr);
+    });
+  } catch (e) {}
 }
 
+loadState();
 refreshGpus();
 refreshModels();
 setInterval(refreshGpus, 3000);
 </script>
 </body>
 </html>
-)HTML";
-
+)FELSIC_UI";
 } // namespace felsic::ui
