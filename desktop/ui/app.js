@@ -979,7 +979,7 @@ async function runChatTurn(session, turnEl, text) {
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ model: modelToSend, stream: false, messages: [{role:'user', content:msgContent}] })
+      body: JSON.stringify({ model: modelToSend, stream: true, messages: [{role:'user', content:msgContent}] })
     });
     if (r.ok && !modelState.strata) {
       modelState.strata = true;
@@ -989,6 +989,59 @@ async function runChatTurn(session, turnEl, text) {
       modelState.strata = false;
       updateModelSub();
       updateModelChip();
+    }
+    const ctype = (r.headers.get('content-type') || '').toLowerCase();
+    if (r.ok && ctype.includes('text/event-stream') && r.body && r.body.getReader) {
+      b.style.color = '';
+      b.textContent = '';
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      let fullReply = '';
+      let streamErr = '';
+      const streamEl = document.getElementById('stream');
+      const processSseLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        try {
+          const j = JSON.parse(payload);
+          if (j && j.error) {
+            streamErr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
+            return;
+          }
+          const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
+          if (delta && typeof delta.content === 'string' && delta.content) {
+            fullReply += delta.content;
+            b.textContent = fullReply;
+            if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+          }
+        } catch (e) {}
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const rawLine of lines) processSseLine(rawLine);
+      }
+      if (buf.trim()) processSseLine(buf);
+      if (streamErr && !fullReply) {
+        record.error = streamErr;
+        b.className = 'bubble-err';
+        b.textContent = streamErr;
+      } else if (!fullReply) {
+        record.error = 'Empty streaming response.';
+        b.className = 'bubble-err';
+        b.textContent = record.error;
+      } else {
+        record.reply = fullReply;
+      }
+      saveSessions();
+      if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+      return;
     }
     const txt = await r.text();
     if (!r.ok) {

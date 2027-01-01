@@ -697,9 +697,63 @@ bool HttpServer::run() {
         const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
 
         const std::string auth_header = parse_header_value(header_block, "authorization");
-        const HttpResponse resp = handle_request(method, path, body, auth_header);
-        const std::string wire = build_http_response(resp.status, resp.status_text, resp.content_type, resp.body);
-        send_all(cs, wire);
+        // True SSE streaming pass-through for /v1/chat/completions (prevents proxy timeouts like Cloudflare 524).
+        const bool is_chat_post = (method == "POST" && path == "/v1/chat/completions");
+        const bool wants_chat_stream =
+            is_chat_post &&
+            (body.find("\"stream\":true") != std::string::npos ||
+             body.find("\"stream\": true") != std::string::npos ||
+             body.find("\"stream\" : true") != std::string::npos);
+        const std::string msg_content = is_chat_post ? json::get_string(body, "content", "") : "";
+        const bool is_media_cc =
+            (msg_content.rfind("/image ", 0) == 0 || msg_content.rfind("/h3-image ", 0) == 0 ||
+             msg_content.rfind("/video ", 0) == 0 || msg_content.rfind("/h3-video ", 0) == 0);
+        if (wants_chat_stream && !is_media_cc && check_bearer_auth(cfg_.api_token, auth_header) && strata_.is_attached()) {
+          const std::string model = json::get_string(body, "model", "strata-llm");
+          const JobRecord rec = sched_.submit({0, JobKind::Chat, model, body});
+          if (rec.status != JobStatus::Rejected) {
+            sched_.update_job(rec.id, JobStatus::Running, "streaming_from_strata");
+          }
+          bool headers_sent = false;
+          int st_code = 502;
+          std::string st_err;
+          const bool ok = strata_.forward_chat_completion_stream(
+              body,
+              [&](int code, const std::string& ctype) -> bool {
+                headers_sent = true;
+                std::string safe_ctype = ctype;
+                for (unsigned char c : safe_ctype) {
+                  if (c < 0x20u || c == 0x7Fu) { safe_ctype = "text/event-stream; charset=utf-8"; break; }
+                }
+                std::ostringstream hs;
+                hs << "HTTP/1.1 " << code << " " << status_text_for(code) << "\r\n"
+                   << "Content-Type: " << safe_ctype << "\r\n"
+                   << "Cache-Control: no-cache\r\n"
+                   << "X-Accel-Buffering: no\r\n"
+                   << "Access-Control-Allow-Origin: *\r\n"
+                   << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                   << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+                   << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n"
+                   << "Connection: close\r\n\r\n";
+                return send_all(cs, hs.str());
+              },
+              [&](const char* data, size_t len) -> bool {
+                return send_all(cs, std::string(data, len));
+              },
+              st_code, st_err);
+          if (rec.status != JobStatus::Rejected) {
+            sched_.update_job(rec.id, ok ? JobStatus::Completed : JobStatus::Failed,
+                              ok ? "strata_stream_completed" : (st_err.empty() ? "strata_stream_error" : st_err));
+          }
+          if (!headers_sent) {
+            const std::string err_body = "{\"error\":\"" + json::escape(st_err.empty() ? "strata_stream_failed" : st_err) + "\"}";
+            send_all(cs, build_http_response(st_code, status_text_for(st_code), "application/json", err_body));
+          }
+        } else {
+          const HttpResponse resp = handle_request(method, path, body, auth_header);
+          const std::string wire = build_http_response(resp.status, resp.status_text, resp.content_type, resp.body);
+          send_all(cs, wire);
+        }
       }
 
       close_socket(cs);
