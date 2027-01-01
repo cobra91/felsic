@@ -88,6 +88,19 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   .sb-history {
     flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
   }
+  .hist-row {
+    display: flex; align-items: center; gap: 2px; border-radius: 7px; padding-right: 2px;
+  }
+  .hist-row:hover, .hist-row.active { background: var(--surface); }
+  .hist-row .hist-item { flex: 1; min-width: 0; background: transparent !important; }
+  .hist-del {
+    width: 22px; height: 22px; border: none; border-radius: 5px; background: transparent;
+    color: var(--subtle); font-size: 14px; line-height: 1; cursor: pointer;
+    opacity: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .hist-row:hover .hist-del, .hist-row:focus-within .hist-del { opacity: 1; }
+  .hist-del:hover { color: var(--red); background: rgba(248,113,113,0.12); }
+  .hist-del:focus-visible { opacity: 1; outline: 1px solid var(--cyan); }
   .hist-item {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     padding: 8px 10px; border-radius: 8px; border: none; width: 100%; text-align: left;
@@ -604,7 +617,8 @@ window.FELSIC_LOCALES.en = {
     strata_install_btn: 'Install Strata',
     strata_detect_btn: 'Detect',
     strata_desc_connected: 'Connected and ready to chat.',
-    strata_desc_binary: 'Strata found on this PC. Click to connect or start it.',
+    strata_desc_binary: 'Strata found on this PC. Load a profile below or click to connect a running server.',
+    delete_session: 'Delete creation',
     strata_desc_missing: 'Strata is not installed yet. Install it to enable local chat.',
     strata_connecting: 'Looking for Strata…',
     strata_not_found: 'No running Strata server found.',
@@ -698,7 +712,8 @@ window.FELSIC_LOCALES.fr = {
     strata_install_btn: 'Installer Strata',
     strata_detect_btn: 'Détecter',
     strata_desc_connected: 'Connecté et prêt à discuter.',
-    strata_desc_binary: 'Strata est présent sur ce PC. Cliquez pour le connecter.',
+    strata_desc_binary: 'Strata est présent sur ce PC. Lancez un profil ci-dessous ou cliquez pour détecter un serveur actif.',
+    delete_session: 'Supprimer cette création',
     strata_desc_missing: 'Strata n’est pas encore installé. Installez-le pour activer le chat local.',
     strata_connecting: 'Recherche de Strata…',
     strata_not_found: 'Aucun serveur Strata actif trouvé.',
@@ -792,7 +807,8 @@ window.FELSIC_LOCALES.es = {
     strata_install_btn: 'Instalar Strata',
     strata_detect_btn: 'Detectar',
     strata_desc_connected: 'Conectado y listo para chatear.',
-    strata_desc_binary: 'Strata está en este PC. Haz clic para conectarlo.',
+    strata_desc_binary: 'Strata está en este PC. Inicia un perfil abajo o haz clic para conectar un servidor activo.',
+    delete_session: 'Eliminar esta creación',
     strata_desc_missing: 'Strata aún no está instalado. Instálalo para activar el chat local.',
     strata_connecting: 'Buscando Strata…',
     strata_not_found: 'No se encontró un servidor Strata activo.',
@@ -1089,6 +1105,25 @@ function showView(name) {
   }
 }
 
+function deleteSession(id) {
+  const target = sessions.find(s => s.id === id);
+  if (target && Array.isArray(target.turns)) {
+    target.turns.forEach(t => {
+      if (t && t.job_id && activeJobTimers.has(t.job_id)) {
+        clearInterval(activeJobTimers.get(t.job_id));
+        activeJobTimers.delete(t.job_id);
+      }
+    });
+  }
+  sessions = sessions.filter(s => s.id !== id);
+  saveSessions();
+  if (activeSessionId === id) {
+    newSession();
+  } else {
+    renderHistory();
+  }
+}
+
 function renderHistory() {
   const list = document.getElementById('historyList');
   list.innerHTML = '';
@@ -1100,6 +1135,8 @@ function renderHistory() {
     return;
   }
   sessions.forEach(s => {
+    const row = document.createElement('div');
+    row.className = 'hist-row' + (s.id === activeSessionId ? ' active' : '');
     const btn = document.createElement('button');
     btn.className = 'hist-item' + (s.id === activeSessionId ? ' active' : '');
     btn.type = 'button';
@@ -1111,7 +1148,19 @@ function renderHistory() {
     countEl.textContent = String(s.turns ? s.turns.length : 0);
     btn.appendChild(titleSpan);
     btn.appendChild(countEl);
-    list.appendChild(btn);
+    const delBtn = document.createElement('button');
+    delBtn.className = 'hist-del';
+    delBtn.type = 'button';
+    delBtn.textContent = '\u00d7';
+    delBtn.title = i18n('delete_session');
+    delBtn.setAttribute('aria-label', i18n('delete_session'));
+    delBtn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      deleteSession(s.id);
+    });
+    row.appendChild(btn);
+    row.appendChild(delBtn);
+    list.appendChild(row);
   });
 }
 

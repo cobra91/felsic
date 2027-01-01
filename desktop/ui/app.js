@@ -255,6 +255,25 @@ function showView(name) {
   }
 }
 
+function deleteSession(id) {
+  const target = sessions.find(s => s.id === id);
+  if (target && Array.isArray(target.turns)) {
+    target.turns.forEach(t => {
+      if (t && t.job_id && activeJobTimers.has(t.job_id)) {
+        clearInterval(activeJobTimers.get(t.job_id));
+        activeJobTimers.delete(t.job_id);
+      }
+    });
+  }
+  sessions = sessions.filter(s => s.id !== id);
+  saveSessions();
+  if (activeSessionId === id) {
+    newSession();
+  } else {
+    renderHistory();
+  }
+}
+
 function renderHistory() {
   const list = document.getElementById('historyList');
   list.innerHTML = '';
@@ -266,6 +285,8 @@ function renderHistory() {
     return;
   }
   sessions.forEach(s => {
+    const row = document.createElement('div');
+    row.className = 'hist-row' + (s.id === activeSessionId ? ' active' : '');
     const btn = document.createElement('button');
     btn.className = 'hist-item' + (s.id === activeSessionId ? ' active' : '');
     btn.type = 'button';
@@ -277,7 +298,19 @@ function renderHistory() {
     countEl.textContent = String(s.turns ? s.turns.length : 0);
     btn.appendChild(titleSpan);
     btn.appendChild(countEl);
-    list.appendChild(btn);
+    const delBtn = document.createElement('button');
+    delBtn.className = 'hist-del';
+    delBtn.type = 'button';
+    delBtn.textContent = '\u00d7';
+    delBtn.title = i18n('delete_session');
+    delBtn.setAttribute('aria-label', i18n('delete_session'));
+    delBtn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      deleteSession(s.id);
+    });
+    row.appendChild(btn);
+    row.appendChild(delBtn);
+    list.appendChild(row);
   });
 }
 
