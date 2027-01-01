@@ -4,8 +4,10 @@
 
 #include "felsic/llm/strata_engine.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <sstream>
+#include <unordered_set>
 
 #ifdef FELSIC_HAS_INPROCESS_STRATA
 #include "strata/core/device.hpp"
@@ -58,6 +60,50 @@ bool StrataInProcessEngine::is_valid_pack_dir(const std::string& pack_dir) {
   std::error_code ec;
   const std::filesystem::path p(pack_dir);
   return std::filesystem::exists(p, ec) && std::filesystem::is_directory(p, ec);
+}
+
+std::vector<StrataPackInfo> StrataInProcessEngine::discover_packs() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+  roots.emplace_back("packs");
+#ifdef _WIN32
+  roots.emplace_back(R"(D:\StrataModels\packs)");
+  if (const char* local_app = std::getenv("LOCALAPPDATA"); local_app && *local_app != '\0') {
+    roots.emplace_back(fs::path(local_app) / "Strata" / "packs");
+  }
+#else
+  if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+    roots.emplace_back(fs::path(home) / ".strata" / "packs");
+    roots.emplace_back(fs::path(home) / "StrataModels" / "packs");
+  }
+#endif
+
+  std::vector<StrataPackInfo> found;
+  std::unordered_set<std::string> seen;
+  for (const auto& root : roots) {
+    std::error_code ec;
+    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) continue;
+    for (fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+      const auto& entry = *it;
+      std::error_code iec;
+      if (!entry.is_directory(iec) || iec) continue;
+      const fs::path p = entry.path();
+      if (fs::is_regular_file(p / "index.txt", iec) && !iec &&
+          fs::is_regular_file(p / "dense.bin", iec) && !iec) {
+        std::error_code cec;
+        const fs::path canon = fs::weakly_canonical(p, cec);
+        const std::string key = cec ? p.string() : canon.string();
+        if (!seen.insert(key).second) continue;
+        StrataPackInfo info;
+        info.id = p.filename().string();
+        info.path = p.string();
+        info.has_tokenizer = fs::is_directory(p / "tokenizer", iec) && !iec;
+        found.push_back(std::move(info));
+      }
+    }
+  }
+  return found;
 }
 
 bool StrataInProcessEngine::set_primary_device(int ordinal, std::string& error) {

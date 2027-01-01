@@ -14,13 +14,15 @@ HOST="${FELSIC_HOST:-127.0.0.1}"
 PORT="${FELSIC_PORT:-8090}"
 MODE="${FELSIC_MODE:-cross}"
 STRATA_URL="${FELSIC_STRATA_URL:-}"
-SD_CLI="${FELSIC_SD_CLI:-}"
+STRATA_API_KEY="${FELSIC_STRATA_API_KEY:-}"
 KLEIN_DIT="${FELSIC_KLEIN_DIT:-}"
 KLEIN_TE="${FELSIC_KLEIN_TE:-}"
 KLEIN_VAE="${FELSIC_KLEIN_VAE:-}"
 OUTPUT_DIR="${FELSIC_OUTPUT_DIR:-${REPO_ROOT}/outputs}"
 
-if [[ ! -x "${EXE}" ]]; then
+if [[ -x "${REPO_ROOT}/build-strata/felsicd" ]]; then
+  EXE="${REPO_ROOT}/build-strata/felsicd"
+elif [[ ! -x "${EXE}" ]]; then
   echo "felsicd not found. Building with CUDA..."
   cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DFELSIC_ENABLE_CUDA=ON
   cmake --build "${BUILD_DIR}" --config Release -j
@@ -39,9 +41,12 @@ if [[ -n "${STRATA_URL}" ]]; then
   ARGS+=(--strata-url "${STRATA_URL}")
 fi
 
-if [[ -n "${SD_CLI}" && -n "${KLEIN_DIT}" && -n "${KLEIN_TE}" && -n "${KLEIN_VAE}" ]]; then
+if [[ -n "${STRATA_API_KEY}" ]]; then
+  export FELSIC_STRATA_API_KEY="${STRATA_API_KEY}"
+fi
+
+if [[ -n "${KLEIN_DIT}" && -n "${KLEIN_TE}" && -n "${KLEIN_VAE}" ]]; then
   ARGS+=(
-    --sd-cli "${SD_CLI}"
     --klein-dit "${KLEIN_DIT}"
     --klein-te "${KLEIN_TE}"
     --klein-vae "${KLEIN_VAE}"

@@ -31,6 +31,9 @@ fn find_daemon_binary() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             // Next to Felsic Studio binary (bundled release layout)
             candidates.push(dir.join(bin_name));
+            // Prefer build-strata (in-process Strata enabled) when available, then standard build/
+            candidates.push(dir.join("..").join("..").join("..").join("..").join("build-strata").join("Release").join(bin_name));
+            candidates.push(dir.join("..").join("..").join("..").join("..").join("build-strata").join(bin_name));
             // Dev/build layout inside repo: desktop/src-tauri/target/release/ -> ../../../../build/Release/
             candidates.push(dir.join("..").join("..").join("..").join("..").join("build").join("Release").join(bin_name));
             candidates.push(dir.join("..").join("..").join("..").join("..").join("build").join(bin_name));
@@ -38,8 +41,12 @@ fn find_daemon_binary() -> Option<PathBuf> {
     }
 
     if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("build-strata").join("Release").join(bin_name));
+        candidates.push(cwd.join("build-strata").join(bin_name));
         candidates.push(cwd.join("build").join("Release").join(bin_name));
         candidates.push(cwd.join("build").join(bin_name));
+        candidates.push(cwd.join("..").join("build-strata").join("Release").join(bin_name));
+        candidates.push(cwd.join("..").join("build-strata").join(bin_name));
         candidates.push(cwd.join("..").join("build").join("Release").join(bin_name));
         candidates.push(cwd.join("..").join("build").join(bin_name));
     }
@@ -48,31 +55,34 @@ fn find_daemon_binary() -> Option<PathBuf> {
 }
 
 fn maybe_add_klein_defaults(cmd: &mut Command) {
-    if cfg!(windows) {
-        let sd_cli = Path::new(r"C:\Dev\router\sd-master-0a45f1e-bin-win-cuda12-x64\sd-cli.exe");
+    if let (Ok(dit), Ok(te), Ok(vae)) = (
+        std::env::var("FELSIC_KLEIN_DIT"),
+        std::env::var("FELSIC_KLEIN_TE"),
+        std::env::var("FELSIC_KLEIN_VAE"),
+    ) {
+        if !dit.is_empty() && !te.is_empty() && !vae.is_empty() {
+            cmd.args(["--klein-dit", &dit, "--klein-te", &te, "--klein-vae", &vae]);
+        }
+    } else if cfg!(windows) {
         let dit = Path::new(r"C:\Dev\router\sd_models\diffusion_models\flux-2-klein-9b-Q4_0.gguf");
         let te = Path::new(r"C:\Dev\router\sd_models\text_encoders\flux2-klein-9b-uncensored-q4_k_m.gguf");
         let vae = Path::new(r"C:\Dev\router\sd_models\vae\ae.safetensors");
-        if sd_cli.is_file() && dit.is_file() && te.is_file() && vae.is_file() {
+        if dit.is_file() && te.is_file() && vae.is_file() {
             cmd.args([
-                "--sd-cli", sd_cli.to_str().unwrap_or_default(),
                 "--klein-dit", dit.to_str().unwrap_or_default(),
                 "--klein-te", te.to_str().unwrap_or_default(),
                 "--klein-vae", vae.to_str().unwrap_or_default(),
             ]);
         }
     }
-    if let (Ok(sd), Ok(dit), Ok(te), Ok(vae)) = (
-        std::env::var("FELSIC_SD_CLI"),
-        std::env::var("FELSIC_KLEIN_DIT"),
-        std::env::var("FELSIC_KLEIN_TE"),
-        std::env::var("FELSIC_KLEIN_VAE"),
-    ) {
-        cmd.args(["--sd-cli", &sd, "--klein-dit", &dit, "--klein-te", &te, "--klein-vae", &vae]);
-    }
     if let Ok(strata_url) = std::env::var("FELSIC_STRATA_URL") {
         if !strata_url.is_empty() {
             cmd.args(["--strata-url", &strata_url]);
+        }
+    }
+    if let Ok(strata_key) = std::env::var("FELSIC_STRATA_API_KEY") {
+        if !strata_key.is_empty() {
+            cmd.env("FELSIC_STRATA_API_KEY", &strata_key);
         }
     }
 }
