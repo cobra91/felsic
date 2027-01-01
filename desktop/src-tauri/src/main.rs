@@ -215,10 +215,56 @@ fn spawn_daemon_if_needed() -> Option<Child> {
     Some(child)
 }
 
+fn read_local_remote_token() -> Option<String> {
+    let path = {
+        #[cfg(windows)]
+        {
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty() && p.is_absolute())
+                .map(|d| d.join("Felsic").join("remote_token.txt"))
+        }
+        #[cfg(not(windows))]
+        {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty() && p.is_absolute())
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .filter(|p| !p.as_os_str().is_empty() && p.is_absolute())
+                        .map(|h| h.join(".local").join("share"))
+                })
+                .map(|d| d.join("felsic").join("remote_token.txt"))
+        }
+    }?;
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 1024 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let tok = raw.trim().to_string();
+    if tok.is_empty() || tok.len() > 256 {
+        return None;
+    }
+    if !tok.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'/' | b'=')) {
+        return None;
+    }
+    Some(tok)
+}
+
 fn main() {
     let daemon_child: Mutex<Option<Child>> = Mutex::new(spawn_daemon_if_needed());
 
     let app = tauri::Builder::default()
+        .on_page_load(|webview, _payload| {
+            if let Some(tok) = read_local_remote_token() {
+                let js = format!(
+                    "try{{localStorage.setItem('felsic_studio_api_token_v1','{tok}');if(typeof apiToken!=='undefined'){{apiToken='{tok}';const ov=document.getElementById('authOverlay');if(ov)ov.classList.add('hidden');const ae=document.getElementById('authErr');if(ae)ae.classList.add('hidden');if(typeof refreshGpus==='function')refreshGpus();if(typeof refreshModels==='function')refreshModels();}}}}catch(e){{}}"
+                );
+                let _ = webview.eval(&js);
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building Felsic Studio");
 

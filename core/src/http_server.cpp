@@ -328,6 +328,78 @@ std::string status_text_for(int code) {
   }
 }
 
+std::string json_unescape_basic(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '\\' && i + 1 < raw.size()) {
+      const char n = raw[++i];
+      if (n == 'n') out.push_back('\n');
+      else if (n == 'r') out.push_back('\r');
+      else if (n == 't') out.push_back('\t');
+      else if (n == '"' || n == '\\' || n == '/') out.push_back(n);
+      else out.push_back(n);
+    } else {
+      out.push_back(raw[i]);
+    }
+  }
+  return out;
+}
+
+size_t find_matching_delim(const std::string& s, size_t start, char open_ch, char close_ch) {
+  int depth = 0;
+  bool in_str = false;
+  bool esc = false;
+  for (size_t i = start; i < s.size(); ++i) {
+    const char c = s[i];
+    if (in_str) {
+      if (esc) { esc = false; continue; }
+      if (c == '\\') { esc = true; continue; }
+      if (c == '"') { in_str = false; }
+      continue;
+    }
+    if (c == '"') { in_str = true; continue; }
+    if (c == open_ch) { ++depth; continue; }
+    if (c == close_ch) {
+      --depth;
+      if (depth == 0) return i;
+    }
+  }
+  return std::string::npos;
+}
+
+std::vector<omni::ChatMessage> parse_chat_messages(const std::string& body) {
+  std::vector<omni::ChatMessage> msgs;
+  const size_t arr_pos = body.find("\"messages\"");
+  if (arr_pos != std::string::npos) {
+    const size_t arr_start = body.find('[', arr_pos);
+    const size_t arr_end = (arr_start != std::string::npos)
+        ? find_matching_delim(body, arr_start, '[', ']')
+        : std::string::npos;
+    if (arr_start != std::string::npos && arr_end != std::string::npos) {
+      size_t pos = arr_start + 1;
+      while (pos < arr_end) {
+        const size_t obj_start = body.find('{', pos);
+        if (obj_start == std::string::npos || obj_start >= arr_end) break;
+        const size_t obj_end = find_matching_delim(body, obj_start, '{', '}');
+        if (obj_end == std::string::npos || obj_end > arr_end) break;
+        const std::string obj = body.substr(obj_start, obj_end - obj_start + 1);
+        const std::string role = json_unescape_basic(json::get_string(obj, "role", "user"));
+        const std::string content = json_unescape_basic(json::get_string(obj, "content", ""));
+        if (!content.empty()) {
+          msgs.push_back({role, content});
+        }
+        pos = obj_end + 1;
+      }
+    }
+  }
+  if (msgs.empty()) {
+    const std::string fallback = json_unescape_basic(json::get_string(body, "content", ""));
+    if (!fallback.empty()) msgs.push_back({"user", fallback});
+  }
+  return msgs;
+}
+
 } // namespace
 
 HttpServer::HttpServer(DeviceManager& dm,
@@ -335,12 +407,14 @@ HttpServer::HttpServer(DeviceManager& dm,
                        StrataBridge& strata,
                        EndpointRegistry& endpoints,
                        MediaEngine& media,
-                       HttpServerConfig cfg)
+                       HttpServerConfig cfg,
+                       omni::Agnes31Runner* agnes)
     : dm_(dm),
       sched_(sched),
       strata_(strata),
       endpoints_(endpoints),
       media_(media),
+      agnes_(agnes),
       cfg_(std::move(cfg)),
       csrf_token_(generate_boot_token()),
       duplex_ws_url_(cfg_.duplex_ws_url) {}
@@ -607,8 +681,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
   if (method == "GET" && path == "/v1/models") {
     const auto eps = endpoints_.list();
+    const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
+       << "{\"id\":\"agnes-3.1-flash\",\"kind\":\"chat\",\"status\":\""
+       << (agnes_ready ? "ready" : "unconfigured")
+       << "\",\"backend\":\"felsic-omni-native\"},"
        << "{\"id\":\"strata-llm\",\"kind\":\"chat\",\"status\":\""
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
@@ -859,7 +937,44 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
     const std::string model = json::get_string(body, "model", "strata-llm");
     const std::string endpoint_id = json::get_string(body, "endpoint_id");
-    const JobRecord rec = sched_.submit({0, JobKind::Chat, model, body});
+    const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
+                           (model == "agnes-3.1-flash" || (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+    const JobRecord rec = sched_.submit({0, JobKind::Chat, use_agnes ? "agnes-3.1-flash" : model, body});
+    if (rec.status == JobStatus::Rejected) {
+      return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
+    }
+    if (use_agnes) {
+      const auto msgs = parse_chat_messages(body);
+      if (msgs.empty()) {
+        sched_.update_job(rec.id, JobStatus::Failed, "empty_messages");
+        return {400, "Bad Request", "application/json", "{\"error\":\"messages_required\"}"};
+      }
+      const uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 256), 1, 1024));
+      sched_.update_job(rec.id, JobStatus::Running, "generating_native_agnes");
+      omni::Agnes31GenerateParams params;
+      params.max_new_tokens = max_tok;
+      omni::Agnes31GenerateResult ares;
+      {
+        std::lock_guard<std::mutex> lock(agnes_mu_);
+        ares = agnes_->generate_chat(msgs, params);
+      }
+      sched_.update_job(rec.id,
+                        ares.ok ? JobStatus::Completed : JobStatus::Failed,
+                        ares.ok ? "agnes_completed" : ares.error);
+      if (!ares.ok) {
+        return {500, "Internal Server Error", "application/json",
+                "{\"error\":\"" + json::escape(ares.error) + "\"}"};
+      }
+      std::ostringstream os;
+      os << "{\"id\":\"chatcmpl-agnes-" << rec.id << "\",\"object\":\"chat.completion\","
+         << "\"model\":\"agnes-3.1-flash\","
+         << "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
+         << json::escape(ares.text) << "\"},\"finish_reason\":\"stop\"}],"
+         << "\"usage\":{\"prompt_tokens\":" << ares.prompt_tokens
+         << ",\"completion_tokens\":" << ares.generated_tokens
+         << ",\"total_tokens\":" << (ares.prompt_tokens + ares.generated_tokens) << "}}";
+      return {200, "OK", "application/json", os.str()};
+    }
 
     // Prefer EndpointRegistry (multi-endpoint LAN/Workstation router), fallback to StrataBridge.
     if (!endpoints_.empty() || !endpoint_id.empty()) {

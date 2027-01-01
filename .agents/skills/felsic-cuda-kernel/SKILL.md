@@ -24,6 +24,7 @@ Before writing CUDA code, document:
 3. **Target GPUs**:
    - `RTX 5080` (`sm_120`, Blackwell)
    - `RTX 4060 Ti` (`sm_89`, Ada Lovelace)
+   - `RTX 3070` / `RTX 3090` (`sm_86`, Ampere)
 4. **Memory / Compute bound diagnosis**: calculate minimum bytes moved vs FLOPs to know the theoretical ceiling (`HBM/GDDR7 GB/s` or `Tensor Core TFLOPS`).
 
 ## 3. Golden Reference Oracle FIRST

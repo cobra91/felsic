@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 if(FELSIC_ENABLE_CUDA)
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-    set(CMAKE_CUDA_ARCHITECTURES "89;120" CACHE STRING "Target CUDA SM architectures" FORCE)
+    set(CMAKE_CUDA_ARCHITECTURES "86;89;120" CACHE STRING "Target CUDA SM architectures" FORCE)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -61,6 +61,7 @@ target_include_directories(felsic_core PUBLIC
 
 target_link_libraries(felsic_core PUBLIC
   felsic_kernels
+  felsic_omni
   felsic_image
   felsic_video
   felsic_llm
@@ -146,8 +147,16 @@ target_link_libraries(felsic_h3_video_gen PRIVATE felsic_video felsic_image)
     target_link_libraries(felsic_kquant_bench PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_kquant_parity COMMAND felsic_kquant_bench)
 
+    add_executable(felsic_quant_dispatch_test tests/quant_dispatch_test.cpp)
+    target_link_libraries(felsic_quant_dispatch_test PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_quant_dispatch_parity COMMAND felsic_quant_dispatch_test)
+
     add_executable(felsic_h3_ops_test tests/h3_ops_test.cpp)
     target_link_libraries(felsic_h3_ops_test PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_h3_ops_parity COMMAND felsic_h3_ops_test)
+
+    add_executable(felsic_ampere_kernels_test tests/ampere_kernels_test.cpp)
+    target_link_libraries(felsic_ampere_kernels_test PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_ampere_kernels_parity COMMAND felsic_ampere_kernels_test)
   endif()
 endif()

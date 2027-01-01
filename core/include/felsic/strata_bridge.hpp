@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -52,6 +53,14 @@ public:
 
   // Proxies POST /v1/chat/completions to the attached Strata HTTP server (forcing stream=false if absent).
   ProxyResponse forward_chat_completion(const std::string& body_json) const;
+
+  // Streams POST /v1/chat/completions (SSE) chunk-by-chunk to avoid proxy timeouts (e.g. Cloudflare 524).
+  // on_chunk receives decoded body bytes; returning false aborts streaming cleanly.
+  bool forward_chat_completion_stream(const std::string& body_json,
+                                      const std::function<bool(int status, const std::string& content_type)>& on_headers,
+                                      const std::function<bool(const char* data, size_t len)>& on_chunk,
+                                      int& out_status,
+                                      std::string& out_error) const;
 
   // Proxies GET /v1/models to the attached Strata HTTP server so the UI can list available chat models.
   ProxyResponse forward_get_models() const;

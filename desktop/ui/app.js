@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
 
-const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : 'http://127.0.0.1:8090';
+const _isTauriOrigin =
+  location.hostname === 'tauri.localhost' ||
+  location.hostname.endsWith('.tauri.localhost') ||
+  location.protocol === 'tauri:' ||
+  location.protocol === 'asset:';
+const API_BASE = (!_isTauriOrigin && (location.protocol === 'http:' || location.protocol === 'https:'))
+  ? ''
+  : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 const TOKEN_KEY = 'felsic_studio_api_token_v1';
@@ -464,7 +471,7 @@ let cvPopoverOpen = false;
 let cvPopStatusTimer = null;
 let gpuMode = 'cross';
 let gpuCount = 0;
-let modelState = { strata: false, klein: false, h3Image: false, h3Video: false };
+let modelState = { agnes: false, strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
 let activeSessionId = null;
 let activeView = 'home';
@@ -1033,17 +1040,21 @@ function updateModelSub() {
     document.getElementById('modelSub').textContent = expert
       ? `${u} · Omni Full-Duplex`
       : i18n('sub_minicpm_ready');
+  } else if (modelState.agnes && !modelState.strata) {
+    document.getElementById('modelSub').textContent = expert
+      ? 'Agnes 3.1 Flash · Felsic native'
+      : 'Agnes 3.1 Flash · Felsic';
   } else {
     const ep = selectedChatEndpoint();
     if (ep) {
-      const ok = ep.id === 'strata-local' ? (modelState.strata || !!ep.online) : !!ep.online;
+      const ok = ep.id === 'strata-local' ? (modelState.agnes || modelState.strata || !!ep.online) : !!ep.online;
       document.getElementById('modelSub').textContent = expert
         ? `${ep.url} · ${ep.role}`
         : (ok ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
     } else {
       document.getElementById('modelSub').textContent = expert
         ? 'Strata HTTP bridge · LLM GPU'
-        : (modelState.strata ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
+        : ((modelState.agnes || modelState.strata) ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
     }
   }
 }
@@ -1346,7 +1357,7 @@ function updateModelChip() {
     chip.className = 'status-chip ' + (isOff ? 'off' : 'ready');
   } else {
     const ep = selectedChatEndpoint();
-    const ok = (!ep || ep.id === 'strata-local') ? (modelState.strata || !!(ep && ep.online)) : !!ep.online;
+    const ok = (!ep || ep.id === 'strata-local') ? (modelState.agnes || modelState.strata || !!(ep && ep.online)) : !!ep.online;
     chip.textContent = ok ? i18n('st_connected') : i18n('st_not_connected');
     chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
   }
@@ -1760,7 +1771,7 @@ async function runChatTurn(session, turnEl, text) {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify(payload)
     });
-    if (isLocalStrata && !isSlashMediaCmd && r.ok && !modelState.strata) {
+    if (isLocalStrata && !isSlashMediaCmd && r.ok && modelToSend !== 'agnes-3.1-flash' && !modelState.strata) {
       modelState.strata = true;
       updateModelSub();
       updateModelChip();
@@ -1768,6 +1779,73 @@ async function runChatTurn(session, turnEl, text) {
       modelState.strata = false;
       updateModelSub();
       updateModelChip();
+    }
+    const ctype = (r.headers.get('content-type') || '').toLowerCase();
+    if (r.ok && ctype.includes('text/event-stream') && r.body && r.body.getReader) {
+      b.style.color = '';
+      b.textContent = '';
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      let fullReply = '';
+      let streamErr = '';
+      let usedModel = modelToSend;
+      let chunkCount = 0;
+      let tFirst = 0;
+      const streamEl = document.getElementById('stream');
+      const processSseLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        try {
+          const j = JSON.parse(payload);
+          if (j && j.error) {
+            streamErr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
+            return;
+          }
+          if (j && typeof j.model === 'string' && j.model) usedModel = j.model;
+          const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
+          if (delta && typeof delta.content === 'string' && delta.content) {
+            if (!tFirst) tFirst = performance.now();
+            chunkCount += 1;
+            fullReply += delta.content;
+            b.textContent = fullReply;
+            if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+          }
+        } catch (e) {}
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const rawLine of lines) processSseLine(rawLine);
+      }
+      if (buf.trim()) processSseLine(buf);
+      if (streamErr && !fullReply) {
+        record.error = streamErr;
+        b.className = 'bubble-err';
+        b.textContent = streamErr;
+      } else if (!fullReply) {
+        record.error = 'Empty streaming response.';
+        b.className = 'bubble-err';
+        b.textContent = record.error;
+      } else {
+        record.reply = fullReply;
+        record.model = usedModel;
+        const dtS = tFirst ? Math.max(0.001, (performance.now() - tFirst) / 1000) : 0;
+        const label = usedModel === 'agnes-3.1-flash' ? 'Agnes 3.1 Flash · Felsic' : usedModel;
+        const tps = (chunkCount > 1 && dtS > 0) ? (' · ' + (chunkCount / dtS).toFixed(1) + ' tok/s') : '';
+        const meta = document.createElement('div');
+        meta.style.cssText = 'font-size:11px;color:var(--muted);margin-top:4px;';
+        meta.textContent = label + tps;
+        turnEl.appendChild(meta);
+      }
+      saveSessions();
+      if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+      return;
     }
     const txt = await r.text();
     if (!r.ok) {
@@ -1827,6 +1905,10 @@ async function runChatTurn(session, turnEl, text) {
 async function refreshGpus() {
   try {
     const r = await fetch(API_BASE + '/v1/system/gpus');
+    if (r.status === 401) {
+      document.getElementById('offlineBanner').classList.add('hidden');
+      return;
+    }
     const data = await r.json();
     document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
@@ -1966,10 +2048,12 @@ async function refreshModels() {
     const r = await fetch(API_BASE + '/v1/models');
     const data = await r.json();
     const list = Array.isArray(data.data) ? data.data : [];
+    const agnesEntry = list.find(m => m && m.id === 'agnes-3.1-flash');
     const strataEntry = list.find(m => m && m.id === 'strata-llm');
     const kleinEntry = list.find(m => m && m.id === 'klein-9b');
     const h3ImgEntry = list.find(m => m && m.id === 'h3-image');
     const h3VidEntry = list.find(m => m && m.id === 'h3');
+    modelState.agnes = !!(agnesEntry && agnesEntry.status === 'ready');
     modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
@@ -1989,6 +2073,7 @@ async function refreshModels() {
       : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
 
     const labels = {
+      'agnes-3.1-flash': { title: 'Agnes 3.1 Flash', desc: modelState.agnes ? i18n('sub_chat_ready') : i18n('sub_chat_off') },
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
       'minicpm-o-5.5': { title: i18n('minicpm_title'), desc: i18n('minicpm_desc') },

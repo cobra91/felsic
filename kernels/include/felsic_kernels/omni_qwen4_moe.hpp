@@ -1,0 +1,112 @@
+// Copyright (c) 2026 cobra91. All rights reserved.
+// Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+
+#pragma once
+
+#include <cstdint>
+
+namespace felsic::kernels {
+
+#ifdef FELSIC_KERNELS_CUDA
+
+// Fused grouped MoE gate + up + SwiGLU for Qwen4 / Agnes 3.1 Flash (ZERO CPU sync!).
+// Reads top_k active expert IDs directly from d_topk_idx on GPU, caches x[0..hidden-1] in SMEM,
+// computes silu(gate[e, row] . x) * (up[e, row] . x) in ONE kernel launch.
+// Supported ggml_types: 8 (Q8_0), 12 (Q4_K), 21 (IQ3_S), 23 (IQ4_XS).
+int launch_qwen4_grouped_moe_gate_up_swiglu_f32(uint32_t gate_type,
+                                                const uint8_t* d_gate_base,
+                                                uint64_t gate_expert_bytes,
+                                                uint32_t up_type,
+                                                const uint8_t* d_up_base,
+                                                uint64_t up_expert_bytes,
+                                                const int32_t* d_topk_idx,
+                                                uint32_t num_experts,
+                                                uint32_t top_k,
+                                                const float* d_x,
+                                                float* d_act,
+                                                uint32_t hidden,
+                                                uint32_t inter,
+                                                void* stream = nullptr) noexcept;
+
+// Fused grouped MoE down + weighted sum for Qwen4 / Agnes 3.1 Flash (ZERO CPU sync!).
+// Reads top_k active expert IDs and weights directly from d_topk_idx / d_topk_w on GPU,
+// writes final sum_{k=0..top_k-1} w[k] * (down[eid[k], row] . act[k]) directly to d_out[row].
+// Supported ggml_types: 8 (Q8_0), 12 (Q4_K), 21 (IQ3_S), 23 (IQ4_XS).
+int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
+                                          const uint8_t* d_down_base,
+                                          uint64_t down_expert_bytes,
+                                          const int32_t* d_topk_idx,
+                                          const float* d_topk_w,
+                                          uint32_t num_experts,
+                                          uint32_t top_k,
+                                          const float* d_act,
+                                          float* d_out,
+                                          uint32_t hidden,
+                                          uint32_t inter,
+                                          void* stream = nullptr) noexcept;
+
+// Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
+int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
+                              const float* d_x,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t cols,
+                              void* stream = nullptr) noexcept;
+
+// Fast SMEM-cached BF16 GEMV (uint4 8-weight coalesced loads, branchless bit-shift decode).
+int launch_bf16_gemv_fast_f32(const uint8_t* d_w,
+                              const float* d_x,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t cols,
+                              void* stream = nullptr) noexcept;
+
+// Fast SMEM-cached Q6_K GEMV (for output.weight LM head [248320 x 2048]).
+int launch_q6k_gemv_fast_f32(const uint8_t* d_w,
+                             const float* d_x,
+                             float* d_y,
+                             uint32_t rows,
+                             uint32_t cols,
+                             void* stream = nullptr) noexcept;
+
+// Track A Fusion 1: Fused MoE front (router [256, H] F32 + shexp_gate_inp [1, H] F32 + sigmoid
+// + shexp_gate [I, H] Q8_0 + shexp_up [I, H] Q8_0) in ONE kernel launch sharing x in SMEM.
+int launch_qwen4_moe_front_fused_f32(const float* d_router_f32,
+                                     const float* d_shexp_gate_inp_f32,
+                                     const uint8_t* d_shexp_gate_q8,
+                                     const uint8_t* d_shexp_up_q8,
+                                     const float* d_x,
+                                     float* d_router_logits,
+                                     float* d_shexp_gate_out,
+                                     float* d_ffn_gate,
+                                     float* d_ffn_up,
+                                     uint32_t num_experts,
+                                     uint32_t hidden,
+                                     uint32_t inter,
+                                     void* stream = nullptr) noexcept;
+
+// Track A Fusion 2: Fused shared-expert SwiGLU + down projection (Q8_0) in ONE launch.
+int launch_qwen4_shexp_swiglu_down_f32(const uint8_t* d_shexp_down_q8,
+                                       const float* d_ffn_gate,
+                                       const float* d_ffn_up,
+                                       float* d_y,
+                                       uint32_t hidden,
+                                       uint32_t inter,
+                                       void* stream = nullptr) noexcept;
+
+// Track A Fusion 3: Fused residual inject_add + per-stream RMSNorm in ONE launch (eliminates H round-trip).
+int launch_hc_inject_add_and_norm_f32(float* d_H,
+                                      const float* d_inject,
+                                      const float* d_y,
+                                      const float* d_y2,
+                                      const float* d_y2_gate,
+                                      const float* d_norm_w,
+                                      float* d_N,
+                                      uint32_t streams,
+                                      uint32_t dim,
+                                      float eps = 1e-6f,
+                                      void* stream = nullptr) noexcept;
+
+#endif
+
+} // namespace felsic::kernels

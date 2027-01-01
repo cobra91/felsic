@@ -348,6 +348,222 @@ ProxyResponse StrataBridge::forward_chat_completion(const std::string& body_json
   return resp;
 }
 
+bool StrataBridge::forward_chat_completion_stream(
+    const std::string& body_json,
+    const std::function<bool(int status, const std::string& content_type)>& on_headers,
+    const std::function<bool(const char* data, size_t len)>& on_chunk,
+    int& out_status,
+    std::string& out_error) const {
+  out_status = 502;
+  out_error.clear();
+  const std::string ep = endpoint_url();
+  if (ep.empty()) {
+    out_status = 503;
+    out_error = "strata_backend_not_attached";
+    return false;
+  }
+
+  std::string host;
+  uint16_t port = 0;
+  std::string base_path;
+  if (!parse_endpoint_str(ep, host, port, base_path)) {
+    out_status = 500;
+    out_error = "invalid_strata_url";
+    return false;
+  }
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* res = nullptr;
+  const std::string port_str = std::to_string(port);
+  if (getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res) != 0 || !res) {
+    out_error = "strata_dns_failed";
+    return false;
+  }
+
+  socket_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+  if (s == kInvalidSock) {
+    freeaddrinfo(res);
+    out_error = "socket_create_failed";
+    return false;
+  }
+
+#ifdef _WIN32
+  const DWORD timeout = static_cast<DWORD>(cfg_.timeout_ms);
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+  timeval tv{};
+  tv.tv_sec = cfg_.timeout_ms / 1000;
+  tv.tv_usec = (cfg_.timeout_ms % 1000) * 1000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
+  if (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
+    close_sock(s);
+    freeaddrinfo(res);
+    out_error = "strata_unreachable";
+    return false;
+  }
+  freeaddrinfo(res);
+
+  const std::string target_path = base_path + "/v1/chat/completions";
+  const std::string key = api_key();
+  std::ostringstream req;
+  req << "POST " << target_path << " HTTP/1.1\r\n"
+      << "Host: " << host << ":" << port << "\r\n"
+      << "Content-Type: application/json\r\n"
+      << "Content-Length: " << body_json.size() << "\r\n";
+  if (!key.empty() && is_safe_header_token(key)) {
+    req << "Authorization: Bearer " << key << "\r\n";
+  }
+  req << "Connection: close\r\n\r\n" << body_json;
+
+  if (!send_all_bytes(s, req.str())) {
+    close_sock(s);
+    out_error = "strata_send_failed";
+    return false;
+  }
+
+  std::string pending;
+  char buf[8192];
+  bool got_headers = false;
+  bool is_chunked = false;
+  bool ok = true;
+
+  // Incremental chunked-transfer decoder.
+  size_t chunk_rem = 0;
+  bool need_chunk_crlf = false;
+  bool chunk_done = false;
+  auto emit_decoded = [&]() -> bool {
+    if (!is_chunked) {
+      if (!pending.empty()) {
+        if (!on_chunk(pending.data(), pending.size())) return false;
+        pending.clear();
+      }
+      return true;
+    }
+    while (!chunk_done) {
+      if (need_chunk_crlf) {
+        if (pending.size() < 2) break;
+        if (pending[0] != '\r' || pending[1] != '\n') {
+          out_error = "strata_bad_chunk_terminator";
+          return false;
+        }
+        pending.erase(0, 2);
+        need_chunk_crlf = false;
+      } else if (chunk_rem > 0) {
+        if (pending.empty()) break;
+        const size_t take = (std::min)(chunk_rem, pending.size());
+        if (!on_chunk(pending.data(), take)) return false;
+        pending.erase(0, take);
+        chunk_rem -= take;
+        if (chunk_rem == 0) {
+          need_chunk_crlf = true;
+        }
+      } else {
+        const size_t crlf = pending.find("\r\n");
+        if (crlf == std::string::npos) break;
+        std::string size_str = pending.substr(0, crlf);
+        const size_t semi = size_str.find(';');
+        if (semi != std::string::npos) size_str.resize(semi);
+        while (!size_str.empty() && (size_str.back() == ' ' || size_str.back() == '\t')) size_str.pop_back();
+        if (size_str.empty()) {
+          out_error = "strata_bad_chunk_size";
+          return false;
+        }
+        for (unsigned char c : size_str) {
+          const bool is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+          if (!is_hex) {
+            out_error = "strata_bad_chunk_size";
+            return false;
+          }
+        }
+        unsigned long sz = 0;
+        size_t parsed = 0;
+        try {
+          sz = std::stoul(size_str, &parsed, 16);
+        } catch (...) {
+          out_error = "strata_bad_chunk_size";
+          return false;
+        }
+        if (parsed != size_str.size()) {
+          out_error = "strata_bad_chunk_size";
+          return false;
+        }
+        pending.erase(0, crlf + 2);
+        if (sz == 0) {
+          chunk_done = true;
+          break;
+        }
+        chunk_rem = static_cast<size_t>(sz);
+      }
+    }
+    return true;
+  };
+
+  bool recv_err = false;
+  for (;;) {
+#ifdef _WIN32
+    const int n = recv(s, buf, sizeof(buf), 0);
+#else
+    const ssize_t n = recv(s, buf, sizeof(buf), 0);
+#endif
+    if (n < 0) { recv_err = true; break; }
+    if (n == 0) break;
+    pending.append(buf, static_cast<size_t>(n));
+    if (!got_headers) {
+      const size_t sep = pending.find("\r\n\r\n");
+      if (sep == std::string::npos) {
+        if (pending.size() > 64 * 1024) {
+          out_error = "strata_header_too_large";
+          ok = false;
+          break;
+        }
+        continue;
+      }
+      const std::string headers = pending.substr(0, sep);
+      pending.erase(0, sep + 4);
+      const size_t first_end = headers.find("\r\n");
+      const std::string status_line = (first_end == std::string::npos) ? headers : headers.substr(0, first_end);
+      std::istringstream ss(status_line);
+      std::string http_ver;
+      int code = 502;
+      ss >> http_ver >> code;
+      out_status = code;
+      const std::string ctype = extract_header_value(headers, "content-type");
+      const std::string te = to_lower_copy(extract_header_value(headers, "transfer-encoding"));
+      is_chunked = (te.find("chunked") != std::string::npos);
+      got_headers = true;
+      if (!on_headers(code, ctype.empty() ? "text/event-stream; charset=utf-8" : ctype)) {
+        ok = false;
+        break;
+      }
+    }
+    if (!emit_decoded()) {
+      ok = false;
+      break;
+    }
+    if (is_chunked && chunk_done) break;
+  }
+  close_sock(s);
+  if (!got_headers && out_error.empty()) {
+    out_error = "strata_invalid_response";
+    return false;
+  }
+  if (recv_err && !(is_chunked && chunk_done)) {
+    if (out_error.empty()) out_error = "strata_recv_error";
+    return false;
+  }
+  if (is_chunked && !chunk_done) {
+    if (out_error.empty()) out_error = "strata_truncated_stream";
+    return false;
+  }
+  return ok && (out_status >= 200 && out_status < 300);
+}
+
 ProxyResponse StrataBridge::forward_get_models() const {
   ProxyResponse resp;
   const std::string ep = endpoint_url();
