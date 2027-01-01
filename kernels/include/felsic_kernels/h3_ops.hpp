@@ -9,6 +9,17 @@
 
 namespace felsic::kernels {
 
+// Exact GGML Q2_K superblock wire layout (84 bytes per 256 weights, little-endian).
+#pragma pack(push, 1)
+struct BlockQ2K {
+  uint8_t scales[kQkK / 16]; // 16: low nibble = scale, high nibble = min
+  uint8_t qs[kQkK / 4];      // 64: 2-bit quants (4 weights/byte)
+  uint16_t d;                // 2 (IEEE 754 binary16)
+  uint16_t dmin;             // 2 (IEEE 754 binary16)
+};
+#pragma pack(pop)
+static_assert(sizeof(BlockQ2K) == 84, "BlockQ2K must be 84 bytes");
+
 // CPU FP32 golden reference oracles for MiniMax-H3 operators.
 
 // Linearly interpolates adaln_t_table [num_curves, table_len] (row-major) at t in [0, 1].
@@ -44,6 +55,24 @@ void h3_rope_3d_apply_ref_f32(const float* x,
                               uint32_t dim_t,
                               uint32_t dim_h,
                               uint32_t dim_w) noexcept;
+
+// Batched Q2_K GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockQ2K, y [m_tokens, n_rows].
+// Requires k_cols % 256 == 0.
+void h3_q2k_gemm_ref_f32(const BlockQ2K* w,
+                         const float* x,
+                         float* y,
+                         uint32_t m_tokens,
+                         uint32_t n_rows,
+                         uint32_t k_cols) noexcept;
+
+// Batched Q3_K GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockQ3K, y [m_tokens, n_rows].
+// Requires k_cols % 256 == 0.
+void h3_q3k_gemm_ref_f32(const BlockQ3K* w,
+                         const float* x,
+                         float* y,
+                         uint32_t m_tokens,
+                         uint32_t n_rows,
+                         uint32_t k_cols) noexcept;
 
 // Batched Q4_K GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockQ4K, y [m_tokens, n_rows].
 // Requires k_cols % 256 == 0.
@@ -84,6 +113,22 @@ int launch_h3_rope_3d_apply_f32(const float* d_x,
                                 uint32_t dim_h,
                                 uint32_t dim_w,
                                 void* stream = nullptr) noexcept;
+
+int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream = nullptr) noexcept;
+
+int launch_h3_q3k_gemm_f32(const BlockQ3K* d_w,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream = nullptr) noexcept;
 
 int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
                            const float* d_x,

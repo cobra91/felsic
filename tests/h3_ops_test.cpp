@@ -165,6 +165,82 @@ bool test_rope_3d() {
   return ok;
 }
 
+bool test_q2k_gemm() {
+  constexpr uint32_t M = 5, N = 37, K = 512;
+  const uint32_t nb = K / felsic::kernels::kQkK;
+  std::mt19937 rng(222);
+  std::uniform_int_distribution<int> byte_dist(0, 255);
+  std::normal_distribution<float> nd(0.0f, 0.5f);
+
+  std::vector<felsic::kernels::BlockQ2K> w(static_cast<size_t>(N) * nb);
+  for (auto& blk : w) {
+    blk.d = f32_to_f16_bits(0.05f);
+    blk.dmin = f32_to_f16_bits(0.02f);
+    for (auto& s : blk.scales) s = static_cast<uint8_t>(byte_dist(rng));
+    for (auto& q : blk.qs) q = static_cast<uint8_t>(byte_dist(rng));
+  }
+  std::vector<float> x(static_cast<size_t>(M) * K);
+  for (auto& v : x) v = nd(rng);
+  std::vector<float> ref(static_cast<size_t>(M) * N), got(static_cast<size_t>(M) * N);
+  felsic::kernels::h3_q2k_gemm_ref_f32(w.data(), x.data(), ref.data(), M, N, K);
+
+  felsic::kernels::BlockQ2K* d_w = nullptr;
+  float *d_x = nullptr, *d_y = nullptr;
+  bool ok_cuda = check_cuda(cudaMalloc(&d_w, w.size() * sizeof(felsic::kernels::BlockQ2K)), "alloc w") &&
+                 check_cuda(cudaMalloc(&d_x, x.size() * sizeof(float)), "alloc x") &&
+                 check_cuda(cudaMalloc(&d_y, got.size() * sizeof(float)), "alloc y") &&
+                 check_cuda(cudaMemcpy(d_w, w.data(), w.size() * sizeof(felsic::kernels::BlockQ2K), cudaMemcpyHostToDevice), "cpy w") &&
+                 check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x") &&
+                 felsic::kernels::launch_h3_q2k_gemm_f32(d_w, d_x, d_y, M, N, K) == 0 &&
+                 check_cuda(cudaMemcpy(got.data(), d_y, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy y");
+  if (d_w) cudaFree(d_w);
+  if (d_x) cudaFree(d_x);
+  if (d_y) cudaFree(d_y);
+  if (!ok_cuda) return false;
+  const float worst = max_abs_err(ref, got);
+  const bool ok = worst < 1e-4f;
+  std::cout << (ok ? "[PASS] " : "[FAIL] ") << "h3_q2k_gemm_f32 (M=" << M << " N=" << N << " K=" << K << ") max_abs_err=" << worst << "\n";
+  return ok;
+}
+
+bool test_q3k_gemm() {
+  constexpr uint32_t M = 5, N = 37, K = 512;
+  const uint32_t nb = K / felsic::kernels::kQkK;
+  std::mt19937 rng(333);
+  std::uniform_int_distribution<int> byte_dist(0, 255);
+  std::normal_distribution<float> nd(0.0f, 0.5f);
+
+  std::vector<felsic::kernels::BlockQ3K> w(static_cast<size_t>(N) * nb);
+  for (auto& blk : w) {
+    blk.d = f32_to_f16_bits(0.04f);
+    for (auto& hm : blk.hmask) hm = static_cast<uint8_t>(byte_dist(rng));
+    for (auto& s : blk.scales) s = static_cast<uint8_t>(byte_dist(rng));
+    for (auto& q : blk.qs) q = static_cast<uint8_t>(byte_dist(rng));
+  }
+  std::vector<float> x(static_cast<size_t>(M) * K);
+  for (auto& v : x) v = nd(rng);
+  std::vector<float> ref(static_cast<size_t>(M) * N), got(static_cast<size_t>(M) * N);
+  felsic::kernels::h3_q3k_gemm_ref_f32(w.data(), x.data(), ref.data(), M, N, K);
+
+  felsic::kernels::BlockQ3K* d_w = nullptr;
+  float *d_x = nullptr, *d_y = nullptr;
+  bool ok_cuda = check_cuda(cudaMalloc(&d_w, w.size() * sizeof(felsic::kernels::BlockQ3K)), "alloc w") &&
+                 check_cuda(cudaMalloc(&d_x, x.size() * sizeof(float)), "alloc x") &&
+                 check_cuda(cudaMalloc(&d_y, got.size() * sizeof(float)), "alloc y") &&
+                 check_cuda(cudaMemcpy(d_w, w.data(), w.size() * sizeof(felsic::kernels::BlockQ3K), cudaMemcpyHostToDevice), "cpy w") &&
+                 check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x") &&
+                 felsic::kernels::launch_h3_q3k_gemm_f32(d_w, d_x, d_y, M, N, K) == 0 &&
+                 check_cuda(cudaMemcpy(got.data(), d_y, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy y");
+  if (d_w) cudaFree(d_w);
+  if (d_x) cudaFree(d_x);
+  if (d_y) cudaFree(d_y);
+  if (!ok_cuda) return false;
+  const float worst = max_abs_err(ref, got);
+  const bool ok = worst < 1e-4f;
+  std::cout << (ok ? "[PASS] " : "[FAIL] ") << "h3_q3k_gemm_f32 (M=" << M << " N=" << N << " K=" << K << ") max_abs_err=" << worst << "\n";
+  return ok;
+}
+
 bool test_q4k_gemm() {
   constexpr uint32_t M = 5, N = 37, K = 512;
   const uint32_t nb = K / felsic::kernels::kQkK;
@@ -216,7 +292,8 @@ int main() {
     cudaGetDeviceProperties(&prop, d);
     cudaSetDevice(d);
     std::cout << "=== GPU " << d << ": " << prop.name << " (sm_" << prop.major << prop.minor << ") ===\n";
-    if (!test_adaln_interp() || !test_rmsnorm_f16() || !test_rope_3d() || !test_q4k_gemm()) {
+    if (!test_adaln_interp() || !test_rmsnorm_f16() || !test_rope_3d() ||
+        !test_q2k_gemm() || !test_q3k_gemm() || !test_q4k_gemm()) {
       std::cerr << "FAIL on GPU " << d << "\n";
       return 1;
     }
