@@ -135,15 +135,17 @@ int main(int argc, char** argv) {
     out_dim = dit.video_out_dim();
   }
   std::vector<float> vel;
-  // Exact MiniMaxH3ImageModel PDD 6-step schedule (model.py:896 passes t = 1.0 - sigma!).
+  // Exact MiniMax-H3-Image distilled 6-step PDD sigma grid (fallback to shift=12 for non-PDD step counts).
+  static constexpr float kH3ImagePddSigmas[7] = {1.0f, 0.9675f, 0.8875f, 0.75f, 0.5328f, 0.232f, 0.0f};
   auto h3_shift = [](float s, float shift) -> float {
     return (shift * s) / (1.0f + (shift - 1.0f) * s);
   };
+  const bool use_pdd_grid = (out_dim == 576u && steps == 6u);
   for (uint32_t s = 0; s < steps; ++s) {
     const float lin_cur = 1.0f - static_cast<float>(s) / static_cast<float>(steps);
     const float lin_next = 1.0f - static_cast<float>(s + 1u) / static_cast<float>(steps);
-    const float sigma_cur = h3_shift(lin_cur, 12.0f);
-    const float sigma_next = h3_shift(lin_next, 12.0f);
+    const float sigma_cur = use_pdd_grid ? kH3ImagePddSigmas[s] : h3_shift(lin_cur, 12.0f);
+    const float sigma_next = use_pdd_grid ? kH3ImagePddSigmas[s + 1u] : h3_shift(lin_next, 12.0f);
     const float t_emb_val = use_t_asc ? sigma_cur : (1.0f - sigma_cur);
     const float dt = sigma_next - sigma_cur; // negative: moving from sigma=1 -> 0
     const auto ts0 = std::chrono::steady_clock::now();
