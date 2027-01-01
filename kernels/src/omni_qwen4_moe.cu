@@ -607,7 +607,7 @@ __global__ void bf16_gemv_fast_kernel(const uint16_t* __restrict__ w,
   if (lane == 0) y[row] = acc;
 }
 
-// Fast SMEM-cached Q6_K GEMV (warp per row, x in SMEM — accelerates LM head [248320 x 2048]!).
+// Fast SMEM-cached Q6_K GEMV (2 rows / warp = 16 rows / block, x in SMEM — accelerates LM head [248320 x 2048]!).
 template <int kWarpsPerBlock>
 __global__ void q6k_gemv_fast_kernel(const BlockQ6K* __restrict__ w,
                                      const float* __restrict__ x,
@@ -628,46 +628,50 @@ __global__ void q6k_gemv_fast_kernel(const BlockQ6K* __restrict__ w,
   }
   __syncthreads();
 
-  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
-  if (row >= rows) return;
-
   const uint32_t bpr = cols >> 8;
-  const BlockQ6K* row_ptr = w + static_cast<size_t>(row) * bpr;
-  float acc = 0.0f;
-  for (uint32_t b = 0; b < bpr; ++b) {
-    const BlockQ6K* blk = row_ptr + b;
-    const float d = fp16_to_f32_d(blk->d);
-    const float* xb = s_x + b * 256u;
-    const uint32_t l = lane; // 0..31 (8 weights per lane: 2 halves * 4 offsets)
-    const uint32_t is = l >> 4; // 0 or 1
-    const uint8_t ql0 = blk->ql[l];
-    const uint8_t ql1 = blk->ql[l + 32u];
-    const uint8_t qh0 = blk->qh[l];
-    const int8_t q1 = static_cast<int8_t>((ql0 & 0x0Fu) | (((qh0 >> 0) & 3u) << 4)) - 32;
-    const int8_t q2 = static_cast<int8_t>((ql1 & 0x0Fu) | (((qh0 >> 2) & 3u) << 4)) - 32;
-    const int8_t q3 = static_cast<int8_t>((ql0 >> 4)    | (((qh0 >> 4) & 3u) << 4)) - 32;
-    const int8_t q4 = static_cast<int8_t>((ql1 >> 4)    | (((qh0 >> 6) & 3u) << 4)) - 32;
-    float bacc = 0.0f;
-    bacc = fmaf(static_cast<float>(blk->scales[is + 0]) * static_cast<float>(q1), xb[l + 0u], bacc);
-    bacc = fmaf(static_cast<float>(blk->scales[is + 2]) * static_cast<float>(q2), xb[l + 32u], bacc);
-    bacc = fmaf(static_cast<float>(blk->scales[is + 4]) * static_cast<float>(q3), xb[l + 64u], bacc);
-    bacc = fmaf(static_cast<float>(blk->scales[is + 6]) * static_cast<float>(q4), xb[l + 96u], bacc);
+  const uint32_t l = lane;
+  const uint32_t is = l >> 4;
+  const uint32_t r_base = blockIdx.x * (kWarpsPerBlock * 2u) + warp * 2u;
 
-    const uint8_t ql2 = blk->ql[l + 64u];
-    const uint8_t ql3 = blk->ql[l + 96u];
-    const uint8_t qh1 = blk->qh[l + 32u];
-    const int8_t q5 = static_cast<int8_t>((ql2 & 0x0Fu) | (((qh1 >> 0) & 3u) << 4)) - 32;
-    const int8_t q6 = static_cast<int8_t>((ql3 & 0x0Fu) | (((qh1 >> 2) & 3u) << 4)) - 32;
-    const int8_t q7 = static_cast<int8_t>((ql2 >> 4)    | (((qh1 >> 4) & 3u) << 4)) - 32;
-    const int8_t q8 = static_cast<int8_t>((ql3 >> 4)    | (((qh1 >> 6) & 3u) << 4)) - 32;
-    bacc = fmaf(static_cast<float>(blk->scales[is + 8])  * static_cast<float>(q5), xb[l + 128u], bacc);
-    bacc = fmaf(static_cast<float>(blk->scales[is + 10]) * static_cast<float>(q6), xb[l + 160u], bacc);
-    bacc = fmaf(static_cast<float>(blk->scales[is + 12]) * static_cast<float>(q7), xb[l + 192u], bacc);
-    bacc = fmaf(static_cast<float>(blk->scales[is + 14]) * static_cast<float>(q8), xb[l + 224u], bacc);
-    acc += d * bacc;
+#pragma unroll
+  for (uint32_t rr = 0; rr < 2u; ++rr) {
+    const uint32_t row = r_base + rr;
+    if (row >= rows) break;
+    const BlockQ6K* row_ptr = w + static_cast<size_t>(row) * bpr;
+    float acc = 0.0f;
+    for (uint32_t b = 0; b < bpr; ++b) {
+      const BlockQ6K* blk = row_ptr + b;
+      const float d = fp16_to_f32_d(blk->d);
+      const float* xb = s_x + b * 256u;
+      const uint8_t ql0 = blk->ql[l];
+      const uint8_t ql1 = blk->ql[l + 32u];
+      const uint8_t qh0 = blk->qh[l];
+      const int8_t q1 = static_cast<int8_t>((ql0 & 0x0Fu) | (((qh0 >> 0) & 3u) << 4)) - 32;
+      const int8_t q2 = static_cast<int8_t>((ql1 & 0x0Fu) | (((qh0 >> 2) & 3u) << 4)) - 32;
+      const int8_t q3 = static_cast<int8_t>((ql0 >> 4)    | (((qh0 >> 4) & 3u) << 4)) - 32;
+      const int8_t q4 = static_cast<int8_t>((ql1 >> 4)    | (((qh0 >> 6) & 3u) << 4)) - 32;
+      float bacc = 0.0f;
+      bacc = fmaf(static_cast<float>(blk->scales[is + 0]) * static_cast<float>(q1), xb[l + 0u], bacc);
+      bacc = fmaf(static_cast<float>(blk->scales[is + 2]) * static_cast<float>(q2), xb[l + 32u], bacc);
+      bacc = fmaf(static_cast<float>(blk->scales[is + 4]) * static_cast<float>(q3), xb[l + 64u], bacc);
+      bacc = fmaf(static_cast<float>(blk->scales[is + 6]) * static_cast<float>(q4), xb[l + 96u], bacc);
+
+      const uint8_t ql2 = blk->ql[l + 64u];
+      const uint8_t ql3 = blk->ql[l + 96u];
+      const uint8_t qh1 = blk->qh[l + 32u];
+      const int8_t q5 = static_cast<int8_t>((ql2 & 0x0Fu) | (((qh1 >> 0) & 3u) << 4)) - 32;
+      const int8_t q6 = static_cast<int8_t>((ql3 & 0x0Fu) | (((qh1 >> 2) & 3u) << 4)) - 32;
+      const int8_t q7 = static_cast<int8_t>((ql2 >> 4)    | (((qh1 >> 4) & 3u) << 4)) - 32;
+      const int8_t q8 = static_cast<int8_t>((ql3 >> 4)    | (((qh1 >> 6) & 3u) << 4)) - 32;
+      bacc = fmaf(static_cast<float>(blk->scales[is + 8])  * static_cast<float>(q5), xb[l + 128u], bacc);
+      bacc = fmaf(static_cast<float>(blk->scales[is + 10]) * static_cast<float>(q6), xb[l + 160u], bacc);
+      bacc = fmaf(static_cast<float>(blk->scales[is + 12]) * static_cast<float>(q7), xb[l + 192u], bacc);
+      bacc = fmaf(static_cast<float>(blk->scales[is + 14]) * static_cast<float>(q8), xb[l + 224u], bacc);
+      acc += d * bacc;
+    }
+    acc = warp_sum_d(acc);
+    if (lane == 0) y[row] = acc;
   }
-  acc = warp_sum_d(acc);
-  if (lane == 0) y[row] = acc;
 }
 
 // Track A Fusion 1: router + shexp_gate_inp(sigmoid) + shexp_gate + shexp_up in ONE launch.
@@ -1076,7 +1080,7 @@ int launch_q6k_gemv_fast_f32(const uint8_t* d_w,
   const size_t smem = static_cast<size_t>(cols) * sizeof(float);
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
   constexpr int kWarps = 8;
-  const dim3 grid((rows + kWarps - 1u) / kWarps);
+  const dim3 grid((rows + (kWarps * 2u) - 1u) / (kWarps * 2u));
   const dim3 block(kWarps * 32u);
   q6k_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
       reinterpret_cast<const BlockQ6K*>(d_w), d_x, d_y, rows, cols);
