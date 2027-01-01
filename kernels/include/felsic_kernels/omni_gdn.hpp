@@ -162,6 +162,73 @@ int launch_gdn_rms_norm_gated_f32(const float* d_x,
                                   uint32_t dim,
                                   float eps = 1e-6f,
                                   void* stream = nullptr) noexcept;
+
+// Ampere sm_80+ TF32 Tensor-Core WY-Chunked GDN Prefill (C = 16 chunkwise WY-representation,
+// mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32, resident SMEM state across chunks; d_k == 128).
+int launch_gdn_prefill_wy_tf32(const float* d_q,
+                               const float* d_k,
+                               const float* d_v,
+                               const float* d_a,
+                               const float* d_b,
+                               const float* d_a_log,
+                               const float* d_dt_bias,
+                               float* d_state,
+                               float* d_out,
+                               uint32_t seq_len,
+                               uint32_t num_k_heads,
+                               uint32_t num_v_heads,
+                               uint32_t head_k_dim,
+                               uint32_t head_v_dim,
+                               bool use_qk_l2norm = true,
+                               float l2_eps = 1e-6f,
+                               void* stream = nullptr) noexcept;
+
+// Speculative multi-token GDN decode (T = 1..16): runs all seq_len tokens for output verification,
+// committing recurrent d_state ONLY at token index (n_keep - 1) so rejected draft tails require zero rollback!
+int launch_gdn_decode_spec_f32(const float* d_q,
+                               const float* d_k,
+                               const float* d_v,
+                               const float* d_a,
+                               const float* d_b,
+                               const float* d_a_log,
+                               const float* d_dt_bias,
+                               float* d_state,
+                               float* d_out,
+                               uint32_t seq_len,
+                               uint32_t n_keep,
+                               uint32_t num_k_heads,
+                               uint32_t num_v_heads,
+                               uint32_t head_k_dim,
+                               uint32_t head_v_dim,
+                               bool use_qk_l2norm = true,
+                               float l2_eps = 1e-6f,
+                               void* stream = nullptr) noexcept;
+
+// Kimi Delta Attention (KDA) per-channel exponential decay step (GLM-5.3).
+// decay_log: [H, d_k] (<= 0 per K-channel), beta: [H], state: [H, d_k, d_v].
+int launch_kda_step_f32(const float* d_q,
+                        const float* d_k,
+                        const float* d_v,
+                        const float* d_decay_log,
+                        const float* d_beta,
+                        float* d_state,
+                        float* d_out,
+                        uint32_t num_heads,
+                        uint32_t head_k_dim,
+                        uint32_t head_v_dim,
+                        void* stream = nullptr) noexcept;
 #endif
+
+// CPU FP32 golden reference for Kimi Delta Attention (per-channel decay).
+void kda_step_ref_f32(const float* q,
+                      const float* k,
+                      const float* v,
+                      const float* decay_log,
+                      const float* beta,
+                      float* state,
+                      float* out,
+                      uint32_t num_heads,
+                      uint32_t head_k_dim,
+                      uint32_t head_v_dim) noexcept;
 
 } // namespace felsic::kernels

@@ -11,7 +11,16 @@ if(FELSIC_ENABLE_CUDA)
     src/omni_ops.cu
     src/omni_attn.cu
     src/omni_gdn.cu
+    src/omni_gdn_tc.cu
     src/omni_full_attn.cu
+    src/quant_pack.cu
+    src/quant_mmvq_k.cu
+    src/quant_mmvq_fp4_iq.cu
+    src/quant_gemm_tc.cu
+    src/attn_tc.cu
+    src/moe_exec.cu
+    src/mla_hyper.cu
+    src/sampler_spec.cu
     src/klein9b_ops.cu
     src/klein9b_block.cu
     src/klein9b_double_block.cu
