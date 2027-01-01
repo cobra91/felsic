@@ -189,21 +189,36 @@ __global__ void gdn_qwen4_recurrence_kernel(const float* __restrict__ qkv_conv,
   const float alpha_raw = beta_alpha[32u + vh];
   const float decay = expf(ssm_a[vh] * softplus_f(alpha_raw + ssm_dt[vh]));
 
-  // State row for (vh, v_row = tid): S[vh, tid, 0..127]
-  float* s_row = state + (static_cast<size_t>(vh) * kDim + tid) * kDim;
+  // State row for (vh, v_row = tid): S[vh, tid, 0..127] — float4 vectorized (4x fewer load/store ops!)
+  float4* s_row4 = reinterpret_cast<float4*>(state + (static_cast<size_t>(vh) * kDim + tid) * kDim);
+  const float4* k4 = reinterpret_cast<const float4*>(s_k);
+  const float4* q4 = reinterpret_cast<const float4*>(s_q);
   float sk = 0.0f;
-  for (uint32_t j = 0; j < kDim; ++j) {
-    const float sv = s_row[j] * decay;
-    s_row[j] = sv;
-    sk += sv * s_k[j];
+#pragma unroll 4
+  for (uint32_t j = 0; j < (kDim >> 2); ++j) {
+    float4 sv = s_row4[j];
+    sv.x *= decay;
+    sv.y *= decay;
+    sv.z *= decay;
+    sv.w *= decay;
+    s_row4[j] = sv;
+    const float4 kv = k4[j];
+    sk = fmaf(sv.x, kv.x, fmaf(sv.y, kv.y, fmaf(sv.z, kv.z, fmaf(sv.w, kv.w, sk))));
   }
   const float v_val = qkv_conv[4096u + vh * kDim + tid];
   const float delta = beta * (v_val - sk);
   float o_val = 0.0f;
-  for (uint32_t j = 0; j < kDim; ++j) {
-    const float sv = s_row[j] + delta * s_k[j];
-    s_row[j] = sv;
-    o_val += sv * s_q[j];
+#pragma unroll 4
+  for (uint32_t j = 0; j < (kDim >> 2); ++j) {
+    float4 sv = s_row4[j];
+    const float4 kv = k4[j];
+    const float4 qv = q4[j];
+    sv.x = fmaf(delta, kv.x, sv.x);
+    sv.y = fmaf(delta, kv.y, sv.y);
+    sv.z = fmaf(delta, kv.z, sv.z);
+    sv.w = fmaf(delta, kv.w, sv.w);
+    s_row4[j] = sv;
+    o_val = fmaf(sv.x, qv.x, fmaf(sv.y, qv.y, fmaf(sv.z, qv.z, fmaf(sv.w, qv.w, o_val))));
   }
   s_o[tid] = o_val;
   __syncthreads();

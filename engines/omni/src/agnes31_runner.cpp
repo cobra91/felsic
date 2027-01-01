@@ -722,16 +722,27 @@ struct Agnes31Runner::Impl {
     using namespace felsic::kernels;
     GpuScratch& S = sc[slot];
     cudaStream_t st = S.stream;
+    bool prev_ffn_pending = false;
     for (uint32_t l = l_begin; l < l_end; ++l) {
       const DevLayer& ly = layers[l];
       if (l == Agnes31Config::kPleLayerIndex && model.has_ple_table() && model.meta().has_ple_meta) {
+        if (prev_ffn_pending) {
+          launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
+          prev_ffn_pending = false;
+        }
         dispatch_gemv(ple_key.type, ple_key.d_ptr, d_ple_in, d_ple_k, ple_key.rows, ple_key.cols, st);
         dispatch_gemv(ple_value.type, ple_value.d_ptr, d_ple_in, d_ple_v, ple_value.rows, ple_value.cols, st);
         launch_ple_mix_dpos_f32(S.d_H, d_ple_k, d_ple_v, ple_norm_key, ple_norm_query, ple_norm_conv,
                                 ple_conv1d, d_ple_b_hist, S.d_pos, Agnes31Config::kRmsEps, st);
       }
 
-      launch_hc_norm_streams_f32(S.d_H, ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      if (prev_ffn_pending) {
+        launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate,
+                                          ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+        prev_ffn_pending = false;
+      } else {
+        launch_hc_norm_streams_f32(S.d_H, ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      }
       dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
                     S.d_N, S.d_down_out, 260u, 8192u, st);
       launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
@@ -807,11 +818,16 @@ struct Agnes31Runner::Impl {
           ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
           S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
 
-      launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
+      prev_ffn_pending = true;
     }
 
     if (include_output) {
-      launch_hc_norm_streams_f32(S.d_H, output_hc_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      if (prev_ffn_pending) {
+        launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate,
+                                          output_hc_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      } else {
+        launch_hc_norm_streams_f32(S.d_H, output_hc_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      }
       dispatch_gemv(output_hc_down.type, output_hc_down.d_ptr,
                     S.d_N, S.d_down_out, 256u, 8192u, st);
       launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, nullptr, 256u, 4u, st);
@@ -821,6 +837,8 @@ struct Agnes31Runner::Impl {
       dispatch_gemv(output_weight.type, output_weight.d_ptr,
                     S.d_x, d_logits, output_weight.rows, output_weight.cols, st);
       launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st);
+    } else if (prev_ffn_pending) {
+      launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
     }
   }
 
