@@ -112,6 +112,8 @@ window.FELSIC_LOCALES.es = {
     auth_placeholder: 'Token de acceso',
     auth_connect: 'Conectar',
     auth_invalid: 'Token de acceso no válido.',
+    code_copy: 'Copiar',
+    code_copied: 'Copiado',
     live_btn: 'Live',
     live_start_title: 'Iniciar Dúplex live (Voz + Foto + Webcam)',
     live_cfg_title: 'Ajustes de audio, webcam y dúplex',

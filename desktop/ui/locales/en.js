@@ -112,6 +112,8 @@ window.FELSIC_LOCALES.en = {
     auth_placeholder: 'Access token',
     auth_connect: 'Connect',
     auth_invalid: 'Invalid access token.',
+    code_copy: 'Copy',
+    code_copied: 'Copied',
     live_btn: 'Live',
     live_start_title: 'Start Live Duplex (Voice + Photo + Webcam)',
     live_cfg_title: 'Audio, webcam and duplex settings',

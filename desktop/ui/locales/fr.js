@@ -112,6 +112,8 @@ window.FELSIC_LOCALES.fr = {
     auth_placeholder: 'Jeton d’accès',
     auth_connect: 'Connexion',
     auth_invalid: 'Jeton d’accès invalide.',
+    code_copy: 'Copier',
+    code_copied: 'Copié',
     live_btn: 'Live',
     live_start_title: 'Démarrer le Duplex live (Voix + Photo + Webcam)',
     live_cfg_title: 'Réglages audio, webcam et duplex',
