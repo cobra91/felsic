@@ -48,6 +48,10 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
 // Indirect-pointer variants for mono-GPU zero-copy MoE (reads per-expert device pointers from
 // d_gate_ptrs[k] / d_up_ptrs[k] / d_down_ptrs[k] produced by mono_moe_route_split_kernel).
 // 100% CUDA-Graph capturable, zero host sync, supports Q8_0 / Q4_K / IQ3_S / IQ4_XS.
+// Optional miss_mask/up_miss_mask/filter_mode enables true hits // misses overlap across streams:
+//   filter_mode == 0: process all experts (default)
+//   filter_mode == 1: process hits only   (miss_mask[k] == nullptr && up_miss_mask[k] == nullptr)
+//   filter_mode == 2: process misses only (miss_mask[k] != nullptr || up_miss_mask[k] != nullptr)
 int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
                                                          const uint8_t* const* d_gate_ptrs,
                                                          uint32_t up_type,
@@ -57,7 +61,10 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
                                                          float* d_act,
                                                          uint32_t hidden,
                                                          uint32_t inter,
-                                                         void* stream = nullptr) noexcept;
+                                                         void* stream = nullptr,
+                                                         const uint8_t* const* d_miss_mask = nullptr,
+                                                         const uint8_t* const* d_up_miss_mask = nullptr,
+                                                         int32_t filter_mode = 0) noexcept;
 
 int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
                                                    const uint8_t* const* d_down_ptrs,

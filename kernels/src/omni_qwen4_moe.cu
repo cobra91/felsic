@@ -306,7 +306,19 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_iq4xs_dp4a_indirect_kernel(
     const float* __restrict__ x,
     float* __restrict__ act,
     uint32_t hidden,
-    uint32_t inter) {
+    uint32_t inter,
+    const uint8_t* const* __restrict__ miss_mask,
+    const uint8_t* const* __restrict__ up_miss_mask,
+    int32_t filter_mode) {
+  const uint32_t k = blockIdx.y;
+  if (miss_mask != nullptr && filter_mode != 0) {
+    const bool is_miss = (miss_mask[k] != nullptr) ||
+                         (up_miss_mask != nullptr && up_miss_mask[k] != nullptr);
+    if ((filter_mode == 1 && is_miss) || (filter_mode == 2 && !is_miss)) {
+      pdl_launch_dependents_d();
+      return;
+    }
+  }
   extern __shared__ uint8_t s_raw[];
   int8_t* s_xq = reinterpret_cast<int8_t*>(s_raw);
   float* s_xs = reinterpret_cast<float*>(s_raw + ((hidden + 15u) & ~15u));
@@ -333,7 +345,6 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_iq4xs_dp4a_indirect_kernel(
   __syncthreads();
   pdl_launch_dependents_d();
 
-  const uint32_t k = blockIdx.y;
   const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
   if (row >= inter) return;
 
@@ -413,7 +424,19 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_indirect_kernel(uint32_t gate_t
                                                                  const float* __restrict__ x,
                                                                  float* __restrict__ act,
                                                                  uint32_t hidden,
-                                                                 uint32_t inter) {
+                                                                 uint32_t inter,
+                                                                 const uint8_t* const* __restrict__ miss_mask,
+                                                                 const uint8_t* const* __restrict__ up_miss_mask,
+                                                                 int32_t filter_mode) {
+  const uint32_t k = blockIdx.y;
+  if (miss_mask != nullptr && filter_mode != 0) {
+    const bool is_miss = (miss_mask[k] != nullptr) ||
+                         (up_miss_mask != nullptr && up_miss_mask[k] != nullptr);
+    if ((filter_mode == 1 && is_miss) || (filter_mode == 2 && !is_miss)) {
+      pdl_launch_dependents_d();
+      return;
+    }
+  }
   extern __shared__ float s_x[];
   const uint32_t tid = threadIdx.x;
   const uint32_t lane = tid & 31u;
@@ -430,7 +453,6 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_indirect_kernel(uint32_t gate_t
   __syncthreads();
   pdl_launch_dependents_d();
 
-  const uint32_t k = blockIdx.y;
   const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
   if (row >= inter) return;
 
@@ -916,7 +938,10 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
                                                          float* d_act,
                                                          uint32_t hidden,
                                                          uint32_t inter,
-                                                         void* stream) noexcept {
+                                                         void* stream,
+                                                         const uint8_t* const* d_miss_mask,
+                                                         const uint8_t* const* d_up_miss_mask,
+                                                         int32_t filter_mode) noexcept {
   if (!d_gate_ptrs || !d_up_ptrs || !d_x || !d_act ||
       top_k == 0 || hidden == 0 || inter == 0 || (hidden & 3u) != 0 ||
       (reinterpret_cast<uintptr_t>(d_x) & 15u) != 0) {
@@ -934,7 +959,7 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
     const size_t smem_q = static_cast<size_t>((hidden + 15u) & ~15u) +
                           static_cast<size_t>(hidden >> 5) * sizeof(float);
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
-    if (device_supports_pdl()) {
+    if (device_supports_pdl() && filter_mode == 0) {
       cudaLaunchAttribute attrs[1]{};
       attrs[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
       attrs[0].val.programmaticStreamSerializationAllowed = 1;
@@ -947,17 +972,17 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
       cfg.numAttrs = 1;
       return static_cast<int>(cudaLaunchKernelEx(
           &cfg, qwen4_grouped_moe_gate_up_swiglu_iq4xs_dp4a_indirect_kernel<kWarps>,
-          d_gate_ptrs, grb, d_up_ptrs, urb, d_x, d_act, hidden, inter));
+          d_gate_ptrs, grb, d_up_ptrs, urb, d_x, d_act, hidden, inter, d_miss_mask, d_up_miss_mask, filter_mode));
     }
 #endif
     qwen4_grouped_moe_gate_up_swiglu_iq4xs_dp4a_indirect_kernel<kWarps><<<grid, block, smem_q, cs>>>(
-        d_gate_ptrs, grb, d_up_ptrs, urb, d_x, d_act, hidden, inter);
+        d_gate_ptrs, grb, d_up_ptrs, urb, d_x, d_act, hidden, inter, d_miss_mask, d_up_miss_mask, filter_mode);
     return static_cast<int>(cudaGetLastError());
   }
   const size_t smem = static_cast<size_t>(hidden) * sizeof(float);
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
-  if (device_supports_pdl()) {
+  if (device_supports_pdl() && filter_mode == 0) {
     cudaLaunchAttribute attrs[1]{};
     attrs[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
     attrs[0].val.programmaticStreamSerializationAllowed = 1;
@@ -970,11 +995,11 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
     cfg.numAttrs = 1;
     return static_cast<int>(cudaLaunchKernelEx(
         &cfg, qwen4_grouped_moe_gate_up_swiglu_indirect_kernel<kWarps>,
-        gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter));
+        gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter, d_miss_mask, d_up_miss_mask, filter_mode));
   }
 #endif
   qwen4_grouped_moe_gate_up_swiglu_indirect_kernel<kWarps><<<grid, block, smem, cs>>>(
-      gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter);
+      gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter, d_miss_mask, d_up_miss_mask, filter_mode);
   return static_cast<int>(cudaGetLastError());
 }
 

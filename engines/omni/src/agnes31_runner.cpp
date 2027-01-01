@@ -963,15 +963,43 @@ struct Agnes31Runner::Impl {
             ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
             256u, 8u, d_mono_ptrs,
             d_mono_miss[0], d_mono_miss[1], d_mono_miss[2], st);
-        felsic::kernels::launch_mono_moe_pull_zero_copy_3(
-            d_mono_miss[0], d_mono_miss[1], d_mono_miss[2],
-            d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
-            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
-            8u, st);
-        launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
-            ly.gate_exps.type, d_mono_ptrs,
-            ly.up_exps.type, d_mono_ptrs + 8u,
-            8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+        if (allow_shexp_overlap && miss_events[2] != nullptr && miss_events[3] != nullptr) {
+          // True hits // misses overlap inside the CUDA Graph:
+          //   prefetch_stream: shexp_swiglu_down (already queued!) -> gate_up HITS (VRAM)
+          //   st:              pull_zero_copy_3 (PCIe DMA)         -> gate_up MISSES (staging)
+          cudaEventRecord(miss_events[2], st);
+          cudaStreamWaitEvent(prefetch_stream, miss_events[2], 0);
+          launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
+              ly.gate_exps.type, d_mono_ptrs,
+              ly.up_exps.type, d_mono_ptrs + 8u,
+              8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, prefetch_stream,
+              d_mono_miss[0], d_mono_miss[1], 1);
+          cudaEventRecord(miss_events[3], prefetch_stream);
+          felsic::kernels::launch_mono_moe_pull_zero_copy_3(
+              d_mono_miss[0], d_mono_miss[1], d_mono_miss[2],
+              d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
+              ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+              8u, st);
+          launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
+              ly.gate_exps.type, d_mono_ptrs,
+              ly.up_exps.type, d_mono_ptrs + 8u,
+              8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st,
+              d_mono_miss[0], d_mono_miss[1], 2);
+          cudaStreamWaitEvent(st, miss_events[3], 0);
+          // shexp_swiglu_down is ordered before gate_up HITS on prefetch_stream,
+          // so waiting on miss_events[3] also guarantees S.d_y is complete!
+          shexp_async_pending = false;
+        } else {
+          felsic::kernels::launch_mono_moe_pull_zero_copy_3(
+              d_mono_miss[0], d_mono_miss[1], d_mono_miss[2],
+              d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
+              ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+              8u, st);
+          launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
+              ly.gate_exps.type, d_mono_ptrs,
+              ly.up_exps.type, d_mono_ptrs + 8u,
+              8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+        }
         launch_qwen4_grouped_moe_down_sum_indirect_f32(
             ly.down_exps.type, d_mono_ptrs + 16u,
             S.d_topk_w, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
