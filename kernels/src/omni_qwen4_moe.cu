@@ -29,6 +29,18 @@ __device__ __forceinline__ float silu_d(float x) {
   return x / (1.0f + __expf(-x));
 }
 
+__device__ __forceinline__ void pdl_wait_d() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+  asm volatile("griddepcontrol.wait;\n" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void pdl_launch_dependents_d() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+  asm volatile("griddepcontrol.launch_dependents;\n" ::: "memory");
+#endif
+}
+
 __device__ __forceinline__ float warp_sum_d(float v) {
 #pragma unroll
   for (int off = 16; off > 0; off >>= 1) {
@@ -199,10 +211,12 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_kernel(uint32_t gate_type,
   const uint32_t h4 = hidden >> 2;
   const float4* x4 = reinterpret_cast<const float4*>(x);
   float4* sx4 = reinterpret_cast<float4*>(s_x);
+  pdl_wait_d();
   for (uint32_t i = tid; i < h4; i += nthreads) {
     sx4[i] = x4[i];
   }
   __syncthreads();
+  pdl_launch_dependents_d();
 
   const uint32_t k = blockIdx.y;
   const int32_t raw_eid = topk_idx[k];
@@ -244,10 +258,12 @@ __global__ void qwen4_grouped_moe_down_sum_kernel(uint32_t down_type,
   const uint32_t total4 = (top_k * inter) >> 2;
   const float4* a4 = reinterpret_cast<const float4*>(act);
   float4* sa4 = reinterpret_cast<float4*>(s_act);
+  pdl_wait_d();
   for (uint32_t i = tid; i < total4; i += nthreads) {
     sa4[i] = a4[i];
   }
   __syncthreads();
+  pdl_launch_dependents_d();
 
   const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
   if (row >= hidden) return;
@@ -287,10 +303,12 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_indirect_kernel(uint32_t gate_t
   const uint32_t h4 = hidden >> 2;
   const float4* x4 = reinterpret_cast<const float4*>(x);
   float4* sx4 = reinterpret_cast<float4*>(s_x);
+  pdl_wait_d();
   for (uint32_t i = tid; i < h4; i += nthreads) {
     sx4[i] = x4[i];
   }
   __syncthreads();
+  pdl_launch_dependents_d();
 
   const uint32_t k = blockIdx.y;
   const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
@@ -328,10 +346,12 @@ __global__ void qwen4_grouped_moe_down_sum_indirect_kernel(uint32_t down_type,
   const uint32_t total4 = (top_k * inter) >> 2;
   const float4* a4 = reinterpret_cast<const float4*>(act);
   float4* sa4 = reinterpret_cast<float4*>(s_act);
+  pdl_wait_d();
   for (uint32_t i = tid; i < total4; i += nthreads) {
     sa4[i] = a4[i];
   }
   __syncthreads();
+  pdl_launch_dependents_d();
 
   const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
   if (row >= hidden) return;
@@ -517,10 +537,12 @@ __global__ void qwen4_moe_front_fused_kernel(const float* __restrict__ router_f3
   const uint32_t h4 = hidden >> 2;
   const float4* x4 = reinterpret_cast<const float4*>(x);
   float4* sx4 = reinterpret_cast<float4*>(s_x);
+  pdl_wait_d();
   for (uint32_t i = tid; i < h4; i += nthreads) {
     sx4[i] = x4[i];
   }
   __syncthreads();
+  pdl_launch_dependents_d();
 
   const uint32_t b = blockIdx.x;
   if (b < router_blocks) {
