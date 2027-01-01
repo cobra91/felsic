@@ -26,6 +26,23 @@ H3AudioVaeAudit audit_h3_audio_vae_safetensors(const std::string& path);
 bool write_wav_mono_pcm16(const std::string& path,
                           const float* samples,
                           size_t num_samples,
-                          uint32_t sample_rate = 24000u) noexcept;
+                          uint32_t sample_rate = 32000u) noexcept;
+
+// Writes an interleaved stereo 16-bit PCM WAV file from planar left/right float32 waveforms.
+bool write_wav_stereo_pcm16(const std::string& path,
+                            const float* left,
+                            const float* right,
+                            size_t num_samples,
+                            uint32_t sample_rate = 32000u) noexcept;
+
+// Native BigVGAN 32 kHz stereo decoder for minimax_h3_audio_vae_fp32.safetensors.
+// Input: normalized latents [ch * T, 32] channel-major (ch0 t0..T-1, ch1 t0..T-1).
+// Output: planar stereo waveforms out_left, out_right of length T * 800 samples at 32 kHz.
+bool decode_h3_audio_vae_f32(const std::string& safetensors_path,
+                             const float* latents_packed,
+                             uint32_t latent_t,
+                             std::vector<float>& out_left,
+                             std::vector<float>& out_right,
+                             std::string& error);
 
 } // namespace felsic::video

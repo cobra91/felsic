@@ -26,7 +26,10 @@ public:
                               uint32_t num_tokens,
                               std::vector<float>& out_patches,
                               std::string& error,
-                              int gpu_index = 0) const;
+                              int gpu_index = 0,
+                              uint32_t grid_t = 1,
+                              uint32_t grid_h = 0,
+                              uint32_t grid_w = 0) const;
 
 private:
   const H3ImageVaeLoader& loader_;

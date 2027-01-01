@@ -107,6 +107,9 @@ target_link_libraries(felsic_klein9b_gen PRIVATE felsic_image)
 add_executable(felsic_h3_gen tests/h3_gen_cli.cpp)
 target_link_libraries(felsic_h3_gen PRIVATE felsic_video felsic_image)
 
+add_executable(felsic_h3_video_gen tests/h3_video_gen_cli.cpp)
+target_link_libraries(felsic_h3_video_gen PRIVATE felsic_video felsic_image)
+
   if(FELSIC_ENABLE_CUDA)
     add_executable(felsic_kernels_bench tests/kernels_bench.cpp)
     target_link_libraries(felsic_kernels_bench PRIVATE felsic_kernels CUDA::cudart)

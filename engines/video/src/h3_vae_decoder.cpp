@@ -92,9 +92,13 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
                                           uint32_t num_tokens,
                                           std::vector<float>& out_patches,
                                           std::string& error,
-                                          int gpu_index) const {
+                                          int gpu_index,
+                                          uint32_t grid_t,
+                                          uint32_t grid_h,
+                                          uint32_t grid_w) const {
 #ifndef FELSIC_KERNELS_CUDA
   (void)latents_f32; (void)num_tokens; (void)out_patches; (void)gpu_index;
+  (void)grid_t; (void)grid_h; (void)grid_w;
   error = "h3_vae_cuda_disabled";
   return false;
 #else
@@ -188,16 +192,37 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
 
   // Normalized coordinates in [-1, 1] per create_token_ids(), suffix rows remain 0 (no rotation).
   std::vector<float> coords(static_cast<size_t>(seq_len) * n_rope_dims, 0.0f);
-  const uint32_t side = static_cast<uint32_t>(std::round(std::sqrt(static_cast<double>(num_tokens))));
-  const uint32_t w_dim = (side > 0u && side * side == num_tokens) ? side : num_tokens;
-  const uint32_t h_dim = num_tokens / w_dim;
+  const uint32_t t_dim = (grid_t > 0u) ? grid_t : 1u;
+  uint32_t h_dim = grid_h;
+  uint32_t w_dim = grid_w;
+  if (h_dim == 0u || w_dim == 0u || static_cast<uint64_t>(t_dim) * h_dim * w_dim != num_tokens) {
+    if (num_tokens == 0u || t_dim > num_tokens) {
+      error = "h3_vae_invalid_grid";
+      return false;
+    }
+    const uint32_t per_frame = num_tokens / t_dim;
+    const uint32_t side = static_cast<uint32_t>(std::round(std::sqrt(static_cast<double>(per_frame))));
+    w_dim = (side > 0u && side * side == per_frame) ? side : per_frame;
+    if (w_dim == 0u) {
+      error = "h3_vae_invalid_grid";
+      return false;
+    }
+    h_dim = per_frame / w_dim;
+    if (h_dim == 0u) {
+      error = "h3_vae_invalid_grid";
+      return false;
+    }
+  }
   for (uint32_t i = 0; i < num_tokens; ++i) {
-    const uint32_t iy = i / w_dim;
-    const uint32_t ix = i % w_dim;
+    const uint32_t it = i / (h_dim * w_dim);
+    const uint32_t rem = i % (h_dim * w_dim);
+    const uint32_t iy = rem / w_dim;
+    const uint32_t ix = rem % w_dim;
+    const float nt = (t_dim > 1u) ? (2.0f * ((static_cast<float>(it) + 0.5f) / static_cast<float>(t_dim)) - 1.0f) : 0.0f;
     const float ny = 2.0f * ((static_cast<float>(iy) + 0.5f) / static_cast<float>(h_dim)) - 1.0f;
     const float nx = 2.0f * ((static_cast<float>(ix) + 0.5f) / static_cast<float>(w_dim)) - 1.0f;
     if (is_video) {
-      coords[static_cast<size_t>(i) * 3u + 0u] = 0.0f;
+      coords[static_cast<size_t>(i) * 3u + 0u] = nt;
       coords[static_cast<size_t>(i) * 3u + 1u] = ny;
       coords[static_cast<size_t>(i) * 3u + 2u] = nx;
     } else {
