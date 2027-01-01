@@ -809,10 +809,17 @@ struct Agnes31Runner::Impl {
     GpuScratch& S = sc[slot];
     cudaStream_t st = S.stream;
     bool prev_ffn_pending = false;
+    bool shexp_async_pending = false;
+    const bool allow_shexp_overlap = (!split_mode && slot == 0 && prefetch_stream != nullptr &&
+                                      miss_events[0] != nullptr && miss_events[1] != nullptr);
     for (uint32_t l = l_begin; l < l_end; ++l) {
       const DevLayer& ly = layers[l];
       if (l == Agnes31Config::kPleLayerIndex && model.has_ple_table() && model.meta().has_ple_meta) {
         if (prev_ffn_pending) {
+          if (shexp_async_pending) {
+            cudaStreamWaitEvent(st, miss_events[1], 0);
+            shexp_async_pending = false;
+          }
           launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
           prev_ffn_pending = false;
         }
@@ -823,6 +830,10 @@ struct Agnes31Runner::Impl {
       }
 
       if (prev_ffn_pending) {
+        if (shexp_async_pending) {
+          cudaStreamWaitEvent(st, miss_events[1], 0);
+          shexp_async_pending = false;
+        }
         launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate,
                                           ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
         prev_ffn_pending = false;
@@ -909,14 +920,30 @@ struct Agnes31Runner::Impl {
         dispatch_gemv(ly.shexp_gate.type, ly.shexp_gate.d_ptr, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
         dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, S.d_x, S.d_ffn_up, 512u, 2048u, st);
       }
+      // Overlap shared-expert SwiGLU+down on prefetch_stream with ENTIRE routed MoE branch
+      // (topk + route_split_3 + pull_zero_copy_3 + moe_gu + moe_dn) inside the CUDA Graph!
+      if (allow_shexp_overlap) {
+        cudaEventRecord(miss_events[0], st);
+        cudaStreamWaitEvent(prefetch_stream, miss_events[0], 0);
+        if (ly.shexp_down.type == 8u) {
+          launch_qwen4_shexp_swiglu_down_f32(ly.shexp_down.d_ptr, S.d_ffn_gate, S.d_ffn_up, S.d_y, 2048u, 512u, prefetch_stream);
+        } else {
+          launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, prefetch_stream);
+          dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr, S.d_ffn_act, S.d_y, 2048u, 512u, prefetch_stream);
+        }
+        cudaEventRecord(miss_events[1], prefetch_stream);
+        shexp_async_pending = true;
+      }
       launch_moe_topk_softmax_f32(S.d_router_logits, 1u, 256u, 8u, S.d_topk_idx, S.d_topk_w, st);
 
-      // Fused shared-expert SwiGLU + down projection in ONE launch!
-      if (ly.shexp_down.type == 8u) {
-        launch_qwen4_shexp_swiglu_down_f32(ly.shexp_down.d_ptr, S.d_ffn_gate, S.d_ffn_up, S.d_y, 2048u, 512u, st);
-      } else {
-        launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
-        dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr, S.d_ffn_act, S.d_y, 2048u, 512u, st);
+      if (!allow_shexp_overlap) {
+        // Fused shared-expert SwiGLU + down projection in ONE launch!
+        if (ly.shexp_down.type == 8u) {
+          launch_qwen4_shexp_swiglu_down_f32(ly.shexp_down.d_ptr, S.d_ffn_gate, S.d_ffn_up, S.d_y, 2048u, 512u, st);
+        } else {
+          launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+          dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr, S.d_ffn_act, S.d_y, 2048u, 512u, st);
+        }
       }
 
       if (ly.experts_resident) {
@@ -955,6 +982,10 @@ struct Agnes31Runner::Impl {
 
     if (include_output) {
       if (prev_ffn_pending) {
+        if (shexp_async_pending) {
+          cudaStreamWaitEvent(st, miss_events[1], 0);
+          shexp_async_pending = false;
+        }
         launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate,
                                           output_hc_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
       } else {
@@ -975,6 +1006,10 @@ struct Agnes31Runner::Impl {
                     S.d_x, d_logits, output_weight.rows, output_weight.cols, st);
       launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st, d_argmax_vals, d_argmax_idxs, 128u);
     } else if (prev_ffn_pending) {
+      if (shexp_async_pending) {
+        cudaStreamWaitEvent(st, miss_events[1], 0);
+        shexp_async_pending = false;
+      }
       launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
     }
   }
