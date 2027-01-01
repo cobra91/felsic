@@ -477,11 +477,15 @@ function setTaskMode(m) {
   if (pv) pv.className = 'chip ' + (isVid ? 'img-active' : '');
   document.getElementById('pillChat').className = 'chip ' + (isChat ? 'chat-active' : '');
   document.getElementById('presetSelect').classList.toggle('hidden', isChat);
-  const imSel = document.getElementById('imageModelSelect');
+  const imSw = document.getElementById('imageModelSwitch');
   const mTitle = document.getElementById('modelTitle');
-  if (imSel) {
-    imSel.value = selectedImageModel;
-    imSel.classList.toggle('hidden', !isImg);
+  if (imSw) {
+    imSw.classList.toggle('hidden', !isImg);
+    imSw.querySelectorAll('.seg-btn').forEach(btn => {
+      const act = btn.dataset.imgModel === selectedImageModel;
+      btn.classList.toggle('active', act);
+      btn.setAttribute('aria-pressed', act ? 'true' : 'false');
+    });
   }
   if (mTitle) mTitle.classList.toggle('hidden', isImg);
   const cmSel = document.getElementById('chatModelSelect');
@@ -1224,18 +1228,25 @@ function bindEvents() {
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillVideo', 'click', () => setTaskMode('video'));
   on('pillChat', 'click', () => setTaskMode('chat'));
-  on('imageModelSelect', 'change', () => {
-    const imSel = document.getElementById('imageModelSelect');
-    if (!imSel || !imSel.value) return;
-    selectedImageModel = imSel.value;
-    try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
-    const optSteps = document.getElementById('optSteps');
-    if (optSteps) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
-    if (taskMode === 'image') {
-      document.getElementById('modelTitle').textContent = selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B';
-      updateModelSub();
-      updateModelChip();
-    }
+  document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.imgModel;
+      if (next !== 'klein-9b' && next !== 'h3-image') return;
+      selectedImageModel = next;
+      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
+      const optSteps = document.getElementById('optSteps');
+      if (optSteps) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
+      document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(b => {
+        const act = b.dataset.imgModel === selectedImageModel;
+        b.classList.toggle('active', act);
+        b.setAttribute('aria-pressed', act ? 'true' : 'false');
+      });
+      if (taskMode === 'image') {
+        document.getElementById('modelTitle').textContent = selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B';
+        updateModelSub();
+        updateModelChip();
+      }
+    });
   });
   on('attachImgBtn', 'click', () => {
     const input = document.getElementById('imgFileInput');

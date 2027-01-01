@@ -77,10 +77,10 @@
                 <div class="model-badge" id="modelIcon">&#10022;</div>
                 <div>
                   <div class="model-title" id="modelTitle">Klein 9B</div>
-                  <select class="model-select hidden" id="imageModelSelect" aria-label="Image model" title="Choose image model">
-                    <option value="klein-9b">Klein 9B</option>
-                    <option value="h3-image">H3 Image</option>
-                  </select>
+                  <div class="seg-switch hidden" id="imageModelSwitch" role="group" aria-label="Image model">
+                    <button type="button" class="seg-btn active" data-img-model="klein-9b">Klein 9B</button>
+                    <button type="button" class="seg-btn" data-img-model="h3-image">H3 Image</button>
+                  </div>
                   <div class="model-sub" id="modelSub">Fast local image generation</div>
                 </div>
               </div>

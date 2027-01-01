@@ -225,31 +225,34 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;
   }
   .model-title { font-size: 13px; font-weight: 600; }
-  .model-select {
-    appearance: none;
-    background-color: transparent;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 8px center;
-    color: var(--text);
-    font-size: 13px;
+  .seg-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    background: #0d1016;
+    border: 1px solid var(--border);
+    margin-bottom: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
     font-weight: 600;
-    border: 1px solid transparent;
+    padding: 4px 10px;
     border-radius: 7px;
-    padding: 3px 26px 3px 8px;
-    margin-left: -8px;
     cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
   }
-  .model-select:hover {
-    background-color: var(--surface-hover);
-    border-color: var(--border);
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    background: #2b2214;
+    color: var(--amber);
+    box-shadow: inset 0 0 0 1px #5b4319;
   }
-  .model-select:focus-visible {
-    background-color: var(--surface-hover);
-    border-color: var(--cyan);
-    outline: none;
-  }
-  .model-select option { background: #14181f; color: var(--text); }
+  .seg-btn:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }
   .model-sub { font-size: 11px; color: var(--muted); }
   .top-actions { display: flex; align-items: center; gap: 8px; }
   .gear-btn {
@@ -447,10 +450,10 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
                 <div class="model-badge" id="modelIcon">&#10022;</div>
                 <div>
                   <div class="model-title" id="modelTitle">Klein 9B</div>
-                  <select class="model-select hidden" id="imageModelSelect" aria-label="Image model" title="Choose image model">
-                    <option value="klein-9b">Klein 9B</option>
-                    <option value="h3-image">H3 Image</option>
-                  </select>
+                  <div class="seg-switch hidden" id="imageModelSwitch" role="group" aria-label="Image model">
+                    <button type="button" class="seg-btn active" data-img-model="klein-9b">Klein 9B</button>
+                    <button type="button" class="seg-btn" data-img-model="h3-image">H3 Image</button>
+                  </div>
                   <div class="model-sub" id="modelSub">Fast local image generation</div>
                 </div>
               </div>
@@ -1305,11 +1308,15 @@ function setTaskMode(m) {
   if (pv) pv.className = 'chip ' + (isVid ? 'img-active' : '');
   document.getElementById('pillChat').className = 'chip ' + (isChat ? 'chat-active' : '');
   document.getElementById('presetSelect').classList.toggle('hidden', isChat);
-  const imSel = document.getElementById('imageModelSelect');
+  const imSw = document.getElementById('imageModelSwitch');
   const mTitle = document.getElementById('modelTitle');
-  if (imSel) {
-    imSel.value = selectedImageModel;
-    imSel.classList.toggle('hidden', !isImg);
+  if (imSw) {
+    imSw.classList.toggle('hidden', !isImg);
+    imSw.querySelectorAll('.seg-btn').forEach(btn => {
+      const act = btn.dataset.imgModel === selectedImageModel;
+      btn.classList.toggle('active', act);
+      btn.setAttribute('aria-pressed', act ? 'true' : 'false');
+    });
   }
   if (mTitle) mTitle.classList.toggle('hidden', isImg);
   const cmSel = document.getElementById('chatModelSelect');
@@ -2052,18 +2059,25 @@ function bindEvents() {
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillVideo', 'click', () => setTaskMode('video'));
   on('pillChat', 'click', () => setTaskMode('chat'));
-  on('imageModelSelect', 'change', () => {
-    const imSel = document.getElementById('imageModelSelect');
-    if (!imSel || !imSel.value) return;
-    selectedImageModel = imSel.value;
-    try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
-    const optSteps = document.getElementById('optSteps');
-    if (optSteps) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
-    if (taskMode === 'image') {
-      document.getElementById('modelTitle').textContent = selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B';
-      updateModelSub();
-      updateModelChip();
-    }
+  document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.imgModel;
+      if (next !== 'klein-9b' && next !== 'h3-image') return;
+      selectedImageModel = next;
+      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
+      const optSteps = document.getElementById('optSteps');
+      if (optSteps) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
+      document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(b => {
+        const act = b.dataset.imgModel === selectedImageModel;
+        b.classList.toggle('active', act);
+        b.setAttribute('aria-pressed', act ? 'true' : 'false');
+      });
+      if (taskMode === 'image') {
+        document.getElementById('modelTitle').textContent = selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B';
+        updateModelSub();
+        updateModelChip();
+      }
+    });
   });
   on('attachImgBtn', 'click', () => {
     const input = document.getElementById('imgFileInput');
