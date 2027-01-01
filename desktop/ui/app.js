@@ -1133,7 +1133,12 @@ async function launchStrataProfile(profileId, btn, msg) {
     if (r.status === 202 || r.ok) {
       await refreshModels();
     } else if (msg) {
-      msg.textContent = i18n('profile_error');
+      let detail = '';
+      try {
+        const errBody = await r.json();
+        if (errBody && typeof errBody.error === 'string' && errBody.error) detail = ` (${errBody.error})`;
+      } catch (e) {}
+      msg.textContent = i18n('profile_error') + detail;
     }
   } catch (e) {
     if (msg) msg.textContent = i18n('profile_error');

@@ -171,6 +171,11 @@ fn spawn_daemon_if_needed() -> Option<Child> {
         .stderr(Stdio::null());
 
     if let Some(repo_root) = bin.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        if repo_root.join("third_party").join("strata").is_dir()
+            || repo_root.join("assets").join("felsic-logo.png").is_file()
+        {
+            cmd.current_dir(repo_root);
+        }
         let logo = repo_root.join("assets").join("felsic-logo.png");
         if logo.is_file() {
             cmd.args(["--logo-path", logo.to_str().unwrap_or_default()]);

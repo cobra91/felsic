@@ -714,12 +714,36 @@ std::string find_strata_python() {
 std::string find_terminal_dir() {
   namespace fs = std::filesystem;
   std::error_code ec;
+  auto has_server = [&](const fs::path& dir) -> bool {
+    std::error_code fec;
+    return fs::is_regular_file(dir / "serve" / "server.py", fec) && !fec;
+  };
   const fs::path cwd = fs::current_path(ec);
   if (!ec) {
-    const fs::path c1 = cwd / "third_party" / "strata" / "terminal";
-    if (fs::is_regular_file(c1 / "serve" / "server.py", ec) && !ec) return c1.string();
-    const fs::path c2 = cwd / ".." / "third_party" / "strata" / "terminal";
-    if (fs::is_regular_file(c2 / "serve" / "server.py", ec) && !ec) return c2.string();
+    fs::path cur = cwd;
+    for (int depth = 0; depth < 6; ++depth) {
+      const fs::path cand = cur / "third_party" / "strata" / "terminal";
+      if (has_server(cand)) return cand.string();
+      if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+      cur = cur.parent_path();
+    }
+  }
+  const fs::path root = find_strata_components_root();
+  if (!root.empty()) {
+    const fs::path ctrl_dir = root / "control";
+    std::error_code dir_ec;
+    if (fs::is_directory(ctrl_dir, dir_ec) && !dir_ec) {
+      std::vector<fs::path> subdirs;
+      for (fs::directory_iterator it(ctrl_dir, fs::directory_options::skip_permission_denied, dir_ec), end;
+           !dir_ec && it != end; it.increment(dir_ec)) {
+        std::error_code eec;
+        if (it->is_directory(eec) && !eec) subdirs.push_back(it->path());
+      }
+      std::sort(subdirs.rbegin(), subdirs.rend());
+      for (const auto& sd : subdirs) {
+        if (has_server(sd)) return sd.string();
+      }
+    }
   }
   return "";
 }
