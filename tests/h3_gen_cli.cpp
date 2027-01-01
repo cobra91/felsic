@@ -179,6 +179,7 @@ int main(int argc, char** argv) {
   }
 
   // 3. Unpack latents -> 24-block H3 Image ViT-VAE -> RGB24 PNG
+  dit.release_cache();
   std::vector<float> vae_tokens;
   unpack_dit_patches_to_vae_tokens(lat.data(), ph, pw, 96u, vae_tokens);
   if (use_denorm) {

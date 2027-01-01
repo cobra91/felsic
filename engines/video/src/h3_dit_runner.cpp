@@ -5,6 +5,7 @@
 #include "felsic/video/h3_dit_runner.hpp"
 
 #include "felsic_kernels/h3_ops.hpp"
+#include "felsic_kernels/klein9b_ops.hpp"
 #include "felsic_kernels/omni_kquant.hpp"
 
 #ifdef FELSIC_KERNELS_CUDA
@@ -190,7 +191,25 @@ struct DevBuf {
 
 } // namespace
 
+H3DitRunner::~H3DitRunner() {
+  release_cache();
+}
+
+void H3DitRunner::release_cache() noexcept {
+#ifdef FELSIC_KERNELS_CUDA
+  if (!dev_cache_.empty()) {
+    cudaSetDevice(gpu_index_ >= 0 ? gpu_index_ : 0);
+    for (auto& kv : dev_cache_) {
+      if (kv.second.ptr) cudaFree(kv.second.ptr);
+    }
+    dev_cache_.clear();
+  }
+#endif
+  vec_cache_.clear();
+}
+
 bool H3DitRunner::load_index(std::string& error) {
+  release_cache();
   loaded_ = false;
   arch_.clear();
   num_blocks_ = 0;
@@ -360,40 +379,71 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
   };
 
   auto read_vec_f32 = [&](const std::string& name, uint32_t len, std::vector<float>& out) -> bool {
+    const auto cit = vec_cache_.find(name);
+    if (cit != vec_cache_.end() && cit->second.size() == len) {
+      out = cit->second;
+      return true;
+    }
     std::vector<uint8_t> raw;
     uint32_t tt = 0;
     if (!read_raw(name, 1u, len, raw, tt)) return false;
     if (tt != 0u && tt != 1u && tt != 30u) { error = "h3_dit_vec_bad_type:" + name; return false; }
     decode_to_f32(raw.data(), tt, len, out);
+    vec_cache_[name] = out;
     return true;
   };
 
-  DevBuf d_w, d_in, d_out;
+  DevBuf d_w, d_in, d_out, d_q, d_k, d_v, d_sdpa_out;
+  // Reserve headroom so VRAM never OOMs during activations/SDPA/VAE decode.
+  constexpr size_t kVramHeadroomBytes = 1024ULL * 1024ULL * 1024ULL;
   auto linear_gpu = [&](const std::string& w_name, const std::string& b_name,
                         const float* x_host, uint32_t m, uint32_t n, uint32_t k,
                         std::vector<float>& y_host) -> bool {
-    std::vector<uint8_t> raw;
+    const void* w_dev_ptr = nullptr;
     uint32_t tt = 0;
-    if (!read_raw(w_name, n, k, raw, tt)) return false;
-    y_host.resize(static_cast<size_t>(m) * n);
-    if (tt == 0u) {
-      std::vector<float> wf, bf;
-      decode_to_f32(raw.data(), tt, static_cast<size_t>(n) * k, wf);
-      if (!b_name.empty() && !read_vec_f32(b_name, n, bf)) return false;
-      linear_f32_cpu(x_host, wf.data(), bf.empty() ? nullptr : bf.data(), y_host.data(), m, n, k);
-      return true;
+    const auto cit = dev_cache_.find(w_name);
+    if (cit != dev_cache_.end()) {
+      w_dev_ptr = cit->second.ptr;
+      tt = cit->second.ggml_type;
+      y_host.resize(static_cast<size_t>(m) * n);
+    } else {
+      std::vector<uint8_t> raw;
+      if (!read_raw(w_name, n, k, raw, tt)) return false;
+      y_host.resize(static_cast<size_t>(m) * n);
+      if (tt == 0u) {
+        std::vector<float> wf, bf;
+        decode_to_f32(raw.data(), tt, static_cast<size_t>(n) * k, wf);
+        if (!b_name.empty() && !read_vec_f32(b_name, n, bf)) return false;
+        linear_f32_cpu(x_host, wf.data(), bf.empty() ? nullptr : bf.data(), y_host.data(), m, n, k);
+        return true;
+      }
+      size_t free_b = 0, total_b = 0;
+      if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b > raw.size() + kVramHeadroomBytes) {
+        void* cached_ptr = nullptr;
+        if (cudaMalloc(&cached_ptr, raw.size()) == cudaSuccess) {
+          if (cudaMemcpy(cached_ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice) == cudaSuccess) {
+            dev_cache_[w_name] = CachedDevTensor{cached_ptr, raw.size(), tt};
+            w_dev_ptr = cached_ptr;
+          } else {
+            cudaFree(cached_ptr);
+          }
+        }
+      }
+      if (!w_dev_ptr) {
+        if (!d_w.upload(raw.data(), raw.size(), error)) return false;
+        w_dev_ptr = d_w.ptr;
+      }
     }
-    if (!d_w.upload(raw.data(), raw.size(), error) ||
-        !d_in.upload(x_host, static_cast<size_t>(m) * k * sizeof(float), error) ||
+    if (!d_in.upload(x_host, static_cast<size_t>(m) * k * sizeof(float), error) ||
         !d_out.alloc(static_cast<size_t>(m) * n * sizeof(float), error)) {
       return false;
     }
     int rc = -1;
-    if (tt == 1u) rc = kernels::launch_h3_f16_gemm_f32(d_w.as<uint16_t>(), nullptr, d_in.as<float>(), d_out.as<float>(), m, n, k);
-    else if (tt == 30u) rc = kernels::launch_h3_bf16_gemm_f32(d_w.as<uint16_t>(), nullptr, d_in.as<float>(), d_out.as<float>(), m, n, k);
-    else if (tt == 10u) rc = kernels::launch_h3_q2k_gemm_f32(d_w.as<kernels::BlockQ2K>(), d_in.as<float>(), d_out.as<float>(), m, n, k);
-    else if (tt == 11u) rc = kernels::launch_h3_q3k_gemm_f32(d_w.as<kernels::BlockQ3K>(), d_in.as<float>(), d_out.as<float>(), m, n, k);
-    else if (tt == 12u) rc = kernels::launch_h3_q4k_gemm_f32(d_w.as<kernels::BlockQ4K>(), d_in.as<float>(), d_out.as<float>(), m, n, k);
+    if (tt == 1u) rc = kernels::launch_h3_f16_gemm_f32(static_cast<const uint16_t*>(w_dev_ptr), nullptr, d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 30u) rc = kernels::launch_h3_bf16_gemm_f32(static_cast<const uint16_t*>(w_dev_ptr), nullptr, d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 10u) rc = kernels::launch_h3_q2k_gemm_f32(static_cast<const kernels::BlockQ2K*>(w_dev_ptr), d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 11u) rc = kernels::launch_h3_q3k_gemm_f32(static_cast<const kernels::BlockQ3K*>(w_dev_ptr), d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 12u) rc = kernels::launch_h3_q4k_gemm_f32(static_cast<const kernels::BlockQ4K*>(w_dev_ptr), d_in.as<float>(), d_out.as<float>(), m, n, k);
     if (rc != 0) { error = "h3_dit_gemm_fail:" + w_name + ":" + std::to_string(rc); return false; }
     const cudaError_t cst = cudaMemcpy(y_host.data(), d_out.ptr, y_host.size() * sizeof(float), cudaMemcpyDeviceToHost);
     if (cst != cudaSuccess) {
@@ -521,28 +571,16 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
       apply_h3_rope_3d(k, S);
     }
     const float sc = 1.0f / std::sqrt(static_cast<float>(HD));
-    std::vector<float> scores(S);
-    for (uint32_t t = 0; t < S; ++t) {
-      for (uint32_t h = 0; h < HEADS; ++h) {
-        const float* qv = q.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
-        float mx = -1e30f;
-        for (uint32_t s = 0; s < S; ++s) {
-          const float* kv = k.data() + (static_cast<size_t>(s) * HEADS + h) * HD;
-          float dot = 0.0f;
-          for (uint32_t d = 0; d < HD; ++d) dot += qv[d] * kv[d];
-          scores[s] = dot * sc;
-          if (scores[s] > mx) mx = scores[s];
-        }
-        float se = 0.0f;
-        for (uint32_t s = 0; s < S; ++s) { scores[s] = std::exp(scores[s] - mx); se += scores[s]; }
-        const float inv = (se > 0.0f && std::isfinite(se)) ? (1.0f / se) : 0.0f;
-        float* ov = attn_out.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
-        for (uint32_t s = 0; s < S; ++s) {
-          const float ws = scores[s] * inv;
-          const float* vv = v.data() + (static_cast<size_t>(s) * HEADS + h) * HD;
-          for (uint32_t d = 0; d < HD; ++d) ov[d] += ws * vv[d];
-        }
-      }
+    const size_t qkv_bytes = static_cast<size_t>(S) * QDIM * sizeof(float);
+    if (!d_q.upload(q.data(), qkv_bytes, error) ||
+        !d_k.upload(k.data(), qkv_bytes, error) ||
+        !d_v.upload(v.data(), qkv_bytes, error) ||
+        !d_sdpa_out.alloc(qkv_bytes, error) ||
+        kernels::launch_sdpa_noncausal_f32(d_q.as<float>(), d_k.as<float>(), d_v.as<float>(),
+                                           d_sdpa_out.as<float>(), S, HEADS, HD, sc) != 0 ||
+        cudaMemcpy(attn_out.data(), d_sdpa_out.ptr, qkv_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+      error = "h3_dit_sdpa_gpu_failed:" + pfx;
+      return false;
     }
     return linear_gpu(pfx + "attn.out_proj.weight", "", attn_out.data(), S, H, QDIM, proj);
   };

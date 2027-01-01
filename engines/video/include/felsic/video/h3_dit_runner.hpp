@@ -26,8 +26,13 @@ class H3DitRunner {
 public:
   explicit H3DitRunner(std::string gguf_path, int gpu_index = 0)
       : path_(std::move(gguf_path)), gpu_index_(gpu_index) {}
+  ~H3DitRunner();
+
+  H3DitRunner(const H3DitRunner&) = delete;
+  H3DitRunner& operator=(const H3DitRunner&) = delete;
 
   bool load_index(std::string& error);
+  void release_cache() noexcept;
   bool loaded() const noexcept { return loaded_; }
   const std::string& architecture() const noexcept { return arch_; }
   uint32_t num_blocks() const noexcept { return num_blocks_; }
@@ -53,6 +58,12 @@ public:
                             uint32_t max_blocks_override = 0) const;
 
 private:
+  struct CachedDevTensor {
+    void* ptr = nullptr;
+    size_t bytes = 0;
+    uint32_t ggml_type = 0;
+  };
+
   std::string path_;
   int gpu_index_ = 0;
   bool loaded_ = false;
@@ -61,6 +72,8 @@ private:
   uint32_t video_out_dim_ = 0;
   bool has_audio_ = false;
   std::unordered_map<std::string, H3DitTensorInfo> tensors_;
+  mutable std::unordered_map<std::string, CachedDevTensor> dev_cache_;
+  mutable std::unordered_map<std::string, std::vector<float>> vec_cache_;
 };
 
 } // namespace felsic::video

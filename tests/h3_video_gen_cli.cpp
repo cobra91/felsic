@@ -291,10 +291,13 @@ int main(int argc, char** argv) {
   }
 
   // 4. Decode Video ViT-VAE (36 blocks, FP16) + latents_mean/latents_std denorm
+  dit.release_cache();
   std::vector<float> vae_tokens;
   unpack_video_patches_to_vae_tokens(vlat.data(), pt, ph, pw, vae_tokens);
   felsic::video::H3ImageVaeLoader vvae_loader;
   if (!vvae_loader.load_index(vvae_path, err)) { std::cerr << "VVAE load: " << err << "\n"; return 1; }
+  const uint32_t lat_h = ph * 2u;
+  const uint32_t lat_w = pw * 2u;
   if (vvae_loader.has_latents_stats()) {
     std::vector<uint16_t> mh, sh;
     if (!vvae_loader.read_tensor_f16(vvae_loader.latents_mean(), mh, err) ||
@@ -303,30 +306,140 @@ int main(int argc, char** argv) {
       std::cerr << "VVAE latents_stats read/size failed: " << err << "\n";
       return 1;
     }
-    const size_t ntok = static_cast<size_t>(pt) * ph * 2u * pw * 2u;
+    const size_t ntok = static_cast<size_t>(pt) * lat_h * lat_w;
     for (size_t t = 0; t < ntok; ++t) {
       float* p = vae_tokens.data() + t * 24u;
       for (uint32_t c = 0; c < 24u; ++c) p[c] = p[c] * f16_to_f32(sh[c]) + f16_to_f32(mh[c]);
     }
   }
   const auto tv0 = std::chrono::steady_clock::now();
-  std::vector<float> vid_patches;
   felsic::video::H3VaeDecoder vvae(vvae_loader);
-  if (!vvae.decode_tokens_cuda_f32(vae_tokens.data(), pt * ph * 2u * pw * 2u, vid_patches, err, gpu,
-                                   pt, ph * 2u, pw * 2u)) {
-    std::cerr << "VVAE decode failed: " << err << "\n";
-    return 1;
-  }
-  std::cout << "[H3-VID] Video ViT-VAE (36 blocks) decoded in "
-            << std::chrono::duration<double>(std::chrono::steady_clock::now() - tv0).count() << " s\n";
-
   std::vector<uint8_t> frames_rgb;
-  uint32_t out_f = 0, out_w = 0, out_h = 0;
-  if (!felsic::video::unpatchify_h3_video_to_rgb24(vid_patches.data(), pt, ph * 2u, pw * 2u,
-                                                   frames_rgb, out_f, out_w, out_h)) {
-    std::cerr << "Video unpatchify failed\n";
-    return 1;
+  uint32_t out_f = pt * 4u, out_w = lat_w * 16u, out_h = lat_h * 16u;
+
+  if (lat_h <= 16u && lat_w <= 16u) {
+    std::vector<float> vid_patches;
+    if (!vvae.decode_tokens_cuda_f32(vae_tokens.data(), pt * lat_h * lat_w, vid_patches, err, gpu,
+                                     pt, lat_h, lat_w)) {
+      std::cerr << "VVAE decode failed: " << err << "\n";
+      return 1;
+    }
+    if (!felsic::video::unpatchify_h3_video_to_rgb24(vid_patches.data(), pt, lat_h, lat_w,
+                                                     frames_rgb, out_f, out_w, out_h)) {
+      std::cerr << "Video unpatchify failed\n";
+      return 1;
+    }
+  } else {
+    // Spatial 16x16 latent (256x256 px) overlapping tile decode with stride 8 linear blend.
+    constexpr uint32_t kTile = 16u;
+    constexpr uint32_t kStride = 8u;
+    constexpr float kBlendPx = 64.0f;
+    auto build_starts = [](uint32_t full) -> std::vector<uint32_t> {
+      if (full <= kTile) return {0u};
+      std::vector<uint32_t> st;
+      for (uint32_t s = 0u; s + kTile < full; s += kStride) st.push_back(s);
+      const uint32_t last = full - kTile;
+      if (st.empty() || st.back() != last) st.push_back(last);
+      return st;
+    };
+    const auto ys = build_starts(lat_h);
+    const auto xs = build_starts(lat_w);
+    const size_t frame_px = static_cast<size_t>(out_h) * out_w;
+    std::vector<float> acc(static_cast<size_t>(out_f) * frame_px * 3u, 0.0f);
+    std::vector<float> wacc(frame_px, 0.0f);
+    std::vector<float> tile_in(static_cast<size_t>(pt) * kTile * kTile * 24u);
+    std::vector<float> tile_out;
+
+    for (size_t iy = 0; iy < ys.size(); ++iy) {
+      const uint32_t y0 = ys[iy];
+      const uint32_t th = std::min(kTile, lat_h - y0);
+      for (size_t ix = 0; ix < xs.size(); ++ix) {
+        const uint32_t x0 = xs[ix];
+        const uint32_t tw = std::min(kTile, lat_w - x0);
+        for (uint32_t tb = 0; tb < pt; ++tb) {
+          for (uint32_t y = 0; y < th; ++y) {
+            for (uint32_t x = 0; x < tw; ++x) {
+              const float* src = vae_tokens.data() + ((static_cast<size_t>(tb) * lat_h + (y0 + y)) * lat_w + (x0 + x)) * 24u;
+              float* dst = tile_in.data() + ((static_cast<size_t>(tb) * th + y) * tw + x) * 24u;
+              std::memcpy(dst, src, 24u * sizeof(float));
+            }
+          }
+        }
+        if (!vvae.decode_tokens_cuda_f32(tile_in.data(), pt * th * tw, tile_out, err, gpu, pt, th, tw)) {
+          std::cerr << "VVAE tiled decode failed: " << err << "\n";
+          return 1;
+        }
+        const uint32_t py_full = th * 16u;
+        const uint32_t px_full = tw * 16u;
+        // Accumulate spatial weight mask once per tile (same for all frames).
+        for (uint32_t ly = 0; ly < py_full; ++ly) {
+          float wy = 1.0f;
+          if (iy > 0) wy = std::min(wy, (static_cast<float>(ly) + 0.5f) / kBlendPx);
+          if (iy + 1u < ys.size()) wy = std::min(wy, (static_cast<float>(py_full - 1u - ly) + 0.5f) / kBlendPx);
+          wy = std::clamp(wy, 0.0f, 1.0f);
+          const uint32_t oy = y0 * 16u + ly;
+          for (uint32_t lx = 0; lx < px_full; ++lx) {
+            float wx = 1.0f;
+            if (ix > 0) wx = std::min(wx, (static_cast<float>(lx) + 0.5f) / kBlendPx);
+            if (ix + 1u < xs.size()) wx = std::min(wx, (static_cast<float>(px_full - 1u - lx) + 0.5f) / kBlendPx);
+            wx = std::clamp(wx, 0.0f, 1.0f);
+            wacc[static_cast<size_t>(oy) * out_w + (x0 * 16u + lx)] += wy * wx;
+          }
+        }
+        for (uint32_t tb = 0; tb < pt; ++tb) {
+          for (uint32_t yb = 0; yb < th; ++yb) {
+            for (uint32_t xb = 0; xb < tw; ++xb) {
+              const float* p = tile_out.data() + ((static_cast<size_t>(tb) * th + yb) * tw + xb) * 3072u;
+              for (uint32_t lt = 0; lt < 4u; ++lt) {
+                const uint32_t f_idx = tb * 4u + lt;
+                float* facc = acc.data() + static_cast<size_t>(f_idx) * frame_px * 3u;
+                for (uint32_t py = 0; py < 16u; ++py) {
+                  const uint32_t ly = yb * 16u + py;
+                  const uint32_t oy = y0 * 16u + ly;
+                  float wy = 1.0f;
+                  if (iy > 0) wy = std::min(wy, (static_cast<float>(ly) + 0.5f) / kBlendPx);
+                  if (iy + 1u < ys.size()) wy = std::min(wy, (static_cast<float>(py_full - 1u - ly) + 0.5f) / kBlendPx);
+                  wy = std::clamp(wy, 0.0f, 1.0f);
+                  for (uint32_t px = 0; px < 16u; ++px) {
+                    const uint32_t lx = xb * 16u + px;
+                    const uint32_t ox = x0 * 16u + lx;
+                    float wx = 1.0f;
+                    if (ix > 0) wx = std::min(wx, (static_cast<float>(lx) + 0.5f) / kBlendPx);
+                    if (ix + 1u < xs.size()) wx = std::min(wx, (static_cast<float>(px_full - 1u - lx) + 0.5f) / kBlendPx);
+                    wx = std::clamp(wx, 0.0f, 1.0f);
+                    const float w = wy * wx;
+                    const size_t oidx = (static_cast<size_t>(oy) * out_w + ox) * 3u;
+                    const size_t off = static_cast<size_t>(lt) * 256u + static_cast<size_t>(py) * 16u + px;
+                    facc[oidx + 0u] += w * p[0u * 1024u + off];
+                    facc[oidx + 1u] += w * p[1u * 1024u + off];
+                    facc[oidx + 2u] += w * p[2u * 1024u + off];
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+    static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+    frames_rgb.resize(static_cast<size_t>(out_f) * frame_px * 3u);
+    for (uint32_t fi = 0; fi < out_f; ++fi) {
+      const float* facc = acc.data() + static_cast<size_t>(fi) * frame_px * 3u;
+      uint8_t* fdst = frames_rgb.data() + static_cast<size_t>(fi) * frame_px * 3u;
+      for (size_t i = 0; i < frame_px; ++i) {
+        const float inv = (wacc[i] > 0.0f) ? (1.0f / wacc[i]) : 1.0f;
+        for (uint32_t c = 0; c < 3u; ++c) {
+          const float v = facc[i * 3u + c] * inv;
+          const float u = std::isfinite(v) ? std::clamp(v * kStd[c] + kMean[c], 0.0f, 1.0f) : 0.0f;
+          fdst[i * 3u + c] = static_cast<uint8_t>(std::clamp(std::lround(u * 255.0f), 0L, 255L));
+        }
+      }
+    }
+    std::cout << "[H3-VID] Video ViT-VAE decoded " << (ys.size() * xs.size()) << " overlapping 256x256 spatial tiles\n";
   }
+  std::cout << "[H3-VID] Video ViT-VAE (36 blocks) total decode time: "
+            << std::chrono::duration<double>(std::chrono::steady_clock::now() - tv0).count() << " s\n";
 
   // 5. Decode Stereo 32 kHz Audio VAE (BigVGAN)
   const auto ta0 = std::chrono::steady_clock::now();
