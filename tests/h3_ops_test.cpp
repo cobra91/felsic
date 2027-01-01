@@ -165,6 +165,70 @@ bool test_rope_3d() {
   return ok;
 }
 
+uint16_t f32_to_bf16_bits(float v) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &v, sizeof(bits));
+  return static_cast<uint16_t>(bits >> 16);
+}
+
+bool test_f16_bf16_gemm() {
+  constexpr uint32_t M = 3, N = 29, K = 131;
+  std::mt19937 rng(444);
+  std::normal_distribution<float> nd(0.0f, 0.5f);
+  std::vector<uint16_t> w16(static_cast<size_t>(N) * K), b16(N);
+  std::vector<uint16_t> wbf(static_cast<size_t>(N) * K), bbf(N);
+  for (size_t i = 0; i < w16.size(); ++i) {
+    const float v = nd(rng);
+    w16[i] = f32_to_f16_bits(v);
+    wbf[i] = f32_to_bf16_bits(v);
+  }
+  for (uint32_t r = 0; r < N; ++r) {
+    const float v = nd(rng);
+    b16[r] = f32_to_f16_bits(v);
+    bbf[r] = f32_to_bf16_bits(v);
+  }
+  std::vector<float> x(static_cast<size_t>(M) * K);
+  for (auto& v : x) v = nd(rng);
+
+  std::vector<float> ref16(static_cast<size_t>(M) * N), got16(static_cast<size_t>(M) * N);
+  std::vector<float> refbf(static_cast<size_t>(M) * N), gotbf(static_cast<size_t>(M) * N);
+  felsic::kernels::h3_f16_gemm_ref_f32(w16.data(), b16.data(), x.data(), ref16.data(), M, N, K);
+  felsic::kernels::h3_bf16_gemm_ref_f32(wbf.data(), bbf.data(), x.data(), refbf.data(), M, N, K);
+
+  uint16_t *d_w16 = nullptr, *d_b16 = nullptr, *d_wbf = nullptr, *d_bbf = nullptr;
+  float *d_x = nullptr, *d_y16 = nullptr, *d_ybf = nullptr;
+  bool ok_cuda = check_cuda(cudaMalloc(&d_w16, w16.size() * sizeof(uint16_t)), "alloc w16") &&
+                 check_cuda(cudaMalloc(&d_b16, b16.size() * sizeof(uint16_t)), "alloc b16") &&
+                 check_cuda(cudaMalloc(&d_wbf, wbf.size() * sizeof(uint16_t)), "alloc wbf") &&
+                 check_cuda(cudaMalloc(&d_bbf, bbf.size() * sizeof(uint16_t)), "alloc bbf") &&
+                 check_cuda(cudaMalloc(&d_x, x.size() * sizeof(float)), "alloc x") &&
+                 check_cuda(cudaMalloc(&d_y16, got16.size() * sizeof(float)), "alloc y16") &&
+                 check_cuda(cudaMalloc(&d_ybf, gotbf.size() * sizeof(float)), "alloc ybf") &&
+                 check_cuda(cudaMemcpy(d_w16, w16.data(), w16.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cpy w16") &&
+                 check_cuda(cudaMemcpy(d_b16, b16.data(), b16.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cpy b16") &&
+                 check_cuda(cudaMemcpy(d_wbf, wbf.data(), wbf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cpy wbf") &&
+                 check_cuda(cudaMemcpy(d_bbf, bbf.data(), bbf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cpy bbf") &&
+                 check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x") &&
+                 felsic::kernels::launch_h3_f16_gemm_f32(d_w16, d_b16, d_x, d_y16, M, N, K) == 0 &&
+                 felsic::kernels::launch_h3_bf16_gemm_f32(d_wbf, d_bbf, d_x, d_ybf, M, N, K) == 0 &&
+                 check_cuda(cudaMemcpy(got16.data(), d_y16, got16.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy y16") &&
+                 check_cuda(cudaMemcpy(gotbf.data(), d_ybf, gotbf.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy ybf");
+  if (d_w16) cudaFree(d_w16);
+  if (d_b16) cudaFree(d_b16);
+  if (d_wbf) cudaFree(d_wbf);
+  if (d_bbf) cudaFree(d_bbf);
+  if (d_x) cudaFree(d_x);
+  if (d_y16) cudaFree(d_y16);
+  if (d_ybf) cudaFree(d_ybf);
+  if (!ok_cuda) return false;
+  const float e16 = max_abs_err(ref16, got16);
+  const float ebf = max_abs_err(refbf, gotbf);
+  const bool ok = e16 < 1e-4f && ebf < 1e-4f;
+  std::cout << (ok ? "[PASS] " : "[FAIL] ") << "h3_f16/bf16_gemm_f32 (M=3 N=29 K=131) f16_err=" << e16
+            << " bf16_err=" << ebf << "\n";
+  return ok;
+}
+
 bool test_q2k_gemm() {
   constexpr uint32_t M = 5, N = 37, K = 512;
   const uint32_t nb = K / felsic::kernels::kQkK;
@@ -293,7 +357,7 @@ int main() {
     cudaSetDevice(d);
     std::cout << "=== GPU " << d << ": " << prop.name << " (sm_" << prop.major << prop.minor << ") ===\n";
     if (!test_adaln_interp() || !test_rmsnorm_f16() || !test_rope_3d() ||
-        !test_q2k_gemm() || !test_q3k_gemm() || !test_q4k_gemm()) {
+        !test_f16_bf16_gemm() || !test_q2k_gemm() || !test_q3k_gemm() || !test_q4k_gemm()) {
       std::cerr << "FAIL on GPU " << d << "\n";
       return 1;
     }

@@ -56,6 +56,26 @@ void h3_rope_3d_apply_ref_f32(const float* x,
                               uint32_t dim_h,
                               uint32_t dim_w) noexcept;
 
+// Batched F16 GEMM: x [m_tokens, k_cols] F32 row-major, w [n_rows, k_cols] IEEE-754 F16 row-major,
+// optional bias [n_rows] F16 (nullable), y [m_tokens, n_rows] F32.
+void h3_f16_gemm_ref_f32(const uint16_t* w_f16,
+                         const uint16_t* bias_f16,
+                         const float* x,
+                         float* y,
+                         uint32_t m_tokens,
+                         uint32_t n_rows,
+                         uint32_t k_cols) noexcept;
+
+// Batched BF16 GEMM: x [m_tokens, k_cols] F32 row-major, w [n_rows, k_cols] BF16 row-major,
+// optional bias [n_rows] BF16 (nullable), y [m_tokens, n_rows] F32.
+void h3_bf16_gemm_ref_f32(const uint16_t* w_bf16,
+                          const uint16_t* bias_bf16,
+                          const float* x,
+                          float* y,
+                          uint32_t m_tokens,
+                          uint32_t n_rows,
+                          uint32_t k_cols) noexcept;
+
 // Batched Q2_K GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockQ2K, y [m_tokens, n_rows].
 // Requires k_cols % 256 == 0.
 void h3_q2k_gemm_ref_f32(const BlockQ2K* w,
@@ -113,6 +133,24 @@ int launch_h3_rope_3d_apply_f32(const float* d_x,
                                 uint32_t dim_h,
                                 uint32_t dim_w,
                                 void* stream = nullptr) noexcept;
+
+int launch_h3_f16_gemm_f32(const uint16_t* d_w_f16,
+                           const uint16_t* d_bias_f16,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream = nullptr) noexcept;
+
+int launch_h3_bf16_gemm_f32(const uint16_t* d_w_bf16,
+                            const uint16_t* d_bias_bf16,
+                            const float* d_x,
+                            float* d_y,
+                            uint32_t m_tokens,
+                            uint32_t n_rows,
+                            uint32_t k_cols,
+                            void* stream = nullptr) noexcept;
 
 int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
                            const float* d_x,
