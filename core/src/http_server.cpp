@@ -621,22 +621,26 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     std::ostringstream os;
     os << "{\"object\":\"list\",\"mode\":\"" << DeviceManager::mode_to_string(dm_.mode())
        << "\",\"available_vram_bytes\":" << avail_bytes << ",\"data\":["
-       << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"quant\":\"Q4_0\","
+       << "{\"id\":\"klein-9b\",\"family\":\"Klein 9B\",\"kind\":\"image\",\"quant\":\"Q4_0\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"black-forest-labs/FLUX.2-klein-9B\","
        << "\"estimated_bytes\":10980202972,\"fits_in_vram\":" << fits(10980202972ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("klein-9b") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"minicpm-o-5.5-q3\",\"kind\":\"omni\",\"quant\":\"mix_q3gud_im\","
+       << "{\"id\":\"agnes-3.1-flash\",\"family\":\"Agnes 3.1 Flash\",\"kind\":\"chat\",\"quant\":\"IQ4_XS\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
+       << "\"repo\":\"numaro/Agnes-3.1-Flash-GGUF\","
+       << "\"estimated_bytes\":23410000000,\"fits_in_vram\":" << fits(14000000000ULL)
+       << ",\"status\":\"" << ((agnes_ != nullptr && agnes_->is_loaded()) ? "active" : (media_.is_catalog_id_installed("agnes-3.1-flash") ? "installed" : "not_installed")) << "\"},"
+       << "{\"id\":\"minicpm-o-5.5-q3\",\"family\":\"MiniCPM-o 5.5\",\"kind\":\"omni\",\"quant\":\"mix_q3gud_im\",\"tier_label\":\"Compact\",\"role\":\"option\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":19001177984,\"fits_in_vram\":" << fits(19001177984ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5-q3") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\","
+       << "{\"id\":\"minicpm-o-5.5\",\"family\":\"MiniCPM-o 5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":24663487968,\"fits_in_vram\":" << fits(24663487968ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"h3-image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\","
+       << "{\"id\":\"h3-image\",\"family\":\"H3 Image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\",\"tier_label\":\"Compact\",\"role\":\"best-fit\","
        << "\"repo\":\"MiniMaxAI/H3-Image\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-image") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"h3-video\",\"kind\":\"video\",\"quant\":\"Q4_K_M\","
+       << "{\"id\":\"h3-video\",\"family\":\"H3 Video\",\"kind\":\"video\",\"quant\":\"Q4_K_M\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"MiniMaxAI/H3-FL2VA\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-video") ? "installed" : "not_installed") << "\"}"
        << "]}";
