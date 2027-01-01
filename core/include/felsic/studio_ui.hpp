@@ -484,11 +484,11 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
                 <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
                 <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
                 <select class="chip" id="presetSelect" title="Image format">
-                  <option value="512x512">Square (Fast)</option>
-                  <option value="768x768">Square (Sharp)</option>
-                  <option value="1024x1024">Square (HD)</option>
-                  <option value="832x512">Landscape</option>
-                  <option value="512x832">Portrait</option>
+                  <option value="512x512">Square · 512×512</option>
+                  <option value="768x768">Square · 768×768</option>
+                  <option value="1024x1024">Square · 1024×1024</option>
+                  <option value="832x512">Landscape · 832×512</option>
+                  <option value="512x832">Portrait · 512×832</option>
                 </select>
                 <select class="chip hidden" id="chatModelSelect" aria-label="Chat model" title="Chat model"></select>
               </div>
@@ -620,11 +620,11 @@ window.FELSIC_LOCALES.en = {
     h3_desc_missing: 'H3 Video model not configured yet (pass --h3-vid-dit, --h3-te, --h3-vid-vae).',
     h3_desc: 'Native H3 video + stereo audio generation.',
     send_title: 'Send',
-    preset_fast: 'Square (Fast)',
-    preset_sharp: 'Square (Sharp)',
-    preset_hd: 'Square (HD)',
-    preset_land: 'Landscape',
-    preset_port: 'Portrait',
+    preset_fast: 'Square · 512×512',
+    preset_sharp: 'Square · 768×768',
+    preset_hd: 'Square · 1024×1024',
+    preset_land: 'Landscape · 832×512',
+    preset_port: 'Portrait · 512×832',
     discover_title: 'Discover',
     fits_yes: 'Fits in VRAM',
     fits_no: 'Too large for current mode',
@@ -714,11 +714,11 @@ window.FELSIC_LOCALES.fr = {
     h3_desc_missing: 'Modèle H3 Vidéo non configuré (--h3-vid-dit, --h3-te, --h3-vid-vae).',
     h3_desc: 'Génération vidéo + audio stéréo native H3.',
     send_title: 'Envoyer',
-    preset_fast: 'Carré (Rapide)',
-    preset_sharp: 'Carré (Net)',
-    preset_hd: 'Carré (HD)',
-    preset_land: 'Paysage',
-    preset_port: 'Portrait',
+    preset_fast: 'Carré · 512×512',
+    preset_sharp: 'Carré · 768×768',
+    preset_hd: 'Carré · 1024×1024',
+    preset_land: 'Paysage · 832×512',
+    preset_port: 'Portrait · 512×832',
     discover_title: 'Découvrir',
     fits_yes: 'Compatible VRAM',
     fits_no: 'Trop grand pour ce mode',
@@ -808,11 +808,11 @@ window.FELSIC_LOCALES.es = {
     h3_desc_missing: 'Modelo H3 Vídeo sin configurar (--h3-vid-dit, --h3-te, --h3-vid-vae).',
     h3_desc: 'Generación nativa de vídeo + audio estéreo H3.',
     send_title: 'Enviar',
-    preset_fast: 'Cuadrado (Rápido)',
-    preset_sharp: 'Cuadrado (Nítido)',
-    preset_hd: 'Cuadrado (HD)',
-    preset_land: 'Horizontal',
-    preset_port: 'Vertical',
+    preset_fast: 'Cuadrado · 512×512',
+    preset_sharp: 'Cuadrado · 768×768',
+    preset_hd: 'Cuadrado · 1024×1024',
+    preset_land: 'Horizontal · 832×512',
+    preset_port: 'Vertical · 512×832',
     discover_title: 'Descubrir',
     fits_yes: 'Cabe en VRAM',
     fits_no: 'Demasiado grande para este modo',
