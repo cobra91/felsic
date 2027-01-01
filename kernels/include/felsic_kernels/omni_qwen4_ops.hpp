@@ -1,0 +1,101 @@
+// Copyright (c) 2026 cobra91. All rights reserved.
+// Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+
+#pragma once
+
+#include <cstdint>
+
+namespace felsic::kernels {
+
+// Qwen4 / Agnes 3.1 Flash Hyper-Connections & hybrid attention CUDA primitives (LICENSE-KERNELS).
+#ifdef FELSIC_KERNELS_CUDA
+
+// Per-stream RMSNorm on H[4, D]: N[s, d] = w[s, d] * H[s, d] / sqrt(mean(H[s, :]^2) + eps).
+// NOTE: GGUF weights already encode (1 + w), so multiply directly by w.
+int launch_hc_norm_streams_f32(const float* d_H, const float* d_w, float* d_N,
+                               uint32_t streams, uint32_t dim, float eps = 1e-6f,
+                               void* stream = nullptr) noexcept;
+
+// Residual inject: H[s, d] += inject[s] * y[d] (optional + y2_gate * y2[d]).
+int launch_hc_inject_add_f32(float* d_H, const float* d_inject,
+                             const float* d_y, const float* d_y2, const float* d_y2_gate,
+                             uint32_t streams, uint32_t dim, void* stream = nullptr) noexcept;
+
+// low[i] = silu(down_out[i] * 0.25f) for i in [0, rank);
+// if d_inject != nullptr: inject[s] = 2.0f * sigmoid(down_out[rank + s] * 0.25f) for s in [0, streams).
+int launch_hc_low_and_inject_f32(const float* d_down_out, float* d_low, float* d_inject,
+                                 uint32_t rank, uint32_t streams, void* stream = nullptr) noexcept;
+
+// x[d] = (1/streams) * sum_{s=0..streams-1} sigmoid(up_out[s, d]) * N[s, d].
+int launch_hc_mix_f32(const float* d_up_out, const float* d_N, float* d_x,
+                      uint32_t streams, uint32_t dim, void* stream = nullptr) noexcept;
+
+// Vector add scaled: dst[i] += scale * src[i] (if d_scale != nullptr uses *d_scale, else scalar scale).
+int launch_vec_add_scaled_f32(float* d_dst, const float* d_src, float scale, const float* d_scale,
+                              uint32_t n, void* stream = nullptr) noexcept;
+
+// Exact single-token GDN step (Qwen4 / Agnes 3.1 Flash):
+//   qkv_gate [12288]: q[0..2047], k[2048..4095], v[4096..8191], z[8192..12287]
+//   beta_alpha [64]:  beta[0..31], alpha[32..63]
+//   conv_state [4, 8192]: ring/shift buffer updated in-place (oldest at 0, newest at 3)
+//   conv_w [8192, 4]: oldest tap at 0, newest at 3
+//   state [32, 128, 128]: row-major [v_head, v_dim, k_dim] updated in-place
+//   Value head vh uses key head kh = vh % 16.
+int launch_gdn_qwen4_step_f32(const float* d_qkv_gate,
+                              const float* d_beta_alpha,
+                              const float* d_conv_w,
+                              const float* d_ssm_a,
+                              const float* d_ssm_dt,
+                              const float* d_ssm_norm,
+                              float* d_conv_state,
+                              float* d_state,
+                              float* d_qkv_scratch,
+                              float* d_out,
+                              float rms_eps = 1e-6f,
+                              void* stream = nullptr) noexcept;
+
+// Exact single-token Qwen4 / Agnes 3.1 Flash Full Attention (GQA 16:2, head_dim=256, NEOX partial RoPE 64/256).
+//   q_gate [8192]: per head h (0..15): q[h*512 .. h*512+255], gate[h*512+256 .. h*512+511]
+//   k [512], v [512]: 2 KV heads x 256
+//   k_cache, v_cache: [max_seq, 512]
+//   out [4096]: gated attention output (16 * 256)
+int launch_qwen4_attn_step_f32(const float* d_q_gate,
+                               const float* d_k,
+                               const float* d_v,
+                               const float* d_q_norm,
+                               const float* d_k_norm,
+                               float* d_k_cache,
+                               float* d_v_cache,
+                               float* d_out,
+                               uint32_t pos,
+                               uint32_t max_seq,
+                               float rope_freq_base = 10000000.0f,
+                               float rms_eps = 1e-6f,
+                               void* stream = nullptr) noexcept;
+
+// Exact PLE N-gram fusion at blk.1:
+//   d_ple_key [8192], d_ple_val [2048], d_H [8192] (updated in-place),
+//   d_norm_key [8192], d_norm_query [8192], d_norm_conv [8192], d_conv_w [8192, 4] (t-9, t-6, t-3, t),
+//   d_b_hist [10, 8192] (ring buffer of last 10 B vectors; reads t-9, t-6, t-3, t).
+int launch_ple_mix_f32(float* d_H,
+                       const float* d_ple_key,
+                       const float* d_ple_val,
+                       const float* d_norm_key,
+                       const float* d_norm_query,
+                       const float* d_norm_conv,
+                       const float* d_conv_w,
+                       float* d_b_hist,
+                       uint32_t pos,
+                       float rms_eps = 1e-6f,
+                       void* stream = nullptr) noexcept;
+
+// GPU greedy argmax over FP32 logits[n]. Writes winning index to *d_out_idx.
+int launch_argmax_f32(const float* d_logits, uint32_t n, int32_t* d_out_idx,
+                      void* stream = nullptr) noexcept;
+
+// Applies sigmoid in-place: x[i] = 1 / (1 + exp(-x[i])).
+int launch_sigmoid_scalar_f32(float* d_x, void* stream = nullptr) noexcept;
+
+#endif
+
+} // namespace felsic::kernels

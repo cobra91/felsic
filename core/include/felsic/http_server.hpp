@@ -6,11 +6,13 @@
 
 #include "felsic/device_manager.hpp"
 #include "felsic/media_engine.hpp"
+#include "felsic/omni/agnes31_runner.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 namespace felsic {
@@ -28,7 +30,8 @@ public:
              Scheduler& sched,
              StrataBridge& strata,
              MediaEngine& media,
-             HttpServerConfig cfg);
+             HttpServerConfig cfg,
+             omni::Agnes31Runner* agnes = nullptr);
   ~HttpServer();
 
   // Blocks until stop() is called or a fatal listen error occurs.
@@ -52,6 +55,8 @@ private:
   Scheduler& sched_;
   StrataBridge& strata_;
   MediaEngine& media_;
+  omni::Agnes31Runner* agnes_ = nullptr;
+  std::mutex agnes_mu_;
   HttpServerConfig cfg_;
   std::atomic<bool> running_{false};
   intptr_t listen_fd_ = -1;
