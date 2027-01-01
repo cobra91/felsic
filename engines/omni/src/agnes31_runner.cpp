@@ -222,6 +222,8 @@ struct DevLayer {
   const uint8_t* d_gate_all = nullptr; // all 256 experts resident in VRAM (Split mode!)
   const uint8_t* d_up_all = nullptr;
   const uint8_t* d_down_all = nullptr;
+  // Mono-GPU zero-sync residence tables (256 device pointers each: nullptr = miss, slot = hit)
+  const uint8_t** d_res_ptr[3] = {nullptr, nullptr, nullptr};
 };
 
 struct ExpertKey {
@@ -389,6 +391,12 @@ struct Agnes31Runner::Impl {
   uint32_t pin_next = 0;
   const uint8_t** d_mono_ptrs = nullptr;
   const uint8_t* h_mono_ptrs[24] = {nullptr};
+  // Mono-GPU zero-sync GPU-driven MoE buffers (route_split + uint4 zero-copy pull)
+  uint8_t* d_mono_stage[3] = {nullptr, nullptr, nullptr};
+  uint64_t mono_stage_bytes[3] = {0, 0, 0};
+  const uint8_t** d_mono_miss[3] = {nullptr, nullptr, nullptr};
+  bool mono_zero_sync_enabled = false;
+  uint32_t mono_warmup_tokens = 0;
   uint64_t cache_hits = 0;
   uint64_t cache_misses = 0;
   double accum_gpu0_ms = 0.0;
@@ -538,11 +546,25 @@ struct Agnes31Runner::Impl {
         if (eit != lru_map.end()) {
           d_slot = eit->second.d_ptr;
           lru_map.erase(eit);
+          if (evict_key.layer < layers.size() && evict_key.kind < 3u && evict_key.expert < 256u) {
+            const uint8_t** rtbl = layers[evict_key.layer].d_res_ptr[evict_key.kind];
+            if (rtbl) {
+              const uint8_t* z = nullptr;
+              cudaMemcpyAsync(rtbl + evict_key.expert, &z, sizeof(const uint8_t*), cudaMemcpyHostToDevice, stream);
+            }
+          }
         }
       }
       if (d_slot) {
         lru_list.push_front(key);
         lru_map[key] = ExpertCacheEntry{d_slot, bytes, lru_list.begin()};
+        if (key.layer < layers.size() && key.kind < 3u && key.expert < 256u) {
+          const uint8_t** rtbl = layers[key.layer].d_res_ptr[key.kind];
+          if (rtbl) {
+            const uint8_t* p = d_slot;
+            cudaMemcpyAsync(rtbl + key.expert, &p, sizeof(const uint8_t*), cudaMemcpyHostToDevice, stream);
+          }
+        }
         return d_slot;
       }
     }
@@ -1150,6 +1172,33 @@ struct Agnes31Runner::Impl {
         launch_qwen4_grouped_moe_down_sum_f32(
             ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
             S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
+      } else if (mono_zero_sync_enabled && ly.d_res_ptr[0] && ly.d_res_ptr[1] && ly.d_res_ptr[2] &&
+                 ly.gate_exps.d_mapped && ly.up_exps.d_mapped && ly.down_exps.d_mapped &&
+                 d_mono_ptrs && d_mono_stage[0] && d_mono_stage[1] && d_mono_stage[2] &&
+                 d_mono_miss[0] && d_mono_miss[1] && d_mono_miss[2] && S.d_ffn_act_all) {
+        // 100% GPU-driven zero-sync mono-GPU path: zero D2H d_topk_idx, zero CPU LRU lookup!
+        felsic::kernels::launch_mono_moe_route_split(
+            S.d_topk_idx, ly.d_res_ptr[0], ly.gate_exps.d_mapped, d_mono_stage[0],
+            ly.gate_exps.expert_bytes, 256u, 8u, d_mono_ptrs, d_mono_miss[0], st);
+        felsic::kernels::launch_mono_moe_route_split(
+            S.d_topk_idx, ly.d_res_ptr[1], ly.up_exps.d_mapped, d_mono_stage[1],
+            ly.up_exps.expert_bytes, 256u, 8u, d_mono_ptrs + 8u, d_mono_miss[1], st);
+        felsic::kernels::launch_mono_moe_route_split(
+            S.d_topk_idx, ly.d_res_ptr[2], ly.down_exps.d_mapped, d_mono_stage[2],
+            ly.down_exps.expert_bytes, 256u, 8u, d_mono_ptrs + 16u, d_mono_miss[2], st);
+        felsic::kernels::launch_mono_moe_pull_zero_copy(
+            d_mono_miss[0], d_mono_stage[0], ly.gate_exps.expert_bytes, 8u, st);
+        felsic::kernels::launch_mono_moe_pull_zero_copy(
+            d_mono_miss[1], d_mono_stage[1], ly.up_exps.expert_bytes, 8u, st);
+        felsic::kernels::launch_mono_moe_pull_zero_copy(
+            d_mono_miss[2], d_mono_stage[2], ly.down_exps.expert_bytes, 8u, st);
+        launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
+            ly.gate_exps.type, d_mono_ptrs,
+            ly.up_exps.type, d_mono_ptrs + 8u,
+            8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+        launch_qwen4_grouped_moe_down_sum_indirect_f32(
+            ly.down_exps.type, d_mono_ptrs + 16u,
+            S.d_topk_w, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
       } else {
         cudaStreamSynchronize(st);
         cudaMemsetAsync(S.d_moe_sum, 0, 2048u * sizeof(float), st);
