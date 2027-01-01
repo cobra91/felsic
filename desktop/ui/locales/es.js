@@ -97,5 +97,13 @@ window.FELSIC_LOCALES.es = {
     prog_decoding_img: 'Finalizando la imagen…',
     prog_decoding_vid: 'Decodificando fotogramas…',
     prog_decoding_aud: 'Generando audio estéreo…',
-    prog_muxing: 'Guardando MP4…'
+    prog_muxing: 'Guardando MP4…',
+    cat_download: 'Descargar',
+    cat_downloading: 'Descargando…',
+    cat_download_done: '¡Descargado!',
+    cat_download_err: 'Error de descarga',
+    cat_import: 'Importar…',
+    cat_import_prompt: 'Ruta completa del archivo local .gguf o .safetensors:',
+    cat_import_done: '¡Importado!',
+    cat_import_err: 'Error de importación'
 };

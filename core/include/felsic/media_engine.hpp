@@ -32,6 +32,7 @@ struct MediaEngineConfig {
   std::string h3_audio_vae_path;  // minimax_h3_audio_vae_fp32.safetensors
   std::string ffmpeg_path;        // Optional ffmpeg binary for MP4 transcode
   std::string output_dir = "outputs";
+  std::string models_dir = "models";
   uint64_t klein_vram_lease_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL; // Conservative 8 GiB budget
   uint64_t h3_vram_lease_bytes = 12ULL * 1024ULL * 1024ULL * 1024ULL;   // H3 8-step turbo video budget
 };
@@ -60,6 +61,10 @@ public:
   bool is_h3_image_configured() const noexcept;
   bool is_h3_video_configured() const noexcept;
   const std::string& output_dir() const noexcept { return cfg_.output_dir; }
+  const std::string& models_dir() const noexcept { return cfg_.models_dir; }
+  bool is_catalog_id_installed(const std::string& catalog_id) const noexcept;
+  bool start_model_download(const std::string& catalog_id, uint64_t job_id, std::string& error);
+  bool import_local_model(const std::string& catalog_id, const std::string& local_path, std::string& error);
   std::string status_json() const;
   std::string h3_status_json() const;
 
@@ -84,6 +89,8 @@ private:
 
   std::mutex workers_mutex_;
   std::map<int, std::unique_ptr<GpuWorker>> workers_;
+  std::mutex dl_mutex_;
+  std::vector<std::thread> dl_threads_;
   std::atomic<bool> running_{false};
 };
 

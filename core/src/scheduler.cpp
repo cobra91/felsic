@@ -12,6 +12,12 @@ namespace felsic {
 
 JobRoute Scheduler::plan_route_locked(const JobRequest& req) const {
   JobRoute route;
+  if (req.model_id.rfind("download:", 0) == 0) {
+    route.gpu_index = -1;
+    route.accepted = true;
+    route.reason = "cpu_download";
+    return route;
+  }
   if (req.kind == JobKind::Chat) {
     route.gpu_index = dm_.target_gpu_for_llm();
     route.accepted = true;
@@ -33,6 +39,7 @@ JobRoute Scheduler::plan_route_locked(const JobRequest& req) const {
     bool llm_busy = false;
     for (const auto& j : jobs_) {
       if ((j.status == JobStatus::Queued || j.status == JobStatus::Running) &&
+          j.model_id.rfind("download:", 0) != 0 &&
           (j.kind == JobKind::Chat || j.gpu_index == llm_gpu)) {
         llm_busy = true;
         break;

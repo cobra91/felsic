@@ -97,5 +97,13 @@ window.FELSIC_LOCALES.en = {
     prog_decoding_img: 'Finalizing image…',
     prog_decoding_vid: 'Decoding video frames…',
     prog_decoding_aud: 'Generating stereo audio…',
-    prog_muxing: 'Saving MP4…'
+    prog_muxing: 'Saving MP4…',
+    cat_download: 'Download',
+    cat_downloading: 'Downloading…',
+    cat_download_done: 'Downloaded!',
+    cat_download_err: 'Download failed',
+    cat_import: 'Import…',
+    cat_import_prompt: 'Enter full path to local .gguf or .safetensors file:',
+    cat_import_done: 'Imported!',
+    cat_import_err: 'Import failed'
 };

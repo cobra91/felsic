@@ -676,7 +676,15 @@ window.FELSIC_LOCALES.en = {
     prog_decoding_img: 'Finalizing image…',
     prog_decoding_vid: 'Decoding video frames…',
     prog_decoding_aud: 'Generating stereo audio…',
-    prog_muxing: 'Saving MP4…'
+    prog_muxing: 'Saving MP4…',
+    cat_download: 'Download',
+    cat_downloading: 'Downloading…',
+    cat_download_done: 'Downloaded!',
+    cat_download_err: 'Download failed',
+    cat_import: 'Import…',
+    cat_import_prompt: 'Enter full path to local .gguf or .safetensors file:',
+    cat_import_done: 'Imported!',
+    cat_import_err: 'Import failed'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -778,7 +786,15 @@ window.FELSIC_LOCALES.fr = {
     prog_decoding_img: 'Finalisation de l’image…',
     prog_decoding_vid: 'Décodage des images vidéo…',
     prog_decoding_aud: 'Génération de l’audio stéréo…',
-    prog_muxing: 'Enregistrement MP4…'
+    prog_muxing: 'Enregistrement MP4…',
+    cat_download: 'Télécharger',
+    cat_downloading: 'Téléchargement…',
+    cat_download_done: 'Téléchargé !',
+    cat_download_err: 'Échec du téléchargement',
+    cat_import: 'Importer…',
+    cat_import_prompt: 'Chemin complet du fichier local .gguf ou .safetensors :',
+    cat_import_done: 'Importé !',
+    cat_import_err: 'Échec de l’import'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -880,7 +896,15 @@ window.FELSIC_LOCALES.es = {
     prog_decoding_img: 'Finalizando la imagen…',
     prog_decoding_vid: 'Decodificando fotogramas…',
     prog_decoding_aud: 'Generando audio estéreo…',
-    prog_muxing: 'Guardando MP4…'
+    prog_muxing: 'Guardando MP4…',
+    cat_download: 'Descargar',
+    cat_downloading: 'Descargando…',
+    cat_download_done: '¡Descargado!',
+    cat_download_err: 'Error de descarga',
+    cat_import: 'Importar…',
+    cat_import_prompt: 'Ruta completa del archivo local .gguf o .safetensors:',
+    cat_import_done: '¡Importado!',
+    cat_import_err: 'Error de importación'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -2141,16 +2165,116 @@ async function refreshCatalog() {
       const gib = m.estimated_bytes ? (m.estimated_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GiB' : '—';
       const fitsCls = m.fits_in_vram ? 'completed' : '';
       const fitsTxt = m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.fits_in_vram ? i18n('fits_yes') : i18n('fits_no'));
-      const stTxt = m.status === 'installed' ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
+      const installed = m.status === 'installed';
+      const stTxt = installed ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
+      const dlLabel = m.estimated_bytes ? `${i18n('cat_download')} · ${gib}` : i18n('cat_download');
+      const actions = installed ? '' : `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="pill-btn active" data-cat-dl="${escapeHtml(m.id)}">${escapeHtml(dlLabel)}</button>
+        <button type="button" class="pill-btn" data-cat-imp="${escapeHtml(m.id)}">${escapeHtml(i18n('cat_import'))}</button>
+        <span data-cat-msg="${escapeHtml(m.id)}" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+      </div>`;
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <h3>${escapeHtml(m.id)}</h3>
           <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
+        ${actions}
       </div>`;
     }).join('');
+    grid.querySelectorAll('button[data-cat-dl]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.catDl;
+        const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+        downloadCatalogModel(id, btn, msg);
+      });
+    });
+    grid.querySelectorAll('button[data-cat-imp]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.catImp;
+        const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+        importCatalogModel(id, btn, msg);
+      });
+    });
   } catch (e) {}
+}
+
+async function downloadCatalogModel(id, btn, msg) {
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = i18n('cat_downloading');
+  try {
+    const r = await fetch(API_BASE + '/v1/models/download', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ id })
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.id) {
+      const detail = (body && typeof body.error === 'string') ? ` (${body.error})` : '';
+      if (msg) msg.textContent = i18n('cat_download_err') + detail;
+      if (btn) btn.disabled = false;
+      return;
+    }
+    const jobId = body.id;
+    let failCount = 0;
+    const MAX_FAILS = 5;
+    const pollOnce = async () => {
+      try {
+        const jr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(jobId));
+        if (!jr.ok) throw new Error('HTTP ' + jr.status);
+        const j = await jr.json();
+        failCount = 0;
+        if (j.status === 'completed') {
+          if (msg) msg.textContent = i18n('cat_download_done');
+          await refreshModels();
+          return;
+        }
+        if (j.status === 'failed' || j.status === 'rejected') {
+          const detail = (j && typeof j.message === 'string' && j.message) ? ` (${j.message})` : '';
+          if (msg) msg.textContent = i18n('cat_download_err') + detail;
+          if (btn) btn.disabled = false;
+          return;
+        }
+      } catch (e) {
+        failCount += 1;
+        if (failCount >= MAX_FAILS) {
+          if (msg) msg.textContent = i18n('cat_download_err');
+          if (btn) btn.disabled = false;
+          return;
+        }
+      }
+      setTimeout(pollOnce, 2000);
+    };
+    setTimeout(pollOnce, 1500);
+  } catch (e) {
+    if (msg) msg.textContent = i18n('cat_download_err');
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function importCatalogModel(id, btn, msg) {
+  const localPath = window.prompt(i18n('cat_import_prompt'), '');
+  if (!localPath || !localPath.trim()) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(API_BASE + '/v1/models/import', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ id, path: localPath.trim() })
+    });
+    const body = await r.json().catch(() => ({}));
+    if (r.ok) {
+      if (msg) msg.textContent = i18n('cat_import_done');
+      await refreshModels();
+    } else {
+      const detail = (body && typeof body.error === 'string') ? ` (${body.error})` : '';
+      if (msg) msg.textContent = i18n('cat_import_err') + detail;
+    }
+  } catch (e) {
+    if (msg) msg.textContent = i18n('cat_import_err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function connectStrata() {

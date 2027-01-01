@@ -97,5 +97,13 @@ window.FELSIC_LOCALES.fr = {
     prog_decoding_img: 'Finalisation de l’image…',
     prog_decoding_vid: 'Décodage des images vidéo…',
     prog_decoding_aud: 'Génération de l’audio stéréo…',
-    prog_muxing: 'Enregistrement MP4…'
+    prog_muxing: 'Enregistrement MP4…',
+    cat_download: 'Télécharger',
+    cat_downloading: 'Téléchargement…',
+    cat_download_done: 'Téléchargé !',
+    cat_download_err: 'Échec du téléchargement',
+    cat_import: 'Importer…',
+    cat_import_prompt: 'Chemin complet du fichier local .gguf ou .safetensors :',
+    cat_import_done: 'Importé !',
+    cat_import_err: 'Échec de l’import'
 };

@@ -21,6 +21,7 @@
 #include "felsic/video/h3_vae_decoder.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -222,6 +223,199 @@ void MediaEngine::stop() {
       kv.second->thread.join();
     }
   }
+  std::vector<std::thread> dl_join;
+  {
+    std::lock_guard<std::mutex> dlock(dl_mutex_);
+    running_.store(false);
+    dl_join = std::move(dl_threads_);
+  }
+  for (auto& t : dl_join) {
+    if (t.joinable()) t.join();
+  }
+}
+
+namespace {
+
+struct CatalogEntry {
+  const char* id;
+  const char* repo;
+};
+
+static constexpr CatalogEntry kCatalogAllowlist[] = {
+    {"klein-9b", "black-forest-labs/FLUX.2-klein-9B"},
+    {"minicpm-o-5.5-q3", "openbmb/MiniCPM-o-5_5-gguf"},
+    {"minicpm-o-5.5", "openbmb/MiniCPM-o-5_5-gguf"},
+    {"h3-image", "MiniMaxAI/H3-Image"},
+    {"h3-video", "MiniMaxAI/H3-FL2VA"},
+};
+
+const CatalogEntry* find_catalog_entry(const std::string& id) noexcept {
+  for (const auto& e : kCatalogAllowlist) {
+    if (id == e.id) return &e;
+  }
+  return nullptr;
+}
+
+std::string find_hf_cli() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+#ifdef _WIN32
+  if (const char* up = std::getenv("USERPROFILE")) {
+    const fs::path p = fs::path(up) / ".local" / "bin" / "hf.exe";
+    if (fs::is_regular_file(p, ec) && !ec) return p.string();
+  }
+  return "hf.exe";
+#else
+  if (const char* home = std::getenv("HOME")) {
+    const fs::path p = fs::path(home) / ".local" / "bin" / "hf";
+    if (fs::is_regular_file(p, ec) && !ec) return p.string();
+  }
+  return "hf";
+#endif
+}
+
+int run_process_direct(const std::string& exe, const std::vector<std::string>& args) {
+#ifdef _WIN32
+  auto quote = [](const std::string& arg) {
+    std::string out = "\"";
+    size_t bs = 0;
+    for (char c : arg) {
+      if (c == '\\') ++bs;
+      else if (c == '"') { out.append(bs * 2u + 1u, '\\'); out.push_back('"'); bs = 0; }
+      else { out.append(bs, '\\'); out.push_back(c); bs = 0; }
+    }
+    out.append(bs * 2u, '\\');
+    out.push_back('"');
+    return out;
+  };
+  std::string cmdline = quote(exe);
+  for (const auto& a : args) { cmdline.push_back(' '); cmdline += quote(a); }
+  std::vector<char> buf(cmdline.begin(), cmdline.end());
+  buf.push_back('\0');
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    return -1;
+  }
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return static_cast<int>(code);
+#else
+  std::vector<char*> argv;
+  argv.reserve(args.size() + 2u);
+  argv.push_back(const_cast<char*>(exe.c_str()));
+  for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = -1;
+  if (posix_spawnp(&pid, exe.c_str(), nullptr, nullptr, argv.data(), environ) != 0) return -1;
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return -1;
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+}
+
+bool has_model_ext(const std::string& path) {
+  std::string ext = std::filesystem::path(path).extension().string();
+  for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return ext == ".gguf" || ext == ".safetensors";
+}
+
+} // namespace
+
+bool MediaEngine::is_catalog_id_installed(const std::string& catalog_id) const noexcept {
+  if (catalog_id == "klein-9b" && is_configured()) return true;
+  if (catalog_id == "h3-image" && is_h3_image_configured()) return true;
+  if (catalog_id == "h3-video" && is_h3_video_configured()) return true;
+  if (!find_catalog_entry(catalog_id)) return false;
+  std::error_code ec;
+  const std::filesystem::path marker = std::filesystem::path(cfg_.models_dir) / catalog_id / "imported.json";
+  return std::filesystem::is_regular_file(marker, ec) && !ec;
+}
+
+bool MediaEngine::start_model_download(const std::string& catalog_id, uint64_t job_id, std::string& error) {
+  const CatalogEntry* entry = find_catalog_entry(catalog_id);
+  if (!entry) {
+    error = "unknown_catalog_id";
+    return false;
+  }
+  const std::string hf_exe = find_hf_cli();
+  const std::filesystem::path dest = std::filesystem::path(cfg_.models_dir) / entry->id;
+  std::error_code ec;
+  std::filesystem::create_directories(dest, ec);
+  if (ec) {
+    error = "models_dir_create_failed";
+    return false;
+  }
+  const std::string repo = entry->repo;
+  const std::string dest_str = dest.string();
+  std::lock_guard<std::mutex> dlock(dl_mutex_);
+  if (!running_.load()) {
+    error = "engine_stopped";
+    return false;
+  }
+  sched_.update_job(job_id, JobStatus::Running, "downloading_from_hf");
+  dl_threads_.emplace_back([this, job_id, hf_exe, repo, dest_str]() {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = run_process_direct(hf_exe, {"download", repo, "--local-dir", dest_str});
+    const uint64_t elapsed_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    if (rc == 0) {
+      std::error_code mec;
+      std::filesystem::create_directories(dest_str, mec);
+      std::ofstream mf(std::filesystem::path(dest_str) / "imported.json", std::ios::trunc);
+      mf << "{\"repo\":\"" << json::escape(repo) << "\",\"source\":\"huggingface\"}\n";
+      mf.flush();
+      if (!mf.is_open() || !mf.good()) {
+        sched_.update_job(job_id, JobStatus::Failed, "import_marker_write_failed", "", elapsed_ms);
+      } else {
+        sched_.update_job(job_id, JobStatus::Completed, "download_completed", "", elapsed_ms);
+      }
+    } else if (rc == -1) {
+      sched_.update_job(job_id, JobStatus::Failed, "hf_cli_not_found", "", elapsed_ms);
+    } else {
+      sched_.update_job(job_id, JobStatus::Failed, "hf_download_failed:" + std::to_string(rc), "", elapsed_ms);
+    }
+  });
+  return true;
+}
+
+bool MediaEngine::import_local_model(const std::string& catalog_id, const std::string& local_path, std::string& error) {
+  if (!find_catalog_entry(catalog_id)) {
+    error = "unknown_catalog_id";
+    return false;
+  }
+  if (local_path.empty() || !file_exists(local_path)) {
+    error = "file_not_found";
+    return false;
+  }
+  if (!has_model_ext(local_path)) {
+    error = "unsupported_model_extension";
+    return false;
+  }
+  std::error_code ec;
+  const std::filesystem::path dest = std::filesystem::path(cfg_.models_dir) / catalog_id;
+  std::filesystem::create_directories(dest, ec);
+  if (ec) {
+    error = "models_dir_create_failed";
+    return false;
+  }
+  std::ofstream mf(dest / "imported.json", std::ios::trunc);
+  if (!mf.is_open()) {
+    error = "import_marker_write_failed";
+    return false;
+  }
+  mf << "{\"path\":\"" << json::escape(local_path) << "\",\"source\":\"local_import\"}\n";
+  if (!mf.good()) {
+    error = "import_marker_write_failed";
+    return false;
+  }
+  return true;
 }
 
 void MediaEngine::enqueue(ImageGenTask task) {

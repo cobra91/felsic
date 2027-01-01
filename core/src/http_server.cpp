@@ -274,23 +274,59 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"quant\":\"Q4_0\","
        << "\"repo\":\"black-forest-labs/FLUX.2-klein-9B\","
        << "\"estimated_bytes\":10980202972,\"fits_in_vram\":" << fits(10980202972ULL)
-       << ",\"status\":\"" << (media_.is_configured() ? "installed" : "not_installed") << "\"},"
+       << ",\"status\":\"" << (media_.is_catalog_id_installed("klein-9b") ? "installed" : "not_installed") << "\"},"
        << "{\"id\":\"minicpm-o-5.5-q3\",\"kind\":\"omni\",\"quant\":\"mix_q3gud_im\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":19001177984,\"fits_in_vram\":" << fits(19001177984ULL)
-       << ",\"status\":\"not_installed\"},"
+       << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5-q3") ? "installed" : "not_installed") << "\"},"
        << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":24663487968,\"fits_in_vram\":" << fits(24663487968ULL)
-       << ",\"status\":\"not_installed\"},"
+       << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5") ? "installed" : "not_installed") << "\"},"
        << "{\"id\":\"h3-image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\","
        << "\"repo\":\"MiniMaxAI/H3-Image\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
-       << ",\"status\":\"" << (media_.is_h3_image_configured() ? "installed" : "not_installed") << "\"},"
+       << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-image") ? "installed" : "not_installed") << "\"},"
        << "{\"id\":\"h3-video\",\"kind\":\"video\",\"quant\":\"Q4_K_M\","
        << "\"repo\":\"MiniMaxAI/H3-FL2VA\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
-       << ",\"status\":\"" << (media_.is_h3_video_configured() ? "installed" : "not_installed") << "\"}"
+       << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-video") ? "installed" : "not_installed") << "\"}"
        << "]}";
     return {200, "OK", "application/json", os.str()};
+  }
+
+  if (method == "POST" && path == "/v1/models/download") {
+    const std::string id = json::get_string(body, "id", "");
+    if (id.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"catalog_id_required\"}"};
+    }
+    if (id != "klein-9b" && id != "h3-image" && id != "h3-video" &&
+        id != "minicpm-o-5.5-q3" && id != "minicpm-o-5.5") {
+      return {400, "Bad Request", "application/json", "{\"error\":\"unknown_catalog_id\"}"};
+    }
+    const JobRecord rec = sched_.submit({0, JobKind::Image, "download:" + id, body});
+    std::string err;
+    if (!media_.start_model_download(id, rec.id, err)) {
+      sched_.update_job(rec.id, JobStatus::Failed, err, "", 0);
+      const int code = (err == "unknown_catalog_id") ? 400 : 500;
+      const char* txt = (code == 400) ? "Bad Request" : "Internal Server Error";
+      return {code, txt, "application/json", "{\"error\":\"" + json::escape(err) + "\"}"};
+    }
+    return {202, "Accepted", "application/json", Scheduler::record_to_json(rec)};
+  }
+
+  if (method == "POST" && path == "/v1/models/import") {
+    const std::string id = json::get_string(body, "id", "");
+    const std::string local_path = json::get_string(body, "path", "");
+    if (id.empty() || local_path.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"id_and_path_required\"}"};
+    }
+    std::string err;
+    if (!media_.import_local_model(id, local_path, err)) {
+      const int code = (err == "unknown_catalog_id" || err == "unsupported_model_extension" || err == "file_not_found") ? 400 : 500;
+      const char* txt = (code == 400) ? "Bad Request" : "Internal Server Error";
+      return {code, txt, "application/json", "{\"error\":\"" + json::escape(err) + "\"}"};
+    }
+    return {200, "OK", "application/json",
+            "{\"status\":\"imported\",\"id\":\"" + json::escape(id) + "\"}"};
   }
 
   if (method == "GET" && path == "/v1/models") {
