@@ -3,6 +3,7 @@
 
 #include "felsic_kernels/h3_ops.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <mma.h>
@@ -1170,8 +1171,8 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
   constexpr uint32_t kBK = 32u;
   constexpr uint32_t kStride = 40u; // padded to reduce smem bank conflicts (multiple of 8 for wmma)
 
-  __shared__ alignas(16) __half s_x[kBM][kStride];
-  __shared__ alignas(16) __half s_w[kBN][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_x[kBM][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_w[kBN][kStride];
 
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
@@ -1196,8 +1197,8 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
           const uint32_t tm = idx >> 5;
           const uint32_t tk = idx & 31u;
           const uint32_t gt = tok_base + tm;
-          s_x[tm][tk] = (gt < m_tokens) ? __float2half(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
-                                        : __float2half(0.0f);
+          s_x[tm][tk] = (gt < m_tokens) ? __float2bfloat16(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
+                                        : __float2bfloat16(0.0f);
         }
 
         // Cooperative dequant W [64, 32] Q2_K -> F16 into s_w.
@@ -1205,7 +1206,7 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
           const uint32_t rn = idx >> 5;
           const uint32_t tk = idx & 31u;
           const uint32_t gr = row_base + rn;
-          __half hv = __float2half(0.0f);
+          __nv_bfloat16 hv = __float2bfloat16(0.0f);
           if (gr < n_rows) {
             const BlockQ2K& blk = w[static_cast<size_t>(gr) * nb + b];
             const float d = f16_bits_to_f32_dev(blk.d);
@@ -1216,7 +1217,7 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
             const float ml = dmin * static_cast<float>(sc_byte >> 4);
             const uint8_t qbyte = blk.qs[h * 32u + tk];
             const uint8_t qv = (qbyte >> (sh * 2u)) & 0x03u;
-            hv = __float2half(dl * static_cast<float>(qv) - ml);
+            hv = __float2bfloat16(dl * static_cast<float>(qv) - ml);
           }
           s_w[rn][tk] = hv;
         }
@@ -1225,8 +1226,8 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
         // 2 WMMA k-steps of 16 to cover kBK=32.
         #pragma unroll
         for (uint32_t ks = 0; ks < kBK; ks += 16u) {
-          nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> fa;
-          nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> fb;
+          nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::row_major> fa;
+          nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major> fb;
           nvcuda::wmma::load_matrix_sync(fa, &s_x[wm * 16u][ks], kStride);
           nvcuda::wmma::load_matrix_sync(fb, &s_w[wn * 16u][ks], kStride);
           nvcuda::wmma::mma_sync(acc, fa, fb, acc);
@@ -1263,8 +1264,8 @@ __global__ void h3_q4k_gemm_wmma_kernel(const BlockQ4K* __restrict__ w,
   constexpr uint32_t kBK = 32u;
   constexpr uint32_t kStride = 40u;
 
-  __shared__ alignas(16) __half s_x[kBM][kStride];
-  __shared__ alignas(16) __half s_w[kBN][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_x[kBM][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_w[kBN][kStride];
 
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
@@ -1287,15 +1288,15 @@ __global__ void h3_q4k_gemm_wmma_kernel(const BlockQ4K* __restrict__ w,
         const uint32_t tm = idx >> 5;
         const uint32_t tk = idx & 31u;
         const uint32_t gt = tok_base + tm;
-        s_x[tm][tk] = (gt < m_tokens) ? __float2half(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
-                                      : __float2half(0.0f);
+        s_x[tm][tk] = (gt < m_tokens) ? __float2bfloat16(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
+                                      : __float2bfloat16(0.0f);
       }
 
       for (uint32_t idx = tid; idx < kBN * kBK; idx += 256u) {
         const uint32_t rn = idx >> 5;
         const uint32_t tk = idx & 31u;
         const uint32_t gr = row_base + rn;
-        __half hv = __float2half(0.0f);
+        __nv_bfloat16 hv = __float2bfloat16(0.0f);
         if (gr < n_rows) {
           const BlockQ4K& blk = w[static_cast<size_t>(gr) * nb + b];
           const float d = f16_bits_to_f32_dev(blk.d);
@@ -1306,7 +1307,7 @@ __global__ void h3_q4k_gemm_wmma_kernel(const BlockQ4K* __restrict__ w,
           const float m1 = dmin * static_cast<float>(mn);
           const uint8_t qbyte = blk.qs[(g >> 1) * 32u + tk];
           const uint8_t qval = ((g & 1u) == 0u) ? (qbyte & 0x0Fu) : (qbyte >> 4);
-          hv = __float2half(d1 * static_cast<float>(qval) - m1);
+          hv = __float2bfloat16(d1 * static_cast<float>(qval) - m1);
         }
         s_w[rn][tk] = hv;
       }
@@ -1314,8 +1315,8 @@ __global__ void h3_q4k_gemm_wmma_kernel(const BlockQ4K* __restrict__ w,
 
       #pragma unroll
       for (uint32_t ks = 0; ks < kBK; ks += 16u) {
-        nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> fa;
-        nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> fb;
+        nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::row_major> fa;
+        nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major> fb;
         nvcuda::wmma::load_matrix_sync(fa, &s_x[wm * 16u][ks], kStride);
         nvcuda::wmma::load_matrix_sync(fb, &s_w[wn * 16u][ks], kStride);
         nvcuda::wmma::mma_sync(acc, fa, fb, acc);
