@@ -602,6 +602,11 @@ function setTaskMode(m) {
   document.getElementById('presetSelect').classList.toggle('hidden', isChat);
   const imSw = document.getElementById('imageModelSwitch');
   const mTitle = document.getElementById('modelTitle');
+  const optSteps = document.getElementById('optSteps');
+  if (optSteps) {
+    if (isImg) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
+    else if (isVid) optSteps.value = '8';
+  }
   if (imSw) {
     imSw.classList.toggle('hidden', !isImg);
     imSw.querySelectorAll('.seg-btn').forEach(btn => {
