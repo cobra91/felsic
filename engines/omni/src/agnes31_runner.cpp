@@ -369,6 +369,8 @@ struct Agnes31Runner::Impl {
   float* d_ple_v = nullptr;         // [2048]
   float* d_logits = nullptr;        // [248320]
   int32_t* d_argmax = nullptr;      // [1]
+  float* d_argmax_vals = nullptr;   // [128]
+  int32_t* d_argmax_idxs = nullptr; // [128]
 
   // Reusable staging buffers (indexed by kind: 0=gate, 1=up, 2=down) when expert cache is smaller than 1 expert.
   uint8_t* d_exp_stage[3] = {nullptr, nullptr, nullptr};
@@ -793,7 +795,7 @@ struct Agnes31Runner::Impl {
     dispatch_gemv(mtp_hc_head_up.type, mtp_hc_head_up.d_ptr, S.d_low, S.d_up_out, 8192u, 256u, st);
     launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
     dispatch_gemv(output_weight.type, output_weight.d_ptr, S.d_x, d_logits, output_weight.rows, output_weight.cols, st);
-    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st);
+    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st, d_argmax_vals, d_argmax_idxs, 128u);
 
     int32_t draft_tok = -1;
     cudaMemcpyAsync(&draft_tok, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, st);
@@ -943,7 +945,7 @@ struct Agnes31Runner::Impl {
       launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
       dispatch_gemv(output_weight.type, output_weight.d_ptr,
                     S.d_x, d_logits, output_weight.rows, output_weight.cols, st);
-      launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st);
+      launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st, d_argmax_vals, d_argmax_idxs, 128u);
     } else if (prev_ffn_pending) {
       launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
     }
@@ -1366,7 +1368,7 @@ struct Agnes31Runner::Impl {
 
     dispatch_gemv(output_weight.type, output_weight.d_ptr,
                   OS.d_x, d_logits, output_weight.rows, output_weight.cols, ost);
-    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, ost);
+    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, ost, d_argmax_vals, d_argmax_idxs, 128u);
 
     int32_t next_tok = static_cast<int32_t>(model.meta().eos_token_id);
     cudaError_t ce = cudaMemcpyAsync(&next_tok, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, ost);
@@ -1586,7 +1588,9 @@ bool Agnes31Runner::load(const std::string& shard1_path,
 
   cudaSetDevice(im->sc[im->output_slot].device_index);
   if (!im->alloc_scratch(&im->d_logits, im->output_weight.rows, state_b, error) ||
-      cudaMalloc(&im->d_argmax, sizeof(int32_t)) != cudaSuccess) {
+      cudaMalloc(&im->d_argmax, sizeof(int32_t)) != cudaSuccess ||
+      cudaMalloc(&im->d_argmax_vals, 128u * sizeof(float)) != cudaSuccess ||
+      cudaMalloc(&im->d_argmax_idxs, 128u * sizeof(int32_t)) != cudaSuccess) {
     error = "cudaMalloc_logits_failed";
     unload();
     return false;
@@ -1785,6 +1789,8 @@ void Agnes31Runner::unload() noexcept {
     cudaSetDevice(out_dev);
     if (impl_->d_logits) cudaFree(impl_->d_logits);
     if (impl_->d_argmax) cudaFree(impl_->d_argmax);
+    if (impl_->d_argmax_vals) cudaFree(impl_->d_argmax_vals);
+    if (impl_->d_argmax_idxs) cudaFree(impl_->d_argmax_idxs);
     if (impl_->d_mtp_k_cache) cudaFree(impl_->d_mtp_k_cache);
     if (impl_->d_mtp_v_cache) cudaFree(impl_->d_mtp_v_cache);
     if (impl_->d_mtp_embd) cudaFree(impl_->d_mtp_embd);

@@ -421,15 +421,16 @@ __global__ void ple_mix_kernel(float* __restrict__ H,
   }
 }
 
-// 9. GPU argmax (1 block, 256 threads)
-__global__ void argmax_f32_kernel(const float* __restrict__ logits, uint32_t n, int32_t* __restrict__ out_idx) {
+// 9. GPU argmax (race-free 2-stage 128-block -> 1-block with caller-owned scratch,
+//    plus 1-block fallback; exact lowest-index tie-break, safe for NaN/-Inf)
+__global__ void argmax_f32_1block_kernel(const float* __restrict__ logits, uint32_t n, int32_t* __restrict__ out_idx) {
   __shared__ float s_val[256];
   __shared__ int32_t s_idx[256];
-  float best_v = -1e38f;
-  int32_t best_i = 0;
+  float best_v = -INFINITY;
+  int32_t best_i = 0x7FFFFFFF;
   for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
     const float v = logits[i];
-    if (v > best_v) {
+    if (v > best_v || (v == best_v && static_cast<int32_t>(i) < best_i)) {
       best_v = v;
       best_i = static_cast<int32_t>(i);
     }
@@ -448,7 +449,66 @@ __global__ void argmax_f32_kernel(const float* __restrict__ logits, uint32_t n, 
     }
     __syncthreads();
   }
-  if (threadIdx.x == 0) *out_idx = s_idx[0];
+  if (threadIdx.x == 0) *out_idx = (s_idx[0] == 0x7FFFFFFF) ? 0 : s_idx[0];
+}
+
+__global__ void argmax_stage1_kernel(const float* __restrict__ logits, uint32_t n,
+                                     float* __restrict__ part_vals,
+                                     int32_t* __restrict__ part_idxs) {
+  __shared__ float s_val[256];
+  __shared__ int32_t s_idx[256];
+  float best_v = -INFINITY;
+  int32_t best_i = 0x7FFFFFFF;
+  const uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+  const uint32_t stride_g = gridDim.x * blockDim.x;
+  for (uint32_t i = tid; i < n; i += stride_g) {
+    const float v = logits[i];
+    if (v > best_v || (v == best_v && static_cast<int32_t>(i) < best_i)) {
+      best_v = v;
+      best_i = static_cast<int32_t>(i);
+    }
+  }
+  s_val[threadIdx.x] = best_v;
+  s_idx[threadIdx.x] = best_i;
+  __syncthreads();
+  for (uint32_t stride = 128; stride > 0; stride >>= 1) {
+    if (threadIdx.x < stride) {
+      if (s_val[threadIdx.x + stride] > s_val[threadIdx.x] ||
+          (s_val[threadIdx.x + stride] == s_val[threadIdx.x] &&
+           s_idx[threadIdx.x + stride] < s_idx[threadIdx.x])) {
+        s_val[threadIdx.x] = s_val[threadIdx.x + stride];
+        s_idx[threadIdx.x] = s_idx[threadIdx.x + stride];
+      }
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    part_vals[blockIdx.x] = s_val[0];
+    part_idxs[blockIdx.x] = s_idx[0];
+  }
+}
+
+__global__ void argmax_stage2_kernel(const float* __restrict__ part_vals,
+                                     const int32_t* __restrict__ part_idxs,
+                                     uint32_t blocks,
+                                     int32_t* __restrict__ out_idx) {
+  __shared__ float s_val[128];
+  __shared__ int32_t s_idx[128];
+  const uint32_t t = threadIdx.x;
+  s_val[t] = (t < blocks) ? part_vals[t] : -INFINITY;
+  s_idx[t] = (t < blocks) ? part_idxs[t] : 0x7FFFFFFF;
+  __syncthreads();
+  for (uint32_t stride = 64; stride > 0; stride >>= 1) {
+    if (t < stride) {
+      if (s_val[t + stride] > s_val[t] ||
+          (s_val[t + stride] == s_val[t] && s_idx[t + stride] < s_idx[t])) {
+        s_val[t] = s_val[t + stride];
+        s_idx[t] = s_idx[t + stride];
+      }
+    }
+    __syncthreads();
+  }
+  if (t == 0) *out_idx = (s_idx[0] == 0x7FFFFFFF) ? 0 : s_idx[0];
 }
 
 __global__ void sigmoid_scalar_kernel(float* __restrict__ x) {
@@ -779,9 +839,21 @@ int launch_ple_mix_dpos_f32(float* d_H,
 }
 
 int launch_argmax_f32(const float* d_logits, uint32_t n, int32_t* d_out_idx,
-                      void* stream) noexcept {
-  if (!d_logits || !d_out_idx || n == 0) return static_cast<int>(cudaErrorInvalidValue);
-  argmax_f32_kernel<<<1, 256, 0, static_cast<cudaStream_t>(stream)>>>(d_logits, n, d_out_idx);
+                      void* stream,
+                      float* d_work_vals,
+                      int32_t* d_work_idxs,
+                      uint32_t work_cap) noexcept {
+  if (!d_logits || !d_out_idx || n == 0 || n > 0x7FFFFFFFu) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const cudaStream_t s = static_cast<cudaStream_t>(stream);
+  constexpr uint32_t kBlocks = 128u;
+  if (d_work_vals && d_work_idxs && work_cap >= kBlocks) {
+    argmax_stage1_kernel<<<kBlocks, 256, 0, s>>>(d_logits, n, d_work_vals, d_work_idxs);
+    argmax_stage2_kernel<<<1, 128, 0, s>>>(d_work_vals, d_work_idxs, kBlocks, d_out_idx);
+  } else {
+    argmax_f32_1block_kernel<<<1, 256, 0, s>>>(d_logits, n, d_out_idx);
+  }
   return static_cast<int>(cudaGetLastError());
 }
 

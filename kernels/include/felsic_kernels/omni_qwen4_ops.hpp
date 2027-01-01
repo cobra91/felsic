@@ -117,8 +117,13 @@ int launch_ple_mix_f32(float* d_H,
                        void* stream = nullptr) noexcept;
 
 // GPU greedy argmax over FP32 logits[n]. Writes winning index to *d_out_idx.
+// When caller-owned d_work_vals / d_work_idxs (work_cap >= 128) are provided, uses a fast
+// 2-stage 128-block -> 1-block reduction; otherwise falls back to a race-free 1-block kernel.
 int launch_argmax_f32(const float* d_logits, uint32_t n, int32_t* d_out_idx,
-                      void* stream = nullptr) noexcept;
+                      void* stream = nullptr,
+                      float* d_work_vals = nullptr,
+                      int32_t* d_work_idxs = nullptr,
+                      uint32_t work_cap = 0) noexcept;
 
 // Applies sigmoid in-place: x[i] = 1 / (1 + exp(-x[i])).
 int launch_sigmoid_scalar_f32(float* d_x, void* stream = nullptr) noexcept;
