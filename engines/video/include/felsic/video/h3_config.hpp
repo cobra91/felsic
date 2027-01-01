@@ -11,13 +11,33 @@ namespace felsic::video {
 
 // Verified architectural constants inspected from local MiniMax-H3 GGUF & SafeTensors files.
 struct H3Config {
+  // Main DiT (50-block hyvid image / ltx2 video)
   static constexpr uint32_t kHiddenSize = 5376;
+  static constexpr uint32_t kNumHeads = 56;       // 56 * 128 = 7168 (qkv_proj out = 21504 = 3 * 7168)
   static constexpr uint32_t kHeadDim = 128;
-  static constexpr uint32_t kMlpHidden = 14336;
+  static constexpr uint32_t kMlpHidden = 14336;   // fc1 out = 28672 = 2 * 14336 (SwiGLU)
+  static constexpr uint32_t kConditionDim = 5120; // Qwen3-VL-32B embedding_length
+  static constexpr uint32_t kAdalnInDim = 8;
+  static constexpr uint32_t kAdalnTableLen = 1025;
+  static constexpr uint32_t kAdalnProjOut = 96768; // 18 * 5376
+  static constexpr uint32_t kTokenRefinerBlocks = 2;
+  static constexpr uint32_t kRopeInvFreqLen = 16;
+
+  // Patch projections
   static constexpr uint32_t kVideoPatchDim = 96;
+  static constexpr uint32_t kImageFinalOutDim = 576;
   static constexpr uint32_t kAudioPatchDim = 32;
-  static constexpr uint32_t kDefaultFps = 16;
-  static constexpr uint32_t kDefault5sFrames = 81; // 4*20 + 1 frames @ 16 fps = 5.0625 s
+
+  // ViT-VAE decoders (FP16 SafeTensors)
+  static constexpr uint32_t kImageVaeDim = 1024;
+  static constexpr uint32_t kImageVaeProjOut = 768;   // 16 * 16 * 3
+  static constexpr uint32_t kVideoVaeDim = 2048;
+  static constexpr uint32_t kVideoVaeProjOut = 3072;  // 4 * 16 * 16 * 3
+  static constexpr uint32_t kVideoVaeLatentCh = 24;
+
+  // Video timing
+  static constexpr uint32_t kNativeFps = 24;
+  static constexpr uint32_t kFrames5s = 121;          // 121 frames @ 24 fps = 5.0417 s
 };
 
 struct H3GgufAudit {
