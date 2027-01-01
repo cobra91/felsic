@@ -34,6 +34,9 @@ struct Agnes31GenerateResult {
   double tokens_per_sec = 0.0;
   double gpu0_ms_per_tok = 0.0;
   double gpu1_ms_per_tok = 0.0;
+  uint32_t mtp_draft_count = 0;
+  uint32_t mtp_accepted_count = 0;
+  double mtp_ms_per_draft = 0.0;
   uint64_t expert_cache_hits = 0;
   uint64_t expert_cache_misses = 0;
 };
@@ -56,7 +59,8 @@ public:
             uint32_t max_seq_len,
             std::string& error,
             int second_device_index = -1,
-            uint32_t split_layer = 32);
+            uint32_t split_layer = 32,
+            bool load_mtp = false);
 
   void unload() noexcept;
   bool is_loaded() const noexcept { return loaded_.load(std::memory_order_acquire); }

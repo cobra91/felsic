@@ -15,7 +15,7 @@
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
-                 "[--max-tokens N] [--cache-gb G] [--device D]\n";
+                 "[--max-tokens N] [--cache-gb G] [--device D] [--device2 D2] [--split-layer L] [--mtp]\n";
     return 1;
   }
   std::string shard1 = argv[1];
@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
   int device = 0;
   int device2 = -1;
   uint32_t split_layer = 32;
+  bool enable_mtp = false;
 
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
@@ -36,6 +37,7 @@ int main(int argc, char** argv) {
     else if (a == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (a == "--device2" && i + 1 < argc) device2 = std::atoi(argv[++i]);
     else if (a == "--split-layer" && i + 1 < argc) split_layer = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    else if (a == "--mtp") enable_mtp = true;
   }
 
   felsic::omni::Agnes31Runner runner;
@@ -43,7 +45,7 @@ int main(int argc, char** argv) {
   const auto tl0 = std::chrono::steady_clock::now();
   const double safe_gb = (std::isfinite(cache_gb) && cache_gb > 0.0) ? std::min(cache_gb, 1024.0) : 0.0;
   const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
-  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer)) {
+  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer, enable_mtp)) {
     std::cerr << "[FAIL] load: " << err << "\n";
     return 1;
   }
@@ -79,5 +81,12 @@ int main(int argc, char** argv) {
             << "  gpu1_ms/tok=" << res.gpu1_ms_per_tok
             << "  cache_hit=" << res.expert_cache_hits
             << "  cache_miss=" << res.expert_cache_misses << "\n";
+  if (res.mtp_draft_count > 0) {
+    const double acc_pct = 100.0 * static_cast<double>(res.mtp_accepted_count) / static_cast<double>(res.mtp_draft_count);
+    std::cout << "[MTP]   drafts=" << res.mtp_draft_count
+              << "  accepted=" << res.mtp_accepted_count
+              << "  accept_rate=" << acc_pct << "%"
+              << "  ms/draft=" << res.mtp_ms_per_draft << "\n";
+  }
   return 0;
 }

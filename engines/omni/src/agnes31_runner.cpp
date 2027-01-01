@@ -308,6 +308,25 @@ struct Agnes31Runner::Impl {
   const float* ple_norm_conv = nullptr;
   const float* ple_conv1d = nullptr;
 
+  // Track B: optional MTP speculative draft head (blk.48, lives on output_slot)
+  bool mtp_loaded = false;
+  DevLayer mtp_layer;
+  const float* mtp_enorm = nullptr;
+  const float* mtp_hnorm = nullptr;
+  DevMatrix mtp_eh_proj;
+  const float* mtp_hc_head_norm = nullptr;
+  DevMatrix mtp_hc_head_down;
+  DevMatrix mtp_hc_head_up;
+  float* d_mtp_k_cache = nullptr;
+  float* d_mtp_v_cache = nullptr;
+  float* d_mtp_embd = nullptr;     // [2048]
+  float* d_mtp_joined = nullptr;   // [4096]
+  float* d_mtp_H = nullptr;        // [8192]
+  float* d_mtp_proj = nullptr;     // [2048]
+  double accum_mtp_ms = 0.0;
+  uint32_t mtp_drafts = 0;
+  uint32_t mtp_accepted = 0;
+
   // Persistent recurrent / KV states (GPU)
   std::vector<float*> gdn_conv_states; // 48 entries (non-null for linear layers)
   std::vector<float*> gdn_states;      // 48 entries
@@ -604,6 +623,99 @@ struct Agnes31Runner::Impl {
     *ptr = static_cast<float*>(p);
     total += bytes;
     return true;
+  }
+
+  int32_t run_mtp_draft(int32_t token_id, uint32_t pos) noexcept {
+    using namespace felsic::kernels;
+    if (!mtp_loaded || pos >= max_seq_len) return -1;
+    const TensorView* embd_tv = model.find_tensor("token_embd.weight");
+    if (!embd_tv) return -1;
+    const uint32_t max_vocab = static_cast<uint32_t>(embd_tv->ne1());
+    if (token_id < 0 || static_cast<uint32_t>(token_id) >= max_vocab) token_id = 0;
+
+    const auto t0 = Clock::now();
+    GpuScratch& S = sc[output_slot];
+    cudaStream_t st = S.stream;
+    cudaSetDevice(S.device_index);
+
+    // 1. Qwen4 MTP eh_proj: concat(rmsnorm(embd, enorm), mean_s(hc_norm(last_H, hnorm))) -> eh_proj
+    dequant_row_generic(*embd_tv, static_cast<uint64_t>(token_id), h_embd.data());
+    cudaMemcpyAsync(d_mtp_embd, h_embd.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, st);
+    launch_rmsnorm_f32(d_mtp_embd, mtp_enorm, d_mtp_joined, 1u, 2048u, Agnes31Config::kRmsEps, st);
+    launch_hc_norm_streams_f32(S.d_H, mtp_hnorm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+    cudaMemsetAsync(d_mtp_joined + 2048u, 0, 2048u * sizeof(float), st);
+    for (uint32_t s = 0; s < 4u; ++s) {
+      launch_vec_add_scaled_f32(d_mtp_joined + 2048u, S.d_N + s * 2048u, 0.25f, nullptr, 2048u, st);
+    }
+    dispatch_gemv(mtp_eh_proj.type, mtp_eh_proj.d_ptr, d_mtp_joined, d_mtp_proj, 2048u, 4096u, st);
+    for (uint32_t s = 0; s < 4u; ++s) {
+      cudaMemcpyAsync(d_mtp_H + s * 2048u, d_mtp_proj, 2048u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+    }
+
+    // 2. blk.48 Full-Attention + MoE (IQ2_XXS)
+    const DevLayer& ly = mtp_layer;
+    launch_hc_norm_streams_f32(d_mtp_H, ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+    dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr, S.d_N, S.d_down_out, 260u, 8192u, st);
+    launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+    dispatch_gemv(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr, S.d_low, S.d_up_out, 8192u, 256u, st);
+    launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+
+    dispatch_gemv(ly.attn_q.type, ly.attn_q.d_ptr, S.d_x, S.d_q_gate, 8192u, 2048u, st);
+    dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr, S.d_x, S.d_kv, 512u, 2048u, st);
+    dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr, S.d_x, S.d_kv + 512u, 512u, 2048u, st);
+    launch_qwen4_attn_step_f32(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
+                               d_mtp_k_cache, d_mtp_v_cache, S.d_attn_out, pos, max_seq_len,
+                               Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+    dispatch_gemv(ly.attn_output.type, ly.attn_output.d_ptr, S.d_attn_out, S.d_y, 2048u, 4096u, st);
+
+    launch_hc_inject_add_and_norm_f32(d_mtp_H, S.d_inject, S.d_y, nullptr, nullptr,
+                                      ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+    dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr, S.d_N, S.d_down_out, 260u, 8192u, st);
+    launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+    dispatch_gemv(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr, S.d_low, S.d_up_out, 8192u, 256u, st);
+    launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+
+    launch_qwen4_moe_front_fused_f32(
+        reinterpret_cast<const float*>(ly.router.d_ptr),
+        reinterpret_cast<const float*>(ly.shexp_gate_inp.d_ptr),
+        ly.shexp_gate.d_ptr, ly.shexp_up.d_ptr,
+        S.d_x, S.d_router_logits, S.d_shexp_gate, S.d_ffn_gate, S.d_ffn_up,
+        256u, 2048u, 512u, st);
+    launch_moe_topk_softmax_f32(S.d_router_logits, 1u, 256u, 8u, S.d_topk_idx, S.d_topk_w, st);
+    launch_qwen4_shexp_swiglu_down_f32(ly.shexp_down.d_ptr, S.d_ffn_gate, S.d_ffn_up, S.d_y, 2048u, 512u, st);
+
+    // Routed IQ2_XXS experts (resident in VRAM)
+    cudaMemcpyAsync(h_topk_idx.data(), S.d_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
+    cudaMemcpyAsync(h_topk_w.data(), S.d_topk_w, 8u * sizeof(float), cudaMemcpyDeviceToHost, st);
+    cudaStreamSynchronize(st);
+    cudaMemsetAsync(S.d_moe_sum, 0, 2048u * sizeof(float), st);
+    for (uint32_t k = 0; k < 8u; ++k) {
+      const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
+      const uint8_t* dg = ly.d_gate_all + static_cast<size_t>(eid) * ly.gate_exps.expert_bytes;
+      const uint8_t* du = ly.d_up_all + static_cast<size_t>(eid) * ly.up_exps.expert_bytes;
+      const uint8_t* dd = ly.d_down_all + static_cast<size_t>(eid) * ly.down_exps.expert_bytes;
+      dispatch_gemv(ly.gate_exps.type, dg, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+      dispatch_gemv(ly.up_exps.type, du, S.d_x, S.d_ffn_up, 512u, 2048u, st);
+      launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+      dispatch_gemv(ly.down_exps.type, dd, S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
+      launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, h_topk_w[k], nullptr, 2048u, st);
+    }
+    launch_hc_inject_add_f32(d_mtp_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
+
+    // 3. MTP hc_head + shared output.weight + argmax
+    launch_hc_norm_streams_f32(d_mtp_H, mtp_hc_head_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+    dispatch_gemv(mtp_hc_head_down.type, mtp_hc_head_down.d_ptr, S.d_N, S.d_down_out, 256u, 8192u, st);
+    launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, nullptr, 256u, 4u, st);
+    dispatch_gemv(mtp_hc_head_up.type, mtp_hc_head_up.d_ptr, S.d_low, S.d_up_out, 8192u, 256u, st);
+    launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+    dispatch_gemv(output_weight.type, output_weight.d_ptr, S.d_x, d_logits, output_weight.rows, output_weight.cols, st);
+    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st);
+
+    int32_t draft_tok = -1;
+    cudaMemcpyAsync(&draft_tok, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, st);
+    cudaStreamSynchronize(st);
+    accum_mtp_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    return draft_tok;
   }
 
   void launch_layer_range(uint32_t l_begin, uint32_t l_end, bool include_output, int slot) noexcept {
@@ -1071,7 +1183,8 @@ bool Agnes31Runner::load(const std::string& shard1_path,
                          uint32_t max_seq_len,
                          std::string& error,
                          int second_device_index,
-                         uint32_t split_layer) {
+                         uint32_t split_layer,
+                         bool load_mtp) {
   unload();
   auto* im = new Impl();
   im->device_index = device_index;
@@ -1267,6 +1380,53 @@ bool Agnes31Runner::load(const std::string& shard1_path,
     return false;
   }
 
+  // Track B: optional MTP speculative draft layer (blk.48, ~0.35 GiB resident on output_slot)
+  if (load_mtp && im->model.find_tensor("blk.48.nextn.eh_proj.weight")) {
+    const int os = im->output_slot;
+    const std::string mp = "blk.48.";
+    DevLayer& ly = im->mtp_layer;
+    ly.gpu_slot = os;
+    cudaSetDevice(im->sc[os].device_index);
+    bool mok =
+        im->upload_f32_vec(mp + "nextn.enorm.weight", &im->mtp_enorm, trunk_b, error, os) &&
+        im->upload_f32_vec(mp + "nextn.hnorm.weight", &im->mtp_hnorm, trunk_b, error, os) &&
+        im->upload_matrix(mp + "nextn.eh_proj.weight", im->mtp_eh_proj, trunk_b, error, os) &&
+        im->upload_f32_vec(mp + "nextn.hc_head_norm.weight", &im->mtp_hc_head_norm, trunk_b, error, os) &&
+        im->upload_matrix(mp + "nextn.hc_head_down.weight", im->mtp_hc_head_down, trunk_b, error, os) &&
+        im->upload_matrix(mp + "nextn.hc_head_up.weight", im->mtp_hc_head_up, trunk_b, error, os) &&
+        im->upload_f32_vec(mp + "hc_attn_norm.weight", &ly.hc_attn_norm, trunk_b, error, os) &&
+        im->upload_matrix(mp + "hc_attn_down_inject.weight", ly.hc_attn_down_inject, trunk_b, error, os) &&
+        im->upload_matrix(mp + "hc_attn_up.weight", ly.hc_attn_up, trunk_b, error, os) &&
+        im->upload_f32_vec(mp + "hc_ffn_norm.weight", &ly.hc_ffn_norm, trunk_b, error, os) &&
+        im->upload_matrix(mp + "hc_ffn_down_inject.weight", ly.hc_ffn_down_inject, trunk_b, error, os) &&
+        im->upload_matrix(mp + "hc_ffn_up.weight", ly.hc_ffn_up, trunk_b, error, os) &&
+        im->upload_matrix(mp + "attn_q.weight", ly.attn_q, trunk_b, error, os) &&
+        im->upload_matrix(mp + "attn_k.weight", ly.attn_k, trunk_b, error, os) &&
+        im->upload_matrix(mp + "attn_v.weight", ly.attn_v, trunk_b, error, os) &&
+        im->upload_matrix(mp + "attn_output.weight", ly.attn_output, trunk_b, error, os) &&
+        im->upload_f32_vec(mp + "attn_q_norm.weight", &ly.attn_q_norm, trunk_b, error, os) &&
+        im->upload_f32_vec(mp + "attn_k_norm.weight", &ly.attn_k_norm, trunk_b, error, os) &&
+        im->upload_matrix(mp + "ffn_gate_inp.weight", ly.router, trunk_b, error, os) &&
+        im->upload_matrix(mp + "ffn_gate_inp_shexp.weight", ly.shexp_gate_inp, trunk_b, error, os) &&
+        im->upload_matrix(mp + "ffn_gate_shexp.weight", ly.shexp_gate, trunk_b, error, os) &&
+        im->upload_matrix(mp + "ffn_up_shexp.weight", ly.shexp_up, trunk_b, error, os) &&
+        im->upload_matrix(mp + "ffn_down_shexp.weight", ly.shexp_down, trunk_b, error, os) &&
+        im->bind_host_experts(mp + "ffn_gate_exps.weight", ly.gate_exps, error) &&
+        im->bind_host_experts(mp + "ffn_up_exps.weight", ly.up_exps, error) &&
+        im->bind_host_experts(mp + "ffn_down_exps.weight", ly.down_exps, error) &&
+        im->upload_experts_resident(mp + "ffn_gate_exps.weight", ly.gate_exps, &ly.d_gate_all, trunk_b, os, error) &&
+        im->upload_experts_resident(mp + "ffn_up_exps.weight", ly.up_exps, &ly.d_up_all, trunk_b, os, error) &&
+        im->upload_experts_resident(mp + "ffn_down_exps.weight", ly.down_exps, &ly.d_down_all, trunk_b, os, error) &&
+        im->alloc_scratch(&im->d_mtp_k_cache, static_cast<uint64_t>(im->max_seq_len) * 512u, state_b, error) &&
+        im->alloc_scratch(&im->d_mtp_v_cache, static_cast<uint64_t>(im->max_seq_len) * 512u, state_b, error) &&
+        im->alloc_scratch(&im->d_mtp_embd, 2048u, state_b, error) &&
+        im->alloc_scratch(&im->d_mtp_joined, 4096u, state_b, error) &&
+        im->alloc_scratch(&im->d_mtp_H, 8192u, state_b, error) &&
+        im->alloc_scratch(&im->d_mtp_proj, 2048u, state_b, error);
+    if (!mok) { unload(); return false; }
+    im->mtp_loaded = true;
+  }
+
   cudaSetDevice(device_index);
   // Track C: in single-GPU mode, pre-allocate contiguous LRU arena capped to free VRAM (zero cudaFree!)
   if (!im->split_mode && expert_cache_bytes > 0) {
@@ -1377,6 +1537,12 @@ void Agnes31Runner::unload() noexcept {
     cudaSetDevice(out_dev);
     if (impl_->d_logits) cudaFree(impl_->d_logits);
     if (impl_->d_argmax) cudaFree(impl_->d_argmax);
+    if (impl_->d_mtp_k_cache) cudaFree(impl_->d_mtp_k_cache);
+    if (impl_->d_mtp_v_cache) cudaFree(impl_->d_mtp_v_cache);
+    if (impl_->d_mtp_embd) cudaFree(impl_->d_mtp_embd);
+    if (impl_->d_mtp_joined) cudaFree(impl_->d_mtp_joined);
+    if (impl_->d_mtp_H) cudaFree(impl_->d_mtp_H);
+    if (impl_->d_mtp_proj) cudaFree(impl_->d_mtp_proj);
   }
 
   const int n_slots = impl_->split_mode ? 2 : 1;
@@ -1423,6 +1589,13 @@ void Agnes31Runner::reset_state() noexcept {
   }
   cudaSetDevice(impl_->device_index);
   if (impl_->d_ple_b_hist) cudaMemsetAsync(impl_->d_ple_b_hist, 0, 10u * 8192u * sizeof(float), impl_->sc[0].stream);
+  if (impl_->mtp_loaded) {
+    cudaSetDevice(impl_->sc[impl_->output_slot].device_index);
+    cudaStream_t ost = impl_->sc[impl_->output_slot].stream;
+    if (impl_->d_mtp_k_cache) cudaMemsetAsync(impl_->d_mtp_k_cache, 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), ost);
+    if (impl_->d_mtp_v_cache) cudaMemsetAsync(impl_->d_mtp_v_cache, 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), ost);
+  }
+  cudaSetDevice(impl_->device_index);
   impl_->tok_hist.clear();
   cudaStreamSynchronize(impl_->sc[0].stream);
   if (impl_->split_mode && impl_->sc[1].stream) {
@@ -1471,6 +1644,10 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
       res.error = fwd_err;
       return res;
     }
+    // Warm up blk.48 MTP KV cache with (H_i, embd(prompt[i+1])).
+    if (impl_->mtp_loaded && i + 1 < res.prompt_tokens) {
+      impl_->run_mtp_draft(prompt_ids[i + 1], i);
+    }
   }
   const auto t1 = Clock::now();
   res.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1479,6 +1656,16 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
   std::vector<int32_t> out_ids;
   impl_->accum_gpu0_ms = 0.0;
   impl_->accum_gpu1_ms = 0.0;
+  impl_->accum_mtp_ms = 0.0;
+  impl_->mtp_drafts = 0;
+  impl_->mtp_accepted = 0;
+  int32_t prev_draft = -1;
+  // Populate slot (prompt_tokens - 1) of blk.48 KV cache and seed the first draft.
+  if (impl_->mtp_loaded && res.prompt_tokens > 0) {
+    prev_draft = impl_->run_mtp_draft(next_tok, res.prompt_tokens - 1u);
+    impl_->accum_mtp_ms = 0.0; // exclude prefill draft from decode ms/draft average
+  }
+  uint32_t mtp_calls = 0;
   const auto td0 = Clock::now();
   for (uint32_t step = 0; step < params.max_new_tokens && pos < max_ctx; ++step) {
     if (tokenizer_.is_stop_token(next_tok)) break;
@@ -1489,10 +1676,19 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
       if (!params.on_token(piece)) break;
     }
     if (step + 1 < params.max_new_tokens && pos + 1 < max_ctx) {
-      next_tok = impl_->forward_token(next_tok, pos, fwd_err);
+      const int32_t fed_tok = next_tok;
+      next_tok = impl_->forward_token(fed_tok, pos, fwd_err);
       if (!fwd_err.empty()) {
         res.error = fwd_err;
         return res;
+      }
+      if (impl_->mtp_loaded) {
+        if (prev_draft >= 0) {
+          ++impl_->mtp_drafts;
+          if (prev_draft == next_tok) ++impl_->mtp_accepted;
+        }
+        prev_draft = impl_->run_mtp_draft(next_tok, pos);
+        ++mtp_calls;
       }
     }
     ++pos;
@@ -1504,6 +1700,9 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
   const double denom = static_cast<double>(std::max(1u, res.generated_tokens));
   res.gpu0_ms_per_tok = impl_->accum_gpu0_ms / denom;
   res.gpu1_ms_per_tok = impl_->accum_gpu1_ms / denom;
+  res.mtp_draft_count = impl_->mtp_drafts;
+  res.mtp_accepted_count = impl_->mtp_accepted;
+  res.mtp_ms_per_draft = (mtp_calls > 0) ? (impl_->accum_mtp_ms / static_cast<double>(mtp_calls)) : 0.0;
   res.expert_cache_hits = impl_->cache_hits;
   res.expert_cache_misses = impl_->cache_misses;
   res.ok = true;
