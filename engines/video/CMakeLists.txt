@@ -6,6 +6,7 @@ add_library(felsic_video STATIC
   src/h3_loader.cpp
   src/h3_vae.cpp
   src/h3_vae_decoder.cpp
+  src/h3_postprocess.cpp
 )
 
 target_include_directories(felsic_video PUBLIC

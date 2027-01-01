@@ -3,11 +3,13 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/video/h3_config.hpp"
+#include "felsic/video/h3_postprocess.hpp"
 #include "felsic/video/h3_vae.hpp"
 #include "felsic/video/h3_vae_decoder.hpp"
 
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -115,6 +117,32 @@ int main() {
     return 1;
   }
   std::cout << "[PASS] h3_loader_test synthetic Image ViT-VAE audit/index/read\n";
+
+  // 3b. Image & Video unpatchify mapping + NaN clamping tests.
+  {
+    std::vector<float> img_p(2u * 2u * 768u, 0.0f);
+    img_p[0u * 256u + 0u] = 1.0f;       // R = 255 at (0,0)
+    img_p[1u * 256u + 0u] = -1.0f;      // G = 0 at (0,0)
+    img_p[2u * 256u + 0u] = std::numeric_limits<float>::quiet_NaN(); // B = 0 (NaN clamped)
+    std::vector<uint8_t> rgb;
+    uint32_t w = 0, h = 0;
+    if (!felsic::video::unpatchify_h3_image_to_rgb24(img_p.data(), 2u, 2u, rgb, w, h) ||
+        w != 32u || h != 32u || rgb.size() != 32u * 32u * 3u ||
+        rgb[0] != 255u || rgb[1] != 0u || rgb[2] != 0u) {
+      std::cerr << "FAIL unpatchify_h3_image_to_rgb24\n";
+      return 1;
+    }
+    std::vector<float> vid_p(2u * 3072u, 1.0f);
+    std::vector<uint8_t> vrgb;
+    uint32_t frames = 0, vw = 0, vh = 0;
+    if (!felsic::video::unpatchify_h3_video_to_rgb24(vid_p.data(), 2u, 1u, 1u, vrgb, frames, vw, vh) ||
+        frames != 8u || vw != 16u || vh != 16u || vrgb.size() != 8u * 16u * 16u * 3u ||
+        vrgb[0] != 255u) {
+      std::cerr << "FAIL unpatchify_h3_video_to_rgb24\n";
+      return 1;
+    }
+    std::cout << "[PASS] h3_postprocess unpatchify image (32x32) + video (8x16x16)\n";
+  }
 
   // 4. Optional real local MiniMax-H3 Image & Video ViT-VAE checks via env vars.
   if (const char* env_vae = std::getenv("FELSIC_H3_VAE_PATH")) {
