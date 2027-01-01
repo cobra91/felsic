@@ -130,6 +130,84 @@ __global__ void h3_rmsnorm_f16_kernel(const float* __restrict__ x,
   }
 }
 
+__global__ void h3_layernorm_f16_kernel(const float* __restrict__ x,
+                                        const uint16_t* __restrict__ scale_f16,
+                                        const uint16_t* __restrict__ bias_f16,
+                                        float* __restrict__ y,
+                                        uint32_t dim,
+                                        float eps) {
+  const uint32_t row = blockIdx.x;
+  const uint32_t tid = threadIdx.x;
+  const float* xr = x + static_cast<size_t>(row) * dim;
+  float* yr = y + static_cast<size_t>(row) * dim;
+  __shared__ float warp_buf[8];
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t num_warps = (blockDim.x + 31u) >> 5;
+
+  // Pass 1: stable mean reduction.
+  float sum = 0.0f;
+  for (uint32_t i = tid; i < dim; i += blockDim.x) sum += xr[i];
+  #pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    sum += __shfl_down_sync(0xFFFFFFFFu, sum, offset);
+  }
+  if (lane == 0u) warp_buf[warp] = sum;
+  __syncthreads();
+  if (warp == 0u) {
+    float s = (lane < num_warps) ? warp_buf[lane] : 0.0f;
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      s += __shfl_down_sync(0xFFFFFFFFu, s, offset);
+    }
+    if (lane == 0u) warp_buf[0] = s / static_cast<float>(dim);
+  }
+  __syncthreads();
+  const float mean = warp_buf[0];
+
+  // Pass 2: centered variance reduction (immune to E[X^2] - E[X]^2 cancellation).
+  float sum_sq = 0.0f;
+  for (uint32_t i = tid; i < dim; i += blockDim.x) {
+    const float d = xr[i] - mean;
+    sum_sq += d * d;
+  }
+  #pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    sum_sq += __shfl_down_sync(0xFFFFFFFFu, sum_sq, offset);
+  }
+  if (lane == 0u) warp_buf[warp] = sum_sq;
+  __syncthreads();
+  if (warp == 0u) {
+    float sq = (lane < num_warps) ? warp_buf[lane] : 0.0f;
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      sq += __shfl_down_sync(0xFFFFFFFFu, sq, offset);
+    }
+    if (lane == 0u) warp_buf[0] = rsqrtf(sq / static_cast<float>(dim) + eps);
+  }
+  __syncthreads();
+  const float inv_std = warp_buf[0];
+
+  for (uint32_t i = tid; i < dim; i += blockDim.x) {
+    const float sc = f16_bits_to_f32_dev(scale_f16[i]);
+    const float bi = bias_f16 ? f16_bits_to_f32_dev(bias_f16[i]) : 0.0f;
+    yr[i] = (xr[i] - mean) * inv_std * sc + bi;
+  }
+}
+
+__global__ void h3_residual_scale_add_f16_kernel(const float* x,
+                                                 const float* __restrict__ delta,
+                                                 const uint16_t* __restrict__ scale_f16,
+                                                 float* y,
+                                                 uint32_t rows,
+                                                 uint32_t dim) {
+  const uint32_t row = blockIdx.y;
+  const uint32_t col = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row >= rows || col >= dim) return;
+  const size_t idx = static_cast<size_t>(row) * dim + col;
+  y[idx] = x[idx] + f16_bits_to_f32_dev(scale_f16[col]) * delta[idx];
+}
+
 __global__ void h3_rope_3d_apply_kernel(const float* __restrict__ x,
                                         const float* __restrict__ coords,
                                         const float* __restrict__ inv_freq_t,
@@ -438,6 +516,50 @@ void h3_rmsnorm_f16_ref_f32(const float* x,
   }
 }
 
+void h3_layernorm_f16_ref_f32(const float* x,
+                              const uint16_t* scale_f16,
+                              const uint16_t* bias_f16,
+                              float* y,
+                              uint32_t rows,
+                              uint32_t dim,
+                              float eps) noexcept {
+  if (!x || !scale_f16 || !y || rows == 0u || dim == 0u) return;
+  for (uint32_t r = 0; r < rows; ++r) {
+    const float* xr = x + static_cast<size_t>(r) * dim;
+    float* yr = y + static_cast<size_t>(r) * dim;
+    double mean = 0.0;
+    for (uint32_t i = 0; i < dim; ++i) mean += static_cast<double>(xr[i]);
+    mean /= static_cast<double>(dim);
+    double var = 0.0;
+    for (uint32_t i = 0; i < dim; ++i) {
+      const double d = static_cast<double>(xr[i]) - mean;
+      var += d * d;
+    }
+    var /= static_cast<double>(dim);
+    const float inv_std = 1.0f / std::sqrt(static_cast<float>(var) + eps);
+    for (uint32_t i = 0; i < dim; ++i) {
+      const float sc = f16_bits_to_f32_host(scale_f16[i]);
+      const float bi = bias_f16 ? f16_bits_to_f32_host(bias_f16[i]) : 0.0f;
+      yr[i] = (xr[i] - static_cast<float>(mean)) * inv_std * sc + bi;
+    }
+  }
+}
+
+void h3_residual_scale_add_f16_ref_f32(const float* x,
+                                       const float* delta,
+                                       const uint16_t* scale_f16,
+                                       float* y,
+                                       uint32_t rows,
+                                       uint32_t dim) noexcept {
+  if (!x || !delta || !scale_f16 || !y || rows == 0u || dim == 0u) return;
+  for (uint32_t r = 0; r < rows; ++r) {
+    for (uint32_t c = 0; c < dim; ++c) {
+      const size_t idx = static_cast<size_t>(r) * dim + c;
+      y[idx] = x[idx] + f16_bits_to_f32_host(scale_f16[c]) * delta[idx];
+    }
+  }
+}
+
 void h3_rope_3d_apply_ref_f32(const float* x,
                               const float* coords,
                               const float* inv_freq_t,
@@ -657,10 +779,40 @@ int launch_h3_rmsnorm_f16_f32(const float* d_x,
                               uint32_t dim,
                               float eps,
                               void* stream) noexcept {
-  if (!d_x || !d_scale_f16 || !d_y || rows == 0u || dim == 0u) return -1;
+  if (!d_x || !d_scale_f16 || !d_y || rows == 0u || dim == 0u || eps < 0.0f) return -1;
   const uint32_t threads = 256u;
   h3_rmsnorm_f16_kernel<<<rows, threads, 0, static_cast<cudaStream_t>(stream)>>>(
       d_x, d_scale_f16, d_y, dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_layernorm_f16_f32(const float* d_x,
+                                const uint16_t* d_scale_f16,
+                                const uint16_t* d_bias_f16,
+                                float* d_y,
+                                uint32_t rows,
+                                uint32_t dim,
+                                float eps,
+                                void* stream) noexcept {
+  if (!d_x || !d_scale_f16 || !d_y || rows == 0u || dim == 0u || eps < 0.0f) return -1;
+  const uint32_t threads = 256u;
+  h3_layernorm_f16_kernel<<<rows, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_scale_f16, d_bias_f16, d_y, dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_residual_scale_add_f16_f32(const float* d_x,
+                                         const float* d_delta,
+                                         const uint16_t* d_scale_f16,
+                                         float* d_y,
+                                         uint32_t rows,
+                                         uint32_t dim,
+                                         void* stream) noexcept {
+  if (!d_x || !d_delta || !d_scale_f16 || !d_y || rows == 0u || rows > 65535u || dim == 0u) return -1;
+  const uint32_t threads = 256u;
+  const dim3 grid(1u + (dim - 1u) / threads, rows, 1u);
+  h3_residual_scale_add_f16_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_delta, d_scale_f16, d_y, rows, dim);
   return static_cast<int>(cudaGetLastError());
 }
 

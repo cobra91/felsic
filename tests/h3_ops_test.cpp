@@ -116,6 +116,62 @@ bool test_rmsnorm_f16() {
   return ok;
 }
 
+bool test_layernorm_and_res_scale_f16() {
+  struct Case { uint32_t rows, dim; float offset; bool with_bias; bool inplace; };
+  const Case cases[] = {
+      {7, 131, 2.75f, true, false},
+      {5, 517, 1000.0f, false, true}, // >256 stride loop, large mean offset, null bias, in-place!
+  };
+  std::mt19937 rng(555);
+  std::normal_distribution<float> nd(0.0f, 1.0f);
+  float e_ln = 0.0f, e_ra = 0.0f;
+  for (const auto& cs : cases) {
+    std::vector<float> x(static_cast<size_t>(cs.rows) * cs.dim), delta(static_cast<size_t>(cs.rows) * cs.dim);
+    std::vector<uint16_t> sc(cs.dim), bi(cs.dim);
+    for (auto& v : x) v = nd(rng) + cs.offset;
+    for (auto& v : delta) v = nd(rng);
+    for (auto& s : sc) s = f32_to_f16_bits(0.75f + nd(rng) * 0.25f);
+    for (auto& b : bi) b = f32_to_f16_bits(nd(rng) * 0.25f);
+
+    std::vector<float> ref_ln(x.size()), got_ln(x.size());
+    std::vector<float> ref_ra(x.size()), got_ra(x.size());
+    felsic::kernels::h3_layernorm_f16_ref_f32(x.data(), sc.data(), cs.with_bias ? bi.data() : nullptr,
+                                              ref_ln.data(), cs.rows, cs.dim);
+    felsic::kernels::h3_residual_scale_add_f16_ref_f32(x.data(), delta.data(), sc.data(),
+                                                       ref_ra.data(), cs.rows, cs.dim);
+
+    float *d_x = nullptr, *d_d = nullptr, *d_yln = nullptr, *d_yra = nullptr;
+    uint16_t *d_s = nullptr, *d_b = nullptr;
+    bool ok_cuda = check_cuda(cudaMalloc(&d_x, x.size() * sizeof(float)), "alloc x") &&
+                   check_cuda(cudaMalloc(&d_d, delta.size() * sizeof(float)), "alloc d") &&
+                   check_cuda(cudaMalloc(&d_s, sc.size() * sizeof(uint16_t)), "alloc s") &&
+                   (!cs.with_bias || check_cuda(cudaMalloc(&d_b, bi.size() * sizeof(uint16_t)), "alloc b")) &&
+                   check_cuda(cudaMalloc(&d_yln, got_ln.size() * sizeof(float)), "alloc yln") &&
+                   (cs.inplace || check_cuda(cudaMalloc(&d_yra, got_ra.size() * sizeof(float)), "alloc yra")) &&
+                   check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x") &&
+                   check_cuda(cudaMemcpy(d_d, delta.data(), delta.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy d") &&
+                   check_cuda(cudaMemcpy(d_s, sc.data(), sc.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cpy s") &&
+                   (!cs.with_bias || check_cuda(cudaMemcpy(d_b, bi.data(), bi.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cpy b")) &&
+                   felsic::kernels::launch_h3_layernorm_f16_f32(d_x, d_s, cs.with_bias ? d_b : nullptr, d_yln, cs.rows, cs.dim) == 0 &&
+                   felsic::kernels::launch_h3_residual_scale_add_f16_f32(d_x, d_d, d_s, cs.inplace ? d_x : d_yra, cs.rows, cs.dim) == 0 &&
+                   check_cuda(cudaMemcpy(got_ln.data(), d_yln, got_ln.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy yln") &&
+                   check_cuda(cudaMemcpy(got_ra.data(), cs.inplace ? d_x : d_yra, got_ra.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy yra");
+    if (d_x) cudaFree(d_x);
+    if (d_d) cudaFree(d_d);
+    if (d_s) cudaFree(d_s);
+    if (d_b) cudaFree(d_b);
+    if (d_yln) cudaFree(d_yln);
+    if (d_yra) cudaFree(d_yra);
+    if (!ok_cuda) return false;
+    e_ln = std::max(e_ln, max_abs_err(ref_ln, got_ln));
+    e_ra = std::max(e_ra, max_abs_err(ref_ra, got_ra));
+  }
+  const bool ok = e_ln < 1e-3f && e_ra < 1e-5f;
+  std::cout << (ok ? "[PASS] " : "[FAIL] ") << "h3_layernorm/res_scale_add_f16_f32 (D=131,517 offset=2.75,1000 nullbias+inplace) ln_err="
+            << e_ln << " ra_err=" << e_ra << "\n";
+  return ok;
+}
+
 bool test_rope_3d() {
   constexpr uint32_t T = 9, H = 6, DT = 32, DH = 48, DW = 48;
   constexpr uint32_t HD = DT + DH + DW;
@@ -356,7 +412,7 @@ int main() {
     cudaGetDeviceProperties(&prop, d);
     cudaSetDevice(d);
     std::cout << "=== GPU " << d << ": " << prop.name << " (sm_" << prop.major << prop.minor << ") ===\n";
-    if (!test_adaln_interp() || !test_rmsnorm_f16() || !test_rope_3d() ||
+    if (!test_adaln_interp() || !test_rmsnorm_f16() || !test_layernorm_and_res_scale_f16() || !test_rope_3d() ||
         !test_f16_bf16_gemm() || !test_q2k_gemm() || !test_q3k_gemm() || !test_q4k_gemm()) {
       std::cerr << "FAIL on GPU " << d << "\n";
       return 1;

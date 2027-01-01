@@ -38,6 +38,24 @@ void h3_rmsnorm_f16_ref_f32(const float* x,
                             uint32_t dim,
                             float eps = 1e-6f) noexcept;
 
+// LayerNorm with IEEE-754 F16 scale and optional bias (nullptr = 0): x, y [rows, dim] row-major.
+void h3_layernorm_f16_ref_f32(const float* x,
+                              const uint16_t* scale_f16,
+                              const uint16_t* bias_f16,
+                              float* y,
+                              uint32_t rows,
+                              uint32_t dim,
+                              float eps = 1e-6f) noexcept;
+
+// Fused residual + per-channel F16 scale: y[r, c] = x[r, c] + f16(scale[c]) * delta[r, c].
+// In-place aliasing (y == x) is supported.
+void h3_residual_scale_add_f16_ref_f32(const float* x,
+                                       const float* delta,
+                                       const uint16_t* scale_f16,
+                                       float* y,
+                                       uint32_t rows,
+                                       uint32_t dim) noexcept;
+
 // 3D RoPE apply for MiniMax-H3 video tokens:
 //   x, y: [tokens, heads, head_dim] row-major
 //   coords: [tokens, 3] integer/float (t, h, w) coordinates
@@ -120,6 +138,24 @@ int launch_h3_rmsnorm_f16_f32(const float* d_x,
                               uint32_t dim,
                               float eps = 1e-6f,
                               void* stream = nullptr) noexcept;
+
+int launch_h3_layernorm_f16_f32(const float* d_x,
+                                const uint16_t* d_scale_f16,
+                                const uint16_t* d_bias_f16,
+                                float* d_y,
+                                uint32_t rows,
+                                uint32_t dim,
+                                float eps = 1e-6f,
+                                void* stream = nullptr) noexcept;
+
+// In-place aliasing (d_y == d_x) is supported.
+int launch_h3_residual_scale_add_f16_f32(const float* d_x,
+                                         const float* d_delta,
+                                         const uint16_t* d_scale_f16,
+                                         float* d_y,
+                                         uint32_t rows,
+                                         uint32_t dim,
+                                         void* stream = nullptr) noexcept;
 
 int launch_h3_rope_3d_apply_f32(const float* d_x,
                                 const float* d_coords,
