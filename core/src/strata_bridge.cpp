@@ -5,14 +5,18 @@
 #include "felsic/strata_bridge.hpp"
 
 #include "felsic/json_utils.hpp"
+#include "felsic/llm/strata_engine.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -21,6 +25,7 @@
   #endif
   #include <winsock2.h>
   #include <ws2tcpip.h>
+  #include <windows.h>
   #pragma comment(lib, "ws2_32.lib")
   using socket_t = SOCKET;
   static constexpr socket_t kInvalidSock = INVALID_SOCKET;
@@ -29,8 +34,10 @@
   #include <arpa/inet.h>
   #include <netdb.h>
   #include <netinet/in.h>
+  #include <signal.h>
   #include <sys/socket.h>
   #include <sys/time.h>
+  #include <sys/wait.h>
   #include <unistd.h>
   using socket_t = int;
   static constexpr socket_t kInvalidSock = -1;
@@ -576,15 +583,374 @@ std::string StrataBridge::status_json() const {
   const std::string ep = endpoint_url();
   const bool attached = !ep.empty();
   const bool binary_found = !discover_binary().empty();
+  const std::string active_prof = active_profile_id();
   const char* state = attached ? "connected" : (binary_found ? "binary_ready" : "not_installed");
   std::ostringstream os;
   os << "{\"backend\":\"strata\",\"license\":\"MIT\",\"attached\":"
      << (attached ? "true" : "false")
      << ",\"endpoint\":\"" << json::escape(ep) << "\""
      << ",\"state\":\"" << state << "\""
+     << ",\"active_profile\":\"" << json::escape(active_prof) << "\""
      << ",\"binary_found\":" << (binary_found ? "true" : "false")
      << ",\"install_url\":\"" << kInstallUrl << "\"}";
   return os.str();
+}
+
+namespace {
+
+std::filesystem::path find_strata_components_root() {
+  namespace fs = std::filesystem;
+#ifdef _WIN32
+  if (const char* local_app = std::getenv("LOCALAPPDATA"); local_app && *local_app != '\0') {
+    return fs::path(local_app) / "Strata" / "components";
+  }
+#else
+  if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+    const fs::path p1 = fs::path(home) / ".local" / "share" / "Strata" / "components";
+    std::error_code ec;
+    if (fs::is_directory(p1, ec)) return p1;
+    return fs::path(home) / ".strata" / "components";
+  }
+#endif
+  return {};
+}
+
+std::string find_newest_exe_in(const std::filesystem::path& dir, const std::string& filename) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec) || ec) return "";
+  std::string best;
+  std::string best_ver;
+  for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    std::error_code iec;
+    if (!it->is_directory(iec) || iec) continue;
+    const fs::path candidate = it->path() / filename;
+    if (fs::is_regular_file(candidate, iec) && !iec) {
+      const std::string ver = it->path().filename().string();
+      if (best.empty() || ver > best_ver) {
+        best = candidate.string();
+        best_ver = ver;
+      }
+    }
+  }
+  return best;
+}
+
+std::string resolve_component_exe(const std::string& comp_ref) {
+  namespace fs = std::filesystem;
+  const fs::path root = find_strata_components_root();
+  if (root.empty()) return "";
+#ifdef _WIN32
+  const std::string ext = ".exe";
+#else
+  const std::string ext = "";
+#endif
+  if (comp_ref == "component:strata-engine") {
+    return find_newest_exe_in(root / "engine", "strata" + ext);
+  }
+  if (comp_ref == "component:strata-q4-lite") {
+    return find_newest_exe_in(root / "shapes" / "q4_lite" / "engine", "strata" + ext);
+  }
+  if (comp_ref == "component:strata-q4-lite/strata-vision") {
+    return find_newest_exe_in(root / "shapes" / "q4_lite" / "engine", "strata-vision" + ext);
+  }
+  if (comp_ref == "component:strata-engine/strata-vision") {
+    return find_newest_exe_in(root / "engine", "strata-vision" + ext);
+  }
+  if (comp_ref.rfind("component:strata-", 0) == 0) {
+    const std::string name = comp_ref.substr(std::string("component:strata-").size());
+    if (name.find_first_of("/\\.") != std::string::npos) return "";
+    return find_newest_exe_in(root / "shapes" / name / "engine", "strata-" + name + ext);
+  }
+  return "";
+}
+
+std::string find_strata_python() {
+  namespace fs = std::filesystem;
+  const fs::path root = find_strata_components_root();
+#ifdef _WIN32
+  if (!root.empty()) {
+    const std::string py = find_newest_exe_in(root / "control", "python/python.exe");
+    if (!py.empty()) return py;
+  }
+  return "python.exe";
+#else
+  if (!root.empty()) {
+    const std::string py = find_newest_exe_in(root / "control", "python/bin/python3");
+    if (!py.empty()) return py;
+  }
+  return "python3";
+#endif
+}
+
+std::string find_terminal_dir() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path cwd = fs::current_path(ec);
+  if (!ec) {
+    const fs::path c1 = cwd / "third_party" / "strata" / "terminal";
+    if (fs::is_regular_file(c1 / "serve" / "server.py", ec) && !ec) return c1.string();
+    const fs::path c2 = cwd / ".." / "third_party" / "strata" / "terminal";
+    if (fs::is_regular_file(c2 / "serve" / "server.py", ec) && !ec) return c2.string();
+  }
+  return "";
+}
+
+void replace_first_json_string(std::string& text, const std::string& key, const std::string& new_val) {
+  const std::string needle = "\"" + key + "\"";
+  const size_t pos = text.find(needle);
+  if (pos == std::string::npos) return;
+  size_t after = pos + needle.size();
+  while (after < text.size() && (text[after] == ' ' || text[after] == '\t' || text[after] == '\r' || text[after] == '\n')) ++after;
+  if (after >= text.size() || text[after] != ':') return;
+  ++after;
+  while (after < text.size() && (text[after] == ' ' || text[after] == '\t' || text[after] == '\r' || text[after] == '\n')) ++after;
+  if (after >= text.size() || text[after] != '"') return;
+  size_t end = after + 1;
+  while (end < text.size()) {
+    if (text[end] == '\\' && end + 1 < text.size()) { end += 2; continue; }
+    if (text[end] == '"') break;
+    ++end;
+  }
+  if (end < text.size() && text[end] == '"') {
+    text.replace(after + 1, end - after - 1, json::escape(new_val));
+  }
+}
+
+void replace_all_component_refs(std::string& text) {
+  static constexpr std::array<const char*, 9> kKnown = {
+      "component:strata-q4-lite/strata-vision",
+      "component:strata-engine/strata-vision",
+      "component:strata-q4-lite",
+      "component:strata-engine",
+      "component:strata-glimmer",
+      "component:strata-hy4",
+      "component:strata-nemochonk",
+      "component:strata-inkling2",
+      "component:strata-dsv41",
+  };
+  for (const char* ref : kKnown) {
+    const std::string resolved = resolve_component_exe(ref);
+    if (resolved.empty()) continue;
+    const std::string needle = std::string("\"") + ref + "\"";
+    const std::string repl = "\"" + json::escape(resolved) + "\"";
+    size_t pos = 0;
+    while ((pos = text.find(needle, pos)) != std::string::npos) {
+      text.replace(pos, needle.size(), repl);
+      pos += repl.size();
+    }
+  }
+}
+
+#ifdef _WIN32
+std::string win_quote_arg(const std::string& arg) {
+  if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) return arg;
+  std::string out = "\"";
+  size_t backslashes = 0;
+  for (char c : arg) {
+    if (c == '\\') {
+      ++backslashes;
+    } else if (c == '"') {
+      out.append(backslashes * 2 + 1, '\\');
+      out.push_back('"');
+      backslashes = 0;
+    } else {
+      out.append(backslashes, '\\');
+      out.push_back(c);
+      backslashes = 0;
+    }
+  }
+  out.append(backslashes * 2, '\\');
+  out.push_back('"');
+  return out;
+}
+#endif
+
+std::filesystem::path find_private_runtime_dir() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+#ifdef _WIN32
+  if (const char* local_app = std::getenv("LOCALAPPDATA"); local_app && *local_app != '\0') {
+    const fs::path d = fs::path(local_app) / "Felsic";
+    fs::create_directories(d, ec);
+    if (!ec) return d;
+  }
+#else
+  fs::path d;
+  if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg != '\0') {
+    d = fs::path(xdg) / "felsic";
+  } else if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+    d = fs::path(home) / ".cache" / "felsic";
+  }
+  if (!d.empty()) {
+    fs::create_directories(d, ec);
+    if (!ec) {
+      fs::permissions(d, fs::perms::owner_all, fs::perm_options::replace, ec);
+      return d;
+    }
+  }
+#endif
+  return {};
+}
+
+} // namespace
+
+StrataBridge::~StrataBridge() {
+  stop_managed_server();
+}
+
+std::string StrataBridge::active_profile_id() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_profile_id_;
+}
+
+void StrataBridge::stop_managed_server_locked() {
+#ifdef _WIN32
+  if (child_handle_ != nullptr) {
+    HANDLE h = static_cast<HANDLE>(child_handle_);
+    TerminateProcess(h, 0);
+    WaitForSingleObject(h, 2000);
+    CloseHandle(h);
+    child_handle_ = nullptr;
+  }
+#else
+  if (child_pid_ > 0) {
+    const pid_t pid = static_cast<pid_t>(child_pid_);
+    kill(pid, SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    int status = 0;
+    bool reaped = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+      const pid_t r = waitpid(pid, &status, WNOHANG);
+      if (r == pid || r < 0) {
+        reaped = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (!reaped) {
+      kill(pid, SIGKILL);
+      (void)waitpid(pid, &status, 0);
+    }
+    child_pid_ = -1;
+  }
+#endif
+  if (!managed_endpoint_.empty() && cfg_.endpoint_url == managed_endpoint_) {
+    cfg_.endpoint_url.clear();
+  }
+  managed_endpoint_.clear();
+  active_profile_id_.clear();
+}
+
+void StrataBridge::stop_managed_server() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  stop_managed_server_locked();
+}
+
+bool StrataBridge::launch_profile(const std::string& profile_id, int /*gpu_index*/, std::string& error) {
+  if (profile_id.empty()) {
+    error = "profile_id_required";
+    return false;
+  }
+  const auto profiles = llm::StrataInProcessEngine::discover_install_profiles();
+  const llm::StrataInstallProfile* found = nullptr;
+  for (const auto& p : profiles) {
+    if (p.id == profile_id) {
+      found = &p;
+      break;
+    }
+  }
+  if (!found) {
+    error = "profile_not_found";
+    return false;
+  }
+
+  const std::string term_dir = find_terminal_dir();
+  if (term_dir.empty()) {
+    error = "strata_terminal_dir_not_found";
+    return false;
+  }
+  const std::string py_exe = find_strata_python();
+
+  std::ifstream in(found->config_path, std::ios::binary);
+  if (!in.is_open()) {
+    error = "cannot_open_profile_config";
+    return false;
+  }
+  std::string cfg_text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (cfg_text.empty()) {
+    error = "empty_profile_config";
+    return false;
+  }
+
+  replace_all_component_refs(cfg_text);
+  constexpr int kManagedPort = 8088;
+  namespace fs = std::filesystem;
+  const fs::path rt_dir = find_private_runtime_dir();
+  if (rt_dir.empty()) {
+    error = "private_runtime_dir_unavailable";
+    return false;
+  }
+  const fs::path cfg_out = rt_dir / "felsic_strata_managed.json";
+  const fs::path log_out = rt_dir / "felsic_strata_managed.log";
+  replace_first_json_string(cfg_text, "log", log_out.string());
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  stop_managed_server_locked();
+
+  {
+    std::ofstream out(cfg_out, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+      error = "cannot_write_temp_config";
+      return false;
+    }
+    out.write(cfg_text.data(), static_cast<std::streamsize>(cfg_text.size()));
+    if (!out.good()) {
+      error = "write_temp_config_failed";
+      return false;
+    }
+  }
+
+#ifdef _WIN32
+  std::string cmdline = win_quote_arg(py_exe) +
+      " -m serve.server --engine strata --config " + win_quote_arg(cfg_out.string()) +
+      " --host 127.0.0.1 --port " + std::to_string(kManagedPort) + " --no-api-key";
+  std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+  mutable_cmd.push_back('\0');
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  BOOL ok = CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, term_dir.c_str(), &si, &pi);
+  if (!ok) {
+    error = "spawn_strata_failed";
+    return false;
+  }
+  CloseHandle(pi.hThread);
+  child_handle_ = pi.hProcess;
+#else
+  const std::string port_s = std::to_string(kManagedPort);
+  pid_t pid = fork();
+  if (pid < 0) {
+    error = "fork_strata_failed";
+    return false;
+  }
+  if (pid == 0) {
+    if (chdir(term_dir.c_str()) != 0) _exit(126);
+    execlp(py_exe.c_str(), py_exe.c_str(), "-m", "serve.server",
+           "--engine", "strata", "--config", cfg_out.c_str(),
+           "--host", "127.0.0.1", "--port", port_s.c_str(),
+           "--no-api-key", static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  child_pid_ = static_cast<int>(pid);
+#endif
+
+  managed_endpoint_ = "http://127.0.0.1:" + std::to_string(kManagedPort);
+  cfg_.endpoint_url = managed_endpoint_;
+  active_profile_id_ = profile_id;
+  return true;
 }
 
 } // namespace felsic

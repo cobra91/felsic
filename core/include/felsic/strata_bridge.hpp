@@ -27,6 +27,10 @@ struct ProxyResponse {
 class StrataBridge {
 public:
   explicit StrataBridge(StrataBridgeConfig cfg = {});
+  ~StrataBridge();
+
+  StrataBridge(const StrataBridge&) = delete;
+  StrataBridge& operator=(const StrataBridge&) = delete;
 
   bool is_attached() const;
   std::string endpoint_url() const;
@@ -58,12 +62,23 @@ public:
   // Probes common local ports and attaches the first responsive Strata endpoint.
   bool auto_attach_local();
 
+  // Launches an installed Strata profile JSON (validated strictly against
+  // discover_install_profiles()) as a managed local loopback child process.
+  bool launch_profile(const std::string& profile_id, int gpu_index, std::string& error);
+  void stop_managed_server();
+  std::string active_profile_id() const;
+
 private:
   static bool parse_endpoint_str(const std::string& url_in, std::string& host, uint16_t& port, std::string& base_path);
   bool parse_endpoint(std::string& host, uint16_t& port, std::string& base_path) const;
+  void stop_managed_server_locked();
 
   mutable std::mutex mutex_;
   StrataBridgeConfig cfg_;
+  std::string active_profile_id_;
+  std::string managed_endpoint_;
+  void* child_handle_ = nullptr; // HANDLE on Windows
+  int child_pid_ = -1;           // pid_t on POSIX
 };
 
 } // namespace felsic

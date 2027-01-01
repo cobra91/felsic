@@ -229,6 +229,27 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {200, "OK", "application/json", llm::StrataInProcessEngine::profiles_json()};
   }
 
+  if (method == "POST" && path == "/v1/strata/launch") {
+    const std::string profile_id = json::get_string(body, "profile_id", "");
+    if (profile_id.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"profile_id_required\"}"};
+    }
+    std::string err;
+    if (!strata_.launch_profile(profile_id, dm_.target_gpu_for_llm(), err)) {
+      const int code = (err == "profile_not_found") ? 404 : 500;
+      const char* text = (code == 404) ? "Not Found" : "Internal Server Error";
+      return {code, text, "application/json", "{\"error\":\"" + json::escape(err) + "\"}"};
+    }
+    return {202, "Accepted", "application/json",
+            "{\"status\":\"starting\",\"profile_id\":\"" + json::escape(profile_id) +
+                "\",\"endpoint\":\"" + json::escape(strata_.endpoint_url()) + "\"}"};
+  }
+
+  if (method == "POST" && path == "/v1/strata/stop") {
+    strata_.stop_managed_server();
+    return {200, "OK", "application/json", "{\"status\":\"stopped\"}"};
+  }
+
   if (method == "GET" && path == "/v1/strata/models") {
     const ProxyResponse px = strata_.forward_get_models();
     return {px.http_status, status_text_for(px.http_status), px.content_type, px.body};
