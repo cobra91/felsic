@@ -631,10 +631,10 @@ __global__ void q6k_gemv_fast_kernel(const BlockQ6K* __restrict__ w,
   const uint32_t bpr = cols >> 8;
   const uint32_t l = lane;
   const uint32_t is = l >> 4;
-  const uint32_t r_base = blockIdx.x * (kWarpsPerBlock * 2u) + warp * 2u;
+  const uint32_t r_base = blockIdx.x * (kWarpsPerBlock * 4u) + warp * 4u;
 
 #pragma unroll
-  for (uint32_t rr = 0; rr < 2u; ++rr) {
+  for (uint32_t rr = 0; rr < 4u; ++rr) {
     const uint32_t row = r_base + rr;
     if (row >= rows) break;
     const BlockQ6K* row_ptr = w + static_cast<size_t>(row) * bpr;
@@ -1080,7 +1080,7 @@ int launch_q6k_gemv_fast_f32(const uint8_t* d_w,
   const size_t smem = static_cast<size_t>(cols) * sizeof(float);
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
   constexpr int kWarps = 8;
-  const dim3 grid((rows + (kWarps * 2u) - 1u) / (kWarps * 2u));
+  const dim3 grid((rows + (kWarps * 4u) - 1u) / (kWarps * 4u));
   const dim3 block(kWarps * 32u);
   q6k_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
       reinterpret_cast<const BlockQ6K*>(d_w), d_x, d_y, rows, cols);
