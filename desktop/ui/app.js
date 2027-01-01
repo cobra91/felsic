@@ -478,10 +478,12 @@ function setTaskMode(m) {
   document.getElementById('pillChat').className = 'chip ' + (isChat ? 'chat-active' : '');
   document.getElementById('presetSelect').classList.toggle('hidden', isChat);
   const imSel = document.getElementById('imageModelSelect');
+  const mTitle = document.getElementById('modelTitle');
   if (imSel) {
     imSel.value = selectedImageModel;
     imSel.classList.toggle('hidden', !isImg);
   }
+  if (mTitle) mTitle.classList.toggle('hidden', isImg);
   const cmSel = document.getElementById('chatModelSelect');
   if (cmSel) cmSel.classList.toggle('hidden', !isChat || strataModels.length === 0);
   const attachBtn = document.getElementById('attachImgBtn');

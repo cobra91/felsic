@@ -225,6 +225,31 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;
   }
   .model-title { font-size: 13px; font-weight: 600; }
+  .model-select {
+    appearance: none;
+    background-color: transparent;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 3px 26px 3px 8px;
+    margin-left: -8px;
+    cursor: pointer;
+  }
+  .model-select:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--border);
+  }
+  .model-select:focus-visible {
+    background-color: var(--surface-hover);
+    border-color: var(--cyan);
+    outline: none;
+  }
+  .model-select option { background: #14181f; color: var(--text); }
   .model-sub { font-size: 11px; color: var(--muted); }
   .top-actions { display: flex; align-items: center; gap: 8px; }
   .gear-btn {
@@ -265,10 +290,19 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     padding: 5px 11px; border-radius: 8px; border: 1px solid var(--border);
     background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
   }
-  .chip:hover { color: var(--text); background: var(--surface-hover); }
+  .chip:hover { color: var(--text); background-color: var(--surface-hover); }
   .chip.img-active { background: #2b2214; color: var(--amber); border-color: #5b4319; }
   .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
-  select.chip { appearance: none; padding-right: 12px; }
+  select.chip {
+    appearance: none;
+    padding-right: 26px;
+    color: var(--text);
+    background-color: #161b22;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+  }
+  select.chip option { background: #14181f; color: var(--text); }
   .send-btn {
     width: 34px; height: 34px; border-radius: 50%; border: none;
     background: var(--text); color: #0c0e11; font-size: 16px; font-weight: 700;
@@ -413,6 +447,10 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
                 <div class="model-badge" id="modelIcon">&#10022;</div>
                 <div>
                   <div class="model-title" id="modelTitle">Klein 9B</div>
+                  <select class="model-select hidden" id="imageModelSelect" aria-label="Image model" title="Choose image model">
+                    <option value="klein-9b">Klein 9B</option>
+                    <option value="h3-image">H3 Image</option>
+                  </select>
                   <div class="model-sub" id="modelSub">Fast local image generation</div>
                 </div>
               </div>
@@ -439,10 +477,6 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
                 <button class="chip" id="pillChat">Chat</button>
                 <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
                 <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
-                <select class="chip" id="imageModelSelect" aria-label="Image model" title="Image model">
-                  <option value="klein-9b">Klein 9B</option>
-                  <option value="h3-image">H3 Image</option>
-                </select>
                 <select class="chip" id="presetSelect" title="Image format">
                   <option value="512x512">Square (Fast)</option>
                   <option value="768x768">Square (Sharp)</option>
@@ -1272,10 +1306,12 @@ function setTaskMode(m) {
   document.getElementById('pillChat').className = 'chip ' + (isChat ? 'chat-active' : '');
   document.getElementById('presetSelect').classList.toggle('hidden', isChat);
   const imSel = document.getElementById('imageModelSelect');
+  const mTitle = document.getElementById('modelTitle');
   if (imSel) {
     imSel.value = selectedImageModel;
     imSel.classList.toggle('hidden', !isImg);
   }
+  if (mTitle) mTitle.classList.toggle('hidden', isImg);
   const cmSel = document.getElementById('chatModelSelect');
   if (cmSel) cmSel.classList.toggle('hidden', !isChat || strataModels.length === 0);
   const attachBtn = document.getElementById('attachImgBtn');
