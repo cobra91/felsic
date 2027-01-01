@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace felsic::kernels {
 
@@ -50,9 +51,18 @@ inline bool vae_kernel_supports_sm80() noexcept {
   bool ok = false;
   if (vae_device_sm_major() >= 8) {
     cudaFuncAttributes attr{};
-    if (cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(Fn)) == cudaSuccess) {
-      ok = (attr.ptxVersion >= 80) || (attr.ptxVersion == 0 && attr.binaryVersion >= 80);
+    const cudaError_t err = cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(Fn));
+    if (err != cudaSuccess) {
+      (void)cudaGetLastError(); // Clear sticky runtime error before fallback launch.
+      if (dev < 32 && (err == cudaErrorNoKernelImageForDevice || err == cudaErrorInvalidDeviceFunction)) {
+        s_state[dev].store(1, std::memory_order_relaxed);
+      }
+      return false;
     }
+    // Note: attr.ptxVersion is the compute_XX virtual arch the kernel was compiled for (not PTX ISA).
+    // On a compute_75 PTX image JIT-compiled on sm_86, ptxVersion=75 while binaryVersion=86; gating on
+    // ptxVersion >= 80 prevents launching a #else __trap() body under sub-80 PTX JIT.
+    ok = (attr.ptxVersion >= 80) || (attr.ptxVersion == 0 && attr.binaryVersion >= 80);
   }
   if (dev < 32) {
     s_state[dev].store(ok ? 2 : 1, std::memory_order_relaxed);
@@ -97,8 +107,9 @@ __device__ __forceinline__ void warp_chan_reduce_f64(double& n, double& m, doubl
 
 __device__ __forceinline__ uint32_t pack_bf16x2_bits(float a, float b) {
   const __nv_bfloat162 v = __floats2bfloat162_rn(a, b);
-  const __nv_bfloat162_raw raw = v;
-  return static_cast<uint32_t>(raw.x) | (static_cast<uint32_t>(raw.y) << 16);
+  uint32_t bits = 0u;
+  memcpy(&bits, &v, sizeof(bits));
+  return bits;
 }
 
 __device__ __forceinline__ float vae_silu(float v) {
@@ -111,7 +122,8 @@ __device__ __forceinline__ void ldmatrix_x4(uint32_t& r0, uint32_t& r1, uint32_t
   const uint32_t addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
   asm volatile("ldmatrix.sync.aligned.x4.m8n8.shared.b16 {%0, %1, %2, %3}, [%4];\n"
                : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
-               : "r"(addr));
+               : "r"(addr)
+               : "memory");
 }
 
 __device__ __forceinline__ void mma_m16n8k16_bf16(
@@ -151,10 +163,10 @@ __device__ __forceinline__ void mma_m16n8k8_tf32(
 // Single global read in Pass 1 (mean & variance simultaneously) + 1 read/write in Pass 2 (2R+1W total).
 // Unconditionally immune to corner-pixel spikes and arbitrary per-channel DC offsets (zero anchor bias).
 template <bool VEC4>
-__global__ void vae_group_norm_kernel_f32(const float* __restrict__ x,
+__global__ void vae_group_norm_kernel_f32(const float* x,
                                           const float* __restrict__ gamma,
                                           const float* __restrict__ beta,
-                                          float* __restrict__ y,
+                                          float* y,
                                           uint32_t c_per_g,
                                           uint64_t hw,
                                           float eps) {
@@ -833,10 +845,10 @@ __global__ void vae_conv2d_1x1_mma_kernel(const float* __restrict__ x,
 // All 4 C-warps execute concurrently on their own C_PER_WARP channel slice with compile-time unrolled
 // accumulator indexing (0 B stack frame!). Union SMEM overlaps Q/K tiles with score reduction (33 KiB).
 template <uint32_t C_PER_WARP>
-__global__ void vae_mid_attn_sdpa_tf32_kernel(const float* __restrict__ q,
+__global__ void vae_mid_attn_sdpa_tf32_kernel(const float* q,
                                               const float* __restrict__ k,
                                               const float* __restrict__ v,
-                                              float* __restrict__ out,
+                                              float* out,
                                               uint32_t channels,
                                               uint32_t hw,
                                               float scale) {
@@ -1094,10 +1106,10 @@ __global__ void vae_mid_attn_sdpa_tf32_kernel(const float* __restrict__ q,
 #endif
 }
 
-__global__ void vae_mid_attn_sdpa_kernel_f32(const float* __restrict__ q,
+__global__ void vae_mid_attn_sdpa_kernel_f32(const float* q,
                                              const float* __restrict__ k,
                                              const float* __restrict__ v,
-                                             float* __restrict__ out,
+                                             float* out,
                                              uint32_t channels,
                                              uint32_t hw,
                                              float scale) {

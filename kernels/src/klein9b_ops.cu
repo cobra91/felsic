@@ -47,9 +47,18 @@ inline bool kernel_supports_sm80() noexcept {
   bool ok = false;
   if (current_device_sm_major() >= 8) {
     cudaFuncAttributes attr{};
-    if (cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(Fn)) == cudaSuccess) {
-      ok = (attr.ptxVersion >= 80) || (attr.ptxVersion == 0 && attr.binaryVersion >= 80);
+    const cudaError_t err = cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(Fn));
+    if (err != cudaSuccess) {
+      (void)cudaGetLastError(); // Clear sticky runtime error before fallback launch.
+      if (dev < 32 && (err == cudaErrorNoKernelImageForDevice || err == cudaErrorInvalidDeviceFunction)) {
+        s_state[dev].store(1, std::memory_order_relaxed);
+      }
+      return false;
     }
+    // Note: attr.ptxVersion is the compute_XX virtual arch the kernel was compiled for (not PTX ISA).
+    // On a compute_75 PTX image JIT-compiled on sm_86, ptxVersion=75 while binaryVersion=86; gating on
+    // ptxVersion >= 80 prevents launching a #else __trap() body under sub-80 PTX JIT.
+    ok = (attr.ptxVersion >= 80) || (attr.ptxVersion == 0 && attr.binaryVersion >= 80);
   }
   if (dev < 32) {
     s_state[dev].store(ok ? 2 : 1, std::memory_order_relaxed);
@@ -109,15 +118,15 @@ __device__ __forceinline__ float q4_nib_to_f32(uint32_t nib) {
 
 __device__ __forceinline__ uint32_t pack_bf16x2_bits(float a, float b) {
   const __nv_bfloat162 v = __floats2bfloat162_rn(a, b);
-  const __nv_bfloat162_raw raw = v;
-  return static_cast<uint32_t>(raw.x) | (static_cast<uint32_t>(raw.y) << 16);
+  uint32_t bits = 0u;
+  memcpy(&bits, &v, sizeof(bits));
+  return bits;
 }
 
 __device__ __forceinline__ float2 bf16x2_u32_to_f2(uint32_t bits) {
-  __nv_bfloat162_raw raw;
-  raw.x = static_cast<uint16_t>(bits & 0xFFFFu);
-  raw.y = static_cast<uint16_t>(bits >> 16);
-  return __bfloat1622float2(__nv_bfloat162(raw));
+  __nv_bfloat162 v;
+  memcpy(&v, &bits, sizeof(v));
+  return __bfloat1622float2(v);
 }
 
 __device__ __forceinline__ uint32_t load_u32_a2(const uint8_t* p) {
@@ -177,7 +186,8 @@ __device__ __forceinline__ void ldmatrix_x4(uint32_t& r0, uint32_t& r1, uint32_t
   const uint32_t addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
   asm volatile("ldmatrix.sync.aligned.x4.m8n8.shared.b16 {%0, %1, %2, %3}, [%4];\n"
                : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
-               : "r"(addr));
+               : "r"(addr)
+               : "memory");
 }
 
 __device__ __forceinline__ void mma_m16n8k16_bf16(

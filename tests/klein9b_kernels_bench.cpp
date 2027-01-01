@@ -217,7 +217,10 @@ int run_on_device(int dev_idx) {
       const float ms_gemm = measure_median_ms([&] {
         return felsic::kernels::launch_q4_0_gemm_f32(d_w, d_xm, d_ym, m_bench, rows, cols);
       }, 5, 50);
-      if (ms_gemm <= 0.0f) ok_gemm = false;
+      if (ms_gemm <= 0.0f) {
+        cudaFree(d_xm); cudaFree(d_ym); cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+        return 1;
+      }
       const double flops = 2.0 * static_cast<double>(m_bench) * rows * cols;
       const double tflops = (flops / (ms_gemm * 1e-3)) / 1e12;
       std::cout << "  [Q4_0 GEMM M=64 DiT   ] odd13_abs=" << std::scientific << std::setprecision(2) << ga
@@ -651,8 +654,15 @@ int run_on_device(int dev_idx) {
                                                      s_c, h_c, d_c, sc) != 0) return false;
       if (cudaDeviceSynchronize() != cudaSuccess ||
           cudaMemcpy(ho.data(), dout.ptr + off, tot * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+      const bool alias_rejected =
+          felsic::kernels::launch_sdpa_noncausal_f32(dq.ptr + off, dk.ptr + off, dv.ptr + off, dq.ptr + off,
+                                                     s_c, h_c, d_c, sc) != 0 &&
+          felsic::kernels::launch_sdpa_noncausal_f32(dq.ptr + off, dk.ptr + off, dv.ptr + off, dk.ptr + off,
+                                                     s_c, h_c, d_c, sc) != 0 &&
+          felsic::kernels::launch_sdpa_noncausal_f32(dq.ptr + off, dk.ptr + off, dv.ptr + off, dv.ptr + off,
+                                                     s_c, h_c, d_c, sc) != 0;
       float mr = 0.0f;
-      return check_allclose(ho, hr, 2e-4f, 2e-4f, ma_out, mr);
+      return alias_rejected && check_allclose(ho, hr, 2e-4f, 2e-4f, ma_out, mr);
     };
     float ma_s128 = 0.f, ma_s64 = 0.f, ma_su = 0.f;
     const bool ok_s = test_sdpa(73, 4, 128, false, ma_s128) &&
