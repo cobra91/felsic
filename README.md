@@ -16,6 +16,8 @@ LLM (via Strata) · Image (`Klein 9B`) · Video (`H3`) — unified under one VRA
 
 *Built by **cobra91**, standing on the shoulders of [Strata](https://github.com/Niko1221/Strata) — full credit to Niko1221 and the Strata contributors.*
 
+> **Nouveau sur Felsic ?** Consultez le [Guide d'installation débutant](docs/INSTALL.md) (Windows & Linux).
+
 </div>
 
 ---

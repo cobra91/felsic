@@ -3691,6 +3691,22 @@ async function refreshCatalog() {
   } catch (e) {}
 }
 
+function formatDownloadMessage(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('downloading:')) return String(raw ?? '');
+  const parts = raw.split(':');
+  const cur = Number(parts[1] || 0);
+  const tot = Number(parts[2] || 0);
+  const mbps = Number(parts[3] || 0);
+  const curGib = (cur / (1024 * 1024 * 1024)).toFixed(2);
+  const speedTxt = mbps > 0 ? ` · ${mbps} Mo/s` : '';
+  if (tot > 0) {
+    const totGib = (tot / (1024 * 1024 * 1024)).toFixed(1);
+    const pct = Math.min(99, Math.max(0, Math.round((cur / tot) * 100)));
+    return `${i18n('cat_downloading')} ${curGib} / ${totGib} GiB (${pct}%)${speedTxt}`;
+  }
+  return `${i18n('cat_downloading')} ${curGib} GiB${speedTxt}`;
+}
+
 async function downloadCatalogModel(id, btn, msg) {
   if (btn) btn.disabled = true;
   if (msg) msg.textContent = i18n('cat_downloading');
@@ -3707,6 +3723,19 @@ async function downloadCatalogModel(id, btn, msg) {
       if (btn) btn.disabled = false;
       return;
     }
+    const card = msg && msg.closest ? msg.closest('.cat-card, .model-card, .card') : null;
+    let barWrap = card ? card.querySelector('.cat-dl-bar') : null;
+    if (card && !barWrap) {
+      barWrap = document.createElement('div');
+      barWrap.className = 'cat-dl-bar';
+      barWrap.style.cssText = 'height:4px;background:var(--surface,#1c2128);border-radius:999px;overflow:hidden;margin-top:8px;width:100%;';
+      const fill = document.createElement('div');
+      fill.className = 'cat-dl-fill';
+      fill.style.cssText = 'height:100%;width:0%;background:var(--accent,#60a5fa);transition:width 0.4s ease;';
+      barWrap.appendChild(fill);
+      card.appendChild(barWrap);
+    }
+    const barFill = barWrap ? barWrap.querySelector('.cat-dl-fill') : null;
     const jobId = body.id;
     let failCount = 0;
     const MAX_FAILS = 5;
@@ -3716,12 +3745,30 @@ async function downloadCatalogModel(id, btn, msg) {
         if (!jr.ok) throw new Error('HTTP ' + jr.status);
         const j = await jr.json();
         failCount = 0;
+        if (j.status === 'running' && typeof j.message === 'string' && j.message.startsWith('downloading:')) {
+          const parts = j.message.split(':');
+          const cur = Number(parts[1] || 0);
+          const tot = Number(parts[2] || 0);
+          const mbps = Number(parts[3] || 0);
+          const curGib = (cur / (1024 * 1024 * 1024)).toFixed(2);
+          const speedTxt = mbps > 0 ? ` · ${mbps} Mo/s` : '';
+          if (tot > 0) {
+            const totGib = (tot / (1024 * 1024 * 1024)).toFixed(1);
+            const pct = Math.min(99, Math.max(0, Math.round((cur / tot) * 100)));
+            if (msg) msg.textContent = `${i18n('cat_downloading')} ${curGib} / ${totGib} GiB (${pct}%)${speedTxt}`;
+            if (barFill) barFill.style.width = `${pct}%`;
+          } else {
+            if (msg) msg.textContent = `${i18n('cat_downloading')} ${curGib} GiB${speedTxt}`;
+          }
+        }
         if (j.status === 'completed') {
+          if (barFill) barFill.style.width = '100%';
           if (msg) msg.textContent = i18n('cat_download_done');
           await refreshModels();
           return;
         }
         if (j.status === 'failed' || j.status === 'rejected') {
+          if (barWrap) barWrap.remove();
           const detail = (j && typeof j.message === 'string' && j.message) ? ` (${j.message})` : '';
           if (msg) msg.textContent = i18n('cat_download_err') + detail;
           if (btn) btn.disabled = false;
@@ -3730,14 +3777,15 @@ async function downloadCatalogModel(id, btn, msg) {
       } catch (e) {
         failCount += 1;
         if (failCount >= MAX_FAILS) {
+          if (barWrap) barWrap.remove();
           if (msg) msg.textContent = i18n('cat_download_err');
           if (btn) btn.disabled = false;
           return;
         }
       }
-      setTimeout(pollOnce, 2000);
+      setTimeout(pollOnce, 1500);
     };
-    setTimeout(pollOnce, 1500);
+    setTimeout(pollOnce, 1000);
   } catch (e) {
     if (msg) msg.textContent = i18n('cat_download_err');
     if (btn) btn.disabled = false;
@@ -3839,7 +3887,7 @@ async function refreshTasks() {
       tr.appendChild(tdTime);
 
       const tdMsg = document.createElement('td');
-      tdMsg.textContent = String(j.message ?? '');
+      tdMsg.textContent = formatDownloadMessage(j.message);
       tr.appendChild(tdMsg);
 
       body.appendChild(tr);

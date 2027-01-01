@@ -354,15 +354,51 @@ bool MediaEngine::start_model_download(const std::string& catalog_id, uint64_t j
   }
   const std::string repo = entry->repo;
   const std::string dest_str = dest.string();
+  const uint64_t estimated_bytes = 0;
   std::lock_guard<std::mutex> dlock(dl_mutex_);
   if (!running_.load()) {
     error = "engine_stopped";
     return false;
   }
-  sched_.update_job(job_id, JobStatus::Running, "downloading_from_hf");
-  dl_threads_.emplace_back([this, job_id, hf_exe, repo, dest_str]() {
+  sched_.update_job(job_id, JobStatus::Running, "downloading:0:" + std::to_string(estimated_bytes) + ":0");
+  dl_threads_.emplace_back([this, job_id, hf_exe, repo, dest_str, estimated_bytes]() {
     const auto t0 = std::chrono::steady_clock::now();
+    std::atomic<bool> done{false};
+    std::thread monitor([this, job_id, dest_str, estimated_bytes, &done]() {
+      uint64_t prev_bytes = 0;
+      auto prev_t = std::chrono::steady_clock::now();
+      while (!done.load()) {
+        for (int i = 0; i < 10 && !done.load(); ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        if (done.load()) break;
+        uint64_t total_on_disk = 0;
+        std::error_code it_ec;
+        for (const auto& de : std::filesystem::recursive_directory_iterator(
+                 dest_str, std::filesystem::directory_options::skip_permission_denied, it_ec)) {
+          if (it_ec) break;
+          std::error_code f_ec;
+          if (de.is_regular_file(f_ec) && !f_ec) {
+            const uintmax_t sz = de.file_size(f_ec);
+            if (!f_ec) total_on_disk += static_cast<uint64_t>(sz);
+          }
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const double dt_s = std::chrono::duration<double>(now - prev_t).count();
+        const double mb_s = (dt_s > 0.05 && total_on_disk >= prev_bytes)
+            ? (static_cast<double>(total_on_disk - prev_bytes) / (1024.0 * 1024.0) / dt_s)
+            : 0.0;
+        prev_bytes = total_on_disk;
+        prev_t = now;
+        const uint64_t mb_s_int = static_cast<uint64_t>(mb_s + 0.5);
+        sched_.update_job(job_id, JobStatus::Running,
+                          "downloading:" + std::to_string(total_on_disk) + ":" +
+                          std::to_string(estimated_bytes) + ":" + std::to_string(mb_s_int));
+      }
+    });
     const int rc = run_process_direct(hf_exe, {"download", repo, "--local-dir", dest_str});
+    done.store(true);
+    if (monitor.joinable()) monitor.join();
     const uint64_t elapsed_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     if (rc == 0) {

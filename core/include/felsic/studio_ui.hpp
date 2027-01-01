@@ -5513,6 +5513,22 @@ async function refreshCatalog() {
   } catch (e) {}
 }
 
+function formatDownloadMessage(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('downloading:')) return String(raw ?? '');
+  const parts = raw.split(':');
+  const cur = Number(parts[1] || 0);
+  const tot = Number(parts[2] || 0);
+  const mbps = Number(parts[3] || 0);
+  const curGib = (cur / (1024 * 1024 * 1024)).toFixed(2);
+  const speedTxt = mbps > 0 ? ` · ${mbps} Mo/s` : '';
+  if (tot > 0) {
+    const totGib = (tot / (1024 * 1024 * 1024)).toFixed(1);
+    const pct = Math.min(99, Math.max(0, Math.round((cur / tot) * 100)));
+    return `${i18n('cat_downloading')} ${curGib} / ${totGib} GiB (${pct}%)${speedTxt}`;
+  }
+  return `${i18n('cat_downloading')} ${curGib} GiB${speedTxt}`;
+}
+
 async function downloadCatalogModel(id, btn, msg) {
   if (btn) btn.disabled = true;
   if (msg) msg.textContent = i18n('cat_downloading');
@@ -5529,6 +5545,19 @@ async function downloadCatalogModel(id, btn, msg) {
       if (btn) btn.disabled = false;
       return;
     }
+    const card = msg && msg.closest ? msg.closest('.cat-card, .model-card, .card') : null;
+    let barWrap = card ? card.querySelector('.cat-dl-bar') : null;
+    if (card && !barWrap) {
+      barWrap = document.createElement('div');
+      barWrap.className = 'cat-dl-bar';
+      barWrap.style.cssText = 'height:4px;background:var(--surface,#1c2128);border-radius:999px;overflow:hidden;margin-top:8px;width:100%;';
+      const fill = document.createElement('div');
+      fill.className = 'cat-dl-fill';
+      fill.style.cssText = 'height:100%;width:0%;background:var(--accent,#60a5fa);transition:width 0.4s ease;';
+      barWrap.appendChild(fill);
+      card.appendChild(barWrap);
+    }
+    const barFill = barWrap ? barWrap.querySelector('.cat-dl-fill') : null;
     const jobId = body.id;
     let failCount = 0;
     const MAX_FAILS = 5;
@@ -5538,12 +5567,30 @@ async function downloadCatalogModel(id, btn, msg) {
         if (!jr.ok) throw new Error('HTTP ' + jr.status);
         const j = await jr.json();
         failCount = 0;
+        if (j.status === 'running' && typeof j.message === 'string' && j.message.startsWith('downloading:')) {
+          const parts = j.message.split(':');
+          const cur = Number(parts[1] || 0);
+          const tot = Number(parts[2] || 0);
+          const mbps = Number(parts[3] || 0);
+          const curGib = (cur / (1024 * 1024 * 1024)).toFixed(2);
+          const speedTxt = mbps > 0 ? ` · ${mbps} Mo/s` : '';
+          if (tot > 0) {
+            const totGib = (tot / (1024 * 1024 * 1024)).toFixed(1);
+            const pct = Math.min(99, Math.max(0, Math.round((cur / tot) * 100)));
+            if (msg) msg.textContent = `${i18n('cat_downloading')} ${curGib} / ${totGib} GiB (${pct}%)${speedTxt}`;
+            if (barFill) barFill.style.width = `${pct}%`;
+          } else {
+            if (msg) msg.textContent = `${i18n('cat_downloading')} ${curGib} GiB${speedTxt}`;
+          }
+        }
         if (j.status === 'completed') {
+          if (barFill) barFill.style.width = '100%';
           if (msg) msg.textContent = i18n('cat_download_done');
           await refreshModels();
           return;
         }
         if (j.status === 'failed' || j.status === 'rejected') {
+          if (barWrap) barWrap.remove();
           const detail = (j && typeof j.message === 'string' && j.message) ? ` (${j.message})` : '';
           if (msg) msg.textContent = i18n('cat_download_err') + detail;
           if (btn) btn.disabled = false;
@@ -5552,14 +5599,16 @@ async function downloadCatalogModel(id, btn, msg) {
       } catch (e) {
         failCount += 1;
         if (failCount >= MAX_FAILS) {
-          if (msg) msg.textContent = i18n('cat_download_err');
+          if (barWrap) barWrap.remove();
+          if (msg) ms)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(g.textContent = i18n('cat_download_err');
           if (btn) btn.disabled = false;
           return;
         }
       }
-      setTimeout(pollOnce, 2000);
+      setTimeout(pollOnce, 1500);
     };
-    setTimeout(pollOnce, 1500);
+    setTimeout(pollOnce, 1000);
   } catch (e) {
     if (msg) msg.textContent = i18n('cat_download_err');
     if (btn) btn.disabled = false;
@@ -5631,8 +5680,7 @@ async function refreshTasks() {
       td.style.color = 'var(--muted)';
       td.textContent = 'No tasks yet.';
       tr.appendChild(td);
-      body.appendC)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(hild(tr);
+      body.appendChild(tr);
       return;
     }
     jobs.slice().reverse().forEach(j => {
@@ -5662,7 +5710,7 @@ async function refreshTasks() {
       tr.appendChild(tdTime);
 
       const tdMsg = document.createElement('td');
-      tdMsg.textContent = String(j.message ?? '');
+      tdMsg.textContent = formatDownloadMessage(j.message);
       tr.appendChild(tdMsg);
 
       body.appendChild(tr);
@@ -5906,7 +5954,8 @@ async function startWebcam() {
     updateWebcamUi();
     if (cvPopoverOpen && !chatVoice.active) showCvPopStatus(i18n('voice_cam_preview'));
   } catch (e) {
-    if (gen !== chatVoice.camSessionGen) return;
+    if (gen !== chatVoice.camSessionGen) r)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(eturn;
     const msg = 'Webcam error: ' + e.message;
     stopWebcam(true);
     if (cvPopoverOpen) showCvPopStatus(msg, true);
@@ -5987,8 +6036,7 @@ function dataUrlToJpegBase64(dataUrl, onReady, onError) {
 
 function sendLiveDuplexTextAndPhoto(text, dataUrl) {
   if (!chatVoice.active || !chatVoice.ready || !chatVoice.ws || chatVoice.ws.readyState !== WebSocket.OPEN) return;
-  // Official)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( MiniCPM-o 5.5 WS (/backend) full-duplex consumes 16kHz audio + JPEG video_frames[] (no inp.image/inp.text)
+  // Official MiniCPM-o 5.5 WS (/backend) full-duplex consumes 16kHz audio + JPEG video_frames[] (no inp.image/inp.text)
   if (chatVoice.modelFamily !== 'felsic-local-duplex') {
     if (dataUrl) {
       const sendGen = chatVoice.voiceSessionGen;
@@ -6251,7 +6299,8 @@ async function startChatVoice() {
       if (eq) {
         const bars = eq.children;
         const n = chatVoice.micMuted ? 0 : Math.min(1, rms * 13);
-        for (let i = 0; i < bars.length; i++) {
+        for (let i = 0; i < bars.length; i++)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW() {
           bars[i].style.height = Math.max(3, Math.round(3 + n * 11 * (0.5 + 0.5 * Math.sin(Date.now() * 0.012 + i)))) + 'px';
         }
       }
@@ -6317,8 +6366,7 @@ async function startChatVoice() {
         max_slice_nums: 4,
         system_prompt: sysPrompts[bridgeCfg.language] || sysPrompts.en,
         felsic_bridge: bridgeCfg,
- )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(       config: { ls_decision_mode: 'binary', speak_threshold: 0.5, force_listen_count: 1 }
+        config: { ls_decision_mode: 'binary', speak_threshold: 0.5, force_listen_count: 1 }
       }
     }));
   };
@@ -6546,7 +6594,8 @@ async function connectMiniCpmO55() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: 'minicpm-o-5.5',
-          name: 'MiniCPM-o 5.5',
+          name:)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( 'MiniCPM-o 5.5',
           url: raw,
           role: 'primary',
           supports_vision: true,
@@ -6615,8 +6664,7 @@ function syncEndpointSelectors() {
   if (chatSel) {
     chatSel.innerHTML = '';
     endpointsCache.forEach(e => {
-      const opt = document.creat)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(eElement('option');
+      const opt = document.createElement('option');
       opt.value = e.id;
       opt.textContent = `${e.name || e.id}${e.online ? ' (online)' : ''}`;
       chatSel.appendChild(opt);
@@ -6827,7 +6875,8 @@ function bindEvents() {
       const next = btn.dataset.imgModel;
       if (next !== 'klein-9b' && next !== 'h3-image') return;
       selectedImageModel = next;
-      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
+      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( (e) {}
       applyImageModelDefaults();
       document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(b => {
         const act = b.dataset.imgModel === selectedImageModel;
@@ -6892,8 +6941,7 @@ function bindEvents() {
   on('addEpBtn', 'click', addEndpoint);
   on('probeAllEpBtn', 'click', async () => {
     await fetch(API_BASE + '/v1/endpoints/probe', {
-      method: 'POST', headers: { 'Co)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ntent-Type': 'application/json' }, body: '{}'
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
     });
     await refreshEndpoints();
   });
