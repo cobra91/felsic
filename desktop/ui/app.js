@@ -322,6 +322,119 @@ function newSession() {
   showView('home');
 }
 
+let activeJobTimers = new Map();
+
+function renderMediaResultCard(card, fullUrl, isVideo, mdl, elapsedMs, gpuIndex) {
+  const expert = document.body.classList.contains('expert');
+  const elapsed = Number(elapsedMs);
+  const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
+  const mLabel = isVideo ? 'H3 Video' : (mdl === 'h3-image' ? 'H3 Image' : 'Klein 9B');
+  const label = expert
+    ? (timeStr ? `${mLabel} · GPU ${gpuIndex} · ${timeStr}` : `${mLabel} · GPU ${gpuIndex}`)
+    : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
+  card.innerHTML = '';
+  if (isVideo) {
+    const vid = document.createElement('video');
+    vid.src = `${fullUrl}?t=${Date.now()}`;
+    vid.controls = true;
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.style.cssText = 'width:100%;max-height:512px;display:block;border-radius:10px';
+    card.appendChild(vid);
+  } else {
+    const img = document.createElement('img');
+    img.src = `${fullUrl}?t=${Date.now()}`;
+    img.alt = 'Generated image';
+    card.appendChild(img);
+  }
+  const metaRow = document.createElement('div');
+  metaRow.className = 'media-meta';
+  const span = document.createElement('span');
+  span.textContent = label;
+  const dl = document.createElement('a');
+  dl.href = fullUrl;
+  dl.download = isVideo ? 'felsic-video.mp4' : 'felsic-image.png';
+  dl.style.cssText = 'color:var(--cyan);text-decoration:none';
+  dl.textContent = isVideo ? i18n('save_mp4') : i18n('save_png');
+  if (!isVideo) dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
+  metaRow.appendChild(span);
+  metaRow.appendChild(dl);
+  card.appendChild(metaRow);
+}
+
+function pollMediaJob(session, record, card, isVideo, mdl) {
+  const jobId = record.job_id;
+  if (!jobId) return;
+  if (activeJobTimers.has(jobId)) {
+    clearInterval(activeJobTimers.get(jobId));
+    activeJobTimers.delete(jobId);
+  }
+  const stream = document.getElementById('stream');
+  let pollFailures = 0;
+  const maxPollFailures = 10;
+  const intervalMs = isVideo ? 1200 : 850;
+  const timer = setInterval(async () => {
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(jobId));
+      if (!jr.ok) throw new Error('HTTP ' + jr.status);
+      const j = await jr.json();
+      pollFailures = 0;
+      if (j.status === 'completed') {
+        clearInterval(timer);
+        if (activeJobTimers.get(jobId) === timer) activeJobTimers.delete(jobId);
+        record.output_url = j.output_url;
+        record.elapsed_ms = j.elapsed_ms;
+        record.gpu_index = j.gpu_index;
+        saveSessions();
+        const fullUrl = safeOutputUrl(j.output_url);
+        if (card.isConnected) {
+          if (fullUrl) {
+            renderMediaResultCard(card, fullUrl, isVideo, mdl, j.elapsed_ms, j.gpu_index);
+          } else {
+            const errEl = document.createElement('div');
+            errEl.className = 'bubble-err';
+            errEl.textContent = 'Invalid output path returned by daemon.';
+            card.replaceWith(errEl);
+          }
+          if (stream) stream.scrollTop = stream.scrollHeight;
+        }
+        refreshGpus();
+      } else if (j.status === 'failed' || j.status === 'rejected') {
+        clearInterval(timer);
+        if (activeJobTimers.get(jobId) === timer) activeJobTimers.delete(jobId);
+        record.error = j.message || (isVideo ? 'Video generation failed.' : 'Generation failed.');
+        saveSessions();
+        if (card.isConnected) {
+          const errEl = document.createElement('div');
+          errEl.className = 'bubble-err';
+          errEl.textContent = record.error;
+          card.replaceWith(errEl);
+        }
+        refreshGpus();
+      }
+    } catch (e) {
+      pollFailures += 1;
+      if (pollFailures >= maxPollFailures) {
+        clearInterval(timer);
+        if (activeJobTimers.get(jobId) === timer) activeJobTimers.delete(jobId);
+        record.error = isVideo
+          ? 'Lost connection to local engine while rendering video.'
+          : 'Lost connection to local engine while rendering.';
+        saveSessions();
+        if (card.isConnected) {
+          const errEl = document.createElement('div');
+          errEl.className = 'bubble-err';
+          errEl.textContent = record.error;
+          card.replaceWith(errEl);
+        }
+      }
+    }
+  }, intervalMs);
+  activeJobTimers.set(jobId, timer);
+}
+
 function openSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) return;
@@ -412,10 +525,20 @@ function openSession(id) {
       rendered = true;
     }
 
+    if (!rendered && (t.kind === 'image' || t.kind === 'video') && t.job_id && !t.output_url && !t.error) {
+      const isVid = t.kind === 'video';
+      const card = document.createElement('div');
+      card.className = 'media-card';
+      card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n(isVid ? 'creating_vid' : 'creating_img'))}</span></div>`;
+      el.appendChild(card);
+      pollMediaJob(s, t, card, isVid, t.model || (isVid ? 'h3-video' : 'klein-9b'));
+      rendered = true;
+    }
+
     if (!rendered) {
       const b = document.createElement('div');
       b.className = 'bubble-err';
-      b.textContent = t.error || (t.kind === 'image' ? 'Image unavailable or render interrupted.' : 'No reply saved for this turn.');
+      b.textContent = t.error || (t.kind === 'image' ? 'Image unavailable or render interrupted.' : (t.kind === 'video' ? 'Video unavailable or render interrupted.' : 'No reply saved for this turn.'));
       el.appendChild(b);
     }
     stream.appendChild(el);
@@ -613,66 +736,9 @@ async function runImageTurn(session, turnEl, prompt) {
     return;
   }
 
-  const stream = document.getElementById('stream');
-  let pollFailures = 0;
-  const maxPollFailures = 10;
-  const timer = setInterval(async () => {
-    try {
-      const jr = await fetch(API_BASE + '/v1/jobs/' + job.id);
-      if (!jr.ok) throw new Error('HTTP ' + jr.status);
-      const j = await jr.json();
-      pollFailures = 0;
-      if (j.status === 'completed') {
-        clearInterval(timer);
-        record.output_url = j.output_url;
-        record.elapsed_ms = j.elapsed_ms;
-        saveSessions();
-        const fullUrl = safeOutputUrl(j.output_url);
-        if (fullUrl) {
-          const safeUrl = escapeHtml(fullUrl);
-          const expert = document.body.classList.contains('expert');
-          const elapsed = Number(j.elapsed_ms);
-          const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
-          const mLabel = mdl === 'h3-image' ? 'H3 Image' : 'Klein 9B';
-          const label = expert
-            ? (timeStr ? `${mLabel} &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `${mLabel} &middot; GPU ${escapeHtml(j.gpu_index)}`)
-            : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
-          card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
-            <div class="media-meta"><span>${label}</span>
-            <a href="${safeUrl}" download="felsic-image.png" style="color:var(--cyan);text-decoration:none">${escapeHtml(i18n('save_png'))}</a></div>`;
-          const dlLink = card.querySelector('a[download]');
-          if (dlLink) dlLink.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
-        } else {
-          const errEl = document.createElement('div');
-          errEl.className = 'bubble-err';
-          errEl.textContent = 'Invalid output path returned by daemon.';
-          card.replaceWith(errEl);
-        }
-        stream.scrollTop = stream.scrollHeight;
-        refreshGpus();
-      } else if (j.status === 'failed' || j.status === 'rejected') {
-        clearInterval(timer);
-        record.error = j.message || 'Generation failed.';
-        saveSessions();
-        const errEl = document.createElement('div');
-        errEl.className = 'bubble-err';
-        errEl.textContent = record.error;
-        card.replaceWith(errEl);
-        refreshGpus();
-      }
-    } catch (e) {
-      pollFailures += 1;
-      if (pollFailures >= maxPollFailures) {
-        clearInterval(timer);
-        record.error = 'Lost connection to local engine while rendering.';
-        saveSessions();
-        const errEl = document.createElement('div');
-        errEl.className = 'bubble-err';
-        errEl.textContent = record.error;
-        card.replaceWith(errEl);
-      }
-    }
-  }, 850);
+  record.job_id = job.id;
+  saveSessions();
+  pollMediaJob(session, record, card, false, mdl);
 }
 
 async function runVideoTurn(session, turnEl, prompt) {
@@ -726,63 +792,9 @@ async function runVideoTurn(session, turnEl, prompt) {
     return;
   }
 
-  const stream = document.getElementById('stream');
-  let pollFailures = 0;
-  const maxPollFailures = 10;
-  const timer = setInterval(async () => {
-    try {
-      const jr = await fetch(API_BASE + '/v1/jobs/' + job.id);
-      if (!jr.ok) throw new Error('HTTP ' + jr.status);
-      const j = await jr.json();
-      pollFailures = 0;
-      if (j.status === 'completed') {
-        clearInterval(timer);
-        record.output_url = j.output_url;
-        record.elapsed_ms = j.elapsed_ms;
-        saveSessions();
-        const fullUrl = safeOutputUrl(j.output_url);
-        if (fullUrl) {
-          const safeUrl = escapeHtml(fullUrl);
-          const expert = document.body.classList.contains('expert');
-          const elapsed = Number(j.elapsed_ms);
-          const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
-          const label = expert
-            ? (timeStr ? `H3 Video &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `H3 Video &middot; GPU ${escapeHtml(j.gpu_index)}`)
-            : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
-          card.innerHTML = `<video src="${safeUrl}?t=${Date.now()}" controls autoplay loop muted playsinline style="width:100%;max-height:512px;display:block;border-radius:10px"></video>
-            <div class="media-meta"><span>${label}</span>
-            <a href="${safeUrl}" download="felsic-video.mp4" style="color:var(--cyan);text-decoration:none">${escapeHtml(i18n('save_mp4'))}</a></div>`;
-        } else {
-          const errEl = document.createElement('div');
-          errEl.className = 'bubble-err';
-          errEl.textContent = 'Invalid output path returned by daemon.';
-          card.replaceWith(errEl);
-        }
-        stream.scrollTop = stream.scrollHeight;
-        refreshGpus();
-      } else if (j.status === 'failed' || j.status === 'rejected') {
-        clearInterval(timer);
-        record.error = j.message || 'Video generation failed.';
-        saveSessions();
-        const errEl = document.createElement('div');
-        errEl.className = 'bubble-err';
-        errEl.textContent = record.error;
-        card.replaceWith(errEl);
-        refreshGpus();
-      }
-    } catch (e) {
-      pollFailures += 1;
-      if (pollFailures >= maxPollFailures) {
-        clearInterval(timer);
-        record.error = 'Lost connection to local engine while rendering video.';
-        saveSessions();
-        const errEl = document.createElement('div');
-        errEl.className = 'bubble-err';
-        errEl.textContent = record.error;
-        card.replaceWith(errEl);
-      }
-    }
-  }, 1200);
+  record.job_id = job.id;
+  saveSessions();
+  pollMediaJob(session, record, card, true, 'h3-video');
 }
 
 async function runChatTurn(session, turnEl, text) {
