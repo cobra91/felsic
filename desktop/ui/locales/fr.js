@@ -110,5 +110,7 @@ window.FELSIC_LOCALES.fr = {
     auth_desc: 'Saisissez votre jeton d’accès Felsic pour vous connecter.',
     auth_placeholder: 'Jeton d’accès',
     auth_connect: 'Connexion',
-    auth_invalid: 'Jeton d’accès invalide.'
+    auth_invalid: 'Jeton d’accès invalide.',
+    code_copy: 'Copier',
+    code_copied: 'Copié'
 };

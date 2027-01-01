@@ -110,5 +110,7 @@ window.FELSIC_LOCALES.es = {
     auth_desc: 'Introduce tu token de acceso de Felsic para conectar.',
     auth_placeholder: 'Token de acceso',
     auth_connect: 'Conectar',
-    auth_invalid: 'Token de acceso no válido.'
+    auth_invalid: 'Token de acceso no válido.',
+    code_copy: 'Copiar',
+    code_copied: 'Copiado'
 };

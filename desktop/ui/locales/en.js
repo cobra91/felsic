@@ -110,5 +110,7 @@ window.FELSIC_LOCALES.en = {
     auth_desc: 'Enter your Felsic access token to connect.',
     auth_placeholder: 'Access token',
     auth_connect: 'Connect',
-    auth_invalid: 'Invalid access token.'
+    auth_invalid: 'Invalid access token.',
+    code_copy: 'Copy',
+    code_copied: 'Copied'
 };
