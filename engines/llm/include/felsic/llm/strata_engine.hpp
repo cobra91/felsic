@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -22,15 +24,31 @@ struct StrataPackInfo {
   bool has_tokenizer = false;
 };
 
+struct StrataSessionInfo {
+  bool loaded = false;
+  std::string pack_dir;
+  std::string geometry;
+  int gpu_ordinal = 0;
+  int64_t max_context = 0;
+  uint64_t weight_arena_bytes = 0;
+  uint64_t session_bytes = 0;
+  size_t tensor_count = 0;
+};
+
 // Direct in-process C++ bridge to strata_engine (MIT, zero Python/TUI/HTTP server).
 // Enabled when built with -DFELSIC_BUILD_STRATA=ON.
 class StrataInProcessEngine {
 public:
-  StrataInProcessEngine() = default;
+  StrataInProcessEngine();
+  ~StrataInProcessEngine();
+
+  StrataInProcessEngine(const StrataInProcessEngine&) = delete;
+  StrataInProcessEngine& operator=(const StrataInProcessEngine&) = delete;
 
   // Returns true when strata_engine was statically linked into this binary.
   static bool is_compiled_in() noexcept;
   static const char* backend_name() noexcept;
+  static const char* compiled_geometry() noexcept;
 
   // Queries devices directly via strata::core (no external process).
   static int device_count() noexcept;
@@ -48,11 +66,24 @@ public:
   bool set_primary_device(int ordinal, std::string& error);
   int primary_device() const noexcept;
 
+  // Loads a prepared Strata pack into VRAM and initializes a real SessionState
+  // via strata::core::WeightTable::load + session_init + session_zero.
+  bool load_pack(const std::string& pack_dir, int64_t max_context, std::string& error);
+  void unload_pack() noexcept;
+  bool is_pack_loaded() const noexcept;
+  StrataSessionInfo session_info() const;
+
+  // Runs one full transformer forward pass across all layers using strata::core::session_token.
+  // d_parts must be a device buffer of shape (n_expert_used, n_embd) float32 (or nullptr to use zeroed scratch).
+  bool step_token(int64_t pos, int32_t pos_base, const float* d_parts, std::string& error);
+
   std::string status_json() const;
 
 private:
+  struct Impl;
   mutable std::mutex mutex_;
   int primary_device_ = 0;
+  std::unique_ptr<Impl> impl_;
 };
 
 } // namespace felsic::llm
