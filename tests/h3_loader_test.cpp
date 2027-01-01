@@ -168,6 +168,28 @@ int main() {
       std::cout << "[PASS] h3_loader_test local Video ViT-VAE indexed ("
                 << loader.num_blocks() << " blocks, dim=" << loader.hidden_dim()
                 << ", proj_out=" << loader.proj_out_dim() << ", latents_stats=true)\n";
+#ifdef FELSIC_KERNELS_CUDA
+      // Smoke test: run all 36 real F16 Video ViT-VAE blocks on RTX 5080 (2 latent tokens).
+      std::vector<float> vlat(2u * 24u, 0.05f);
+      std::vector<float> vpatches;
+      felsic::video::H3VaeDecoder vdec(loader);
+      if (!vdec.decode_tokens_cuda_f32(vlat.data(), 2u, vpatches, verr, 0) ||
+          vpatches.size() != 2u * 3072u) {
+        std::cerr << "FAIL local H3 Video ViT-VAE GPU decode: " << verr << "\n";
+        return 1;
+      }
+      float vmax = 0.0f;
+      for (float v : vpatches) {
+        if (!std::isfinite(v)) {
+          std::cerr << "FAIL non-finite output in H3 Video ViT-VAE GPU decode\n";
+          return 1;
+        }
+        const float a = std::fabs(v);
+        if (a > vmax) vmax = a;
+      }
+      std::cout << "[PASS] h3_vae_decoder local 36-block VIDEO GPU decode (tokens=2, out="
+                << vpatches.size() << ", max_abs=" << vmax << ")\n";
+#endif
     }
   }
   if (const char* env_img = std::getenv("FELSIC_H3_IMG_DIT_PATH")) {
