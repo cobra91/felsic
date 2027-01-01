@@ -363,36 +363,47 @@ bool test_device(int dev, std::mt19937& rng) {
     };
 
     float ma512 = 0.f, ma256 = 0.f, ma128 = 0.f, ma_ip = 0.f;
+    float ma16 = 0.f, ma48 = 0.f, ma64 = 0.f;
     const bool ok = test_mid_tc(512, 49, false, ma512) &&
                     test_mid_tc(256, 37, false, ma256) &&
                     test_mid_tc(128, 37, false, ma128) &&
-                    test_mid_tc(512, 49, true, ma_ip);
+                    test_mid_tc(512, 49, true, ma_ip) &&
+                    test_mid_tc(128, 16, false, ma16) &&   // hw==16 threshold + kv_vec4=true
+                    test_mid_tc(256, 48, false, ma48) &&   // kv_vec4=true + valid_kp4 tail masking!
+                    test_mid_tc(512, 64, true, ma64);      // kv_vec4=true multi-tile + in-place d_out==d_q!
     std::cout << "  [VAE MidAttn TC 128..512] max_abs=" << std::scientific << std::setprecision(2)
-              << std::max({ma512, ma256, ma128, ma_ip}) << " -> " << (ok ? "PASS" : "FAIL") << "\n";
+              << std::max({ma512, ma256, ma128, ma_ip, ma16, ma48, ma64}) << " -> " << (ok ? "PASS" : "FAIL") << "\n";
     if (!ok) return false;
   }
 
-  // 8c. GroupNorm vec4 + threads=1024 (group_elems=16384) + corner-pixel xg[0]=0.0f outlier vs 1000.0f DC
+  // 8c. GroupNorm vec4 + threads=1024 + batch-16 multi-iter else merge + Pass 1/2 tails + in-place d_x==d_y!
   {
-    constexpr uint32_t C = 64, H = 32, W = 32, G = 4; // c_per_g=16, hw=1024 -> group_elems=16384 (1024 th!)
-    const size_t n = static_cast<size_t>(C) * H * W;
-    std::vector<float> hx(n), hg(C), hb(C), href(n), hout(n);
-    for (auto& v : hx) v = 1000.0f + dist(rng);
-    // Corner pixel spike at 0.0f for every group (exposes single-anchor cancellation!).
-    for (uint32_t g = 0; g < G; ++g) hx[static_cast<size_t>(g * (C / G)) * H * W] = 0.0f;
-    for (auto& v : hg) v = 0.5f + 0.3f * dist(rng);
-    for (auto& v : hb) v = 0.2f * dist(rng);
-    felsic::image::group_norm_f32(hx.data(), hg.data(), hb.data(), href.data(), C, H, W, G);
+    auto test_gn_case = [&](uint32_t C, uint32_t H, uint32_t W, uint32_t G, bool inplace, float& ma_out) -> bool {
+      const size_t n = static_cast<size_t>(C) * H * W;
+      std::vector<float> hx(n), hg(C), hb(C), href(n), hout(n);
+      for (auto& v : hx) v = 1000.0f + dist(rng);
+      // Corner pixel spike at 0.0f for every group (exposes single-anchor cancellation!).
+      for (uint32_t g = 0; g < G; ++g) hx[static_cast<size_t>(g * (C / G)) * H * W] = 0.0f;
+      for (auto& v : hg) v = 0.5f + 0.3f * dist(rng);
+      for (auto& v : hb) v = 0.2f * dist(rng);
+      felsic::image::group_norm_f32(hx.data(), hg.data(), hb.data(), href.data(), C, H, W, G);
 
-    CudaBuf<float> dx, dg, db, dy;
-    if (!dx.upload(hx) || !dg.upload(hg) || !db.upload(hb) || !dy.alloc(n)) return false;
-    if (felsic::kernels::launch_vae_group_norm_f32(dx.ptr, dg.ptr, db.ptr, dy.ptr, C, H, W, G) != 0) return false;
-    if (cudaDeviceSynchronize() != cudaSuccess || !dy.download(hout)) return false;
-
-    float ma = 0.0f;
-    const bool ok = check_allclose(hout, href, 1e-4f, 1e-4f, ma);
-    std::cout << "  [VAE GrpNorm 1024th/sp ] max_abs=" << std::scientific << std::setprecision(2) << ma
-              << " -> " << (ok ? "PASS" : "FAIL") << "\n";
+      CudaBuf<float> dx, dg, db, dy;
+      if (!dx.upload(hx) || !dg.upload(hg) || !db.upload(hb) || (!inplace && !dy.alloc(n))) return false;
+      float* out_ptr = inplace ? dx.ptr : dy.ptr;
+      if (felsic::kernels::launch_vae_group_norm_f32(dx.ptr, dg.ptr, db.ptr, out_ptr, C, H, W, G) != 0) return false;
+      if (cudaDeviceSynchronize() != cudaSuccess) return false;
+      if (cudaMemcpy(hout.data(), out_ptr, n * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+      return check_allclose(hout, href, 1e-4f, 1e-4f, ma_out);
+    };
+    float ma1 = 0.f, ma2 = 0.f, ma3 = 0.f;
+    // (64,32,32,4): group_elems=16384; (16,64,84,2): hw4=1344>1024, group_elems4=10752 -> hits batch-16 else merge,
+    // Pass 1 VEC4 tail (10752 % 4096 != 0), AND Pass 2 2x-unroll + tail, both out-of-place and in-place d_x==d_y!
+    const bool ok = test_gn_case(64, 32, 32, 4, false, ma1) &&
+                    test_gn_case(16, 64, 84, 2, false, ma2) &&
+                    test_gn_case(16, 64, 84, 2, true, ma3);
+    std::cout << "  [VAE GrpNorm 1024th/sp ] max_abs=" << std::scientific << std::setprecision(2)
+              << std::max({ma1, ma2, ma3}) << " -> " << (ok ? "PASS" : "FAIL") << "\n";
     if (!ok) return false;
   }
 
