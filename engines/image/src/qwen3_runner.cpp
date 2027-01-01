@@ -4,6 +4,7 @@
 
 #include "felsic/image/qwen3_runner.hpp"
 
+#include "felsic_kernels/h3_ops.hpp"
 #include "felsic_kernels/omni_kquant.hpp"
 #include "felsic_kernels/omni_ops.hpp"
 
@@ -207,9 +208,12 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
   }
 
   out_cond_t_x_3h.assign(static_cast<size_t>(T) * 3u * H, 0.0f);
-  std::vector<float> norm_x(H), q(nq * hd), k_all(static_cast<size_t>(T) * kv_dim), v_all(static_cast<size_t>(T) * kv_dim);
-  std::vector<float> q_all(static_cast<size_t>(T) * nq * hd), attn_out(nq * hd), o_out(H);
-  std::vector<float> gate(FFN), up(FFN), swiglu_out(FFN), down_out(H);
+  std::vector<float> norm_all(static_cast<size_t>(T) * H);
+  std::vector<float> k_all(static_cast<size_t>(T) * kv_dim), v_all(static_cast<size_t>(T) * kv_dim);
+  std::vector<float> q_all(static_cast<size_t>(T) * nq * hd);
+  std::vector<float> attn_all(static_cast<size_t>(T) * nq * hd), o_all(static_cast<size_t>(T) * H);
+  std::vector<float> gate_all(static_cast<size_t>(T) * FFN), up_all(static_cast<size_t>(T) * FFN);
+  std::vector<float> swiglu_all(static_cast<size_t>(T) * FFN), down_all(static_cast<size_t>(T) * H);
   std::vector<uint8_t> raw_norm;
 
   // Open GGUF once for the entire forward pass.
@@ -241,7 +245,7 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
     std::vector<uint8_t> bytes;
 #ifdef FELSIC_KERNELS_CUDA
     void* d_ptr = nullptr;
-    size_t d_bytes = 0;
+    size_t d_cap = 0;
 #endif
   };
 
@@ -250,17 +254,32 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
   const bool use_cuda = (cudaSetDevice(dev) == cudaSuccess);
   float* d_in = nullptr;
   float* d_out = nullptr;
-  const uint32_t max_dim = std::max(H, FFN);
+  const uint32_t max_dim = std::max({H, FFN, nq * hd});
   bool cuda_ok = use_cuda &&
-                 cudaMalloc(&d_in, static_cast<size_t>(max_dim) * sizeof(float)) == cudaSuccess &&
-                 cudaMalloc(&d_out, static_cast<size_t>(max_dim) * sizeof(float)) == cudaSuccess;
-  auto free_cuda = [&]() {
-    if (d_in) { cudaFree(d_in); d_in = nullptr; }
-    if (d_out) { cudaFree(d_out); d_out = nullptr; }
+                 cudaMalloc(&d_in, static_cast<size_t>(T) * max_dim * sizeof(float)) == cudaSuccess &&
+                 cudaMalloc(&d_out, static_cast<size_t>(T) * max_dim * sizeof(float)) == cudaSuccess;
+  auto free_dev = [](RawWeight& rw) {
+    if (rw.d_ptr) { cudaFree(rw.d_ptr); rw.d_ptr = nullptr; rw.d_cap = 0; }
   };
 #else
   const bool cuda_ok = false;
+  auto free_dev = [](RawWeight&) {};
 #endif
+
+  // Persistent pooled weight slots reused across all 36 layers (RAII guard prevents leaks on exceptions).
+  RawWeight wq, wk, wv, wo, wgate, wup, wdown;
+  auto free_all = [&]() {
+    free_dev(wq); free_dev(wk); free_dev(wv); free_dev(wo);
+    free_dev(wgate); free_dev(wup); free_dev(wdown);
+#ifdef FELSIC_KERNELS_CUDA
+    if (d_in) { cudaFree(d_in); d_in = nullptr; }
+    if (d_out) { cudaFree(d_out); d_out = nullptr; }
+#endif
+  };
+  struct PoolGuard {
+    decltype(free_all)& fn;
+    ~PoolGuard() { fn(); }
+  } pool_guard{free_all};
 
   auto load_w = [&](const std::string& name, uint32_t out_rows, uint32_t in_cols, RawWeight& rw) -> bool {
     const auto it = loader_.tensors().find(name);
@@ -276,68 +295,76 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
     if (!read_from_open(name, expected_bytes, rw.bytes)) return false;
 #ifdef FELSIC_KERNELS_CUDA
     if (cuda_ok) {
-      rw.d_bytes = static_cast<size_t>(expected_bytes);
-      if (cudaMalloc(&rw.d_ptr, rw.d_bytes) == cudaSuccess) {
-        if (cudaMemcpy(rw.d_ptr, rw.bytes.data(), rw.d_bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
-          cudaFree(rw.d_ptr);
+      const size_t need = static_cast<size_t>(expected_bytes);
+      if (need > rw.d_cap) {
+        if (rw.d_ptr) { cudaFree(rw.d_ptr); rw.d_ptr = nullptr; rw.d_cap = 0; }
+        if (cudaMalloc(&rw.d_ptr, need) != cudaSuccess) {
+          (void)cudaGetLastError();
           rw.d_ptr = nullptr;
+          return true; // CPU fallback
         }
-      } else {
-        rw.d_ptr = nullptr;
+        rw.d_cap = need;
+      }
+      if (cudaMemcpy(rw.d_ptr, rw.bytes.data(), need, cudaMemcpyHostToDevice) != cudaSuccess) {
+        (void)cudaGetLastError();
+        free_dev(rw);
       }
     }
 #endif
     return true;
   };
 
-  auto free_w = [&](RawWeight& rw) {
-#ifdef FELSIC_KERNELS_CUDA
-    if (rw.d_ptr) { cudaFree(rw.d_ptr); rw.d_ptr = nullptr; }
-#endif
-    rw.bytes.clear();
-  };
-
-  auto run_w = [&](const RawWeight& rw, const float* x, float* y) -> bool {
+  // Batched [T, in_cols] * W[out_rows, in_cols]^T -> [T, out_rows] (1 weight read across all T tokens).
+  auto run_w_batch = [&](const RawWeight& rw, const float* x_all, float* y_all) -> bool {
 #ifdef FELSIC_KERNELS_CUDA
     if (cuda_ok && rw.d_ptr) {
-      const size_t x_bytes = static_cast<size_t>(rw.in_cols) * sizeof(float);
-      const size_t y_bytes = static_cast<size_t>(rw.out_rows) * sizeof(float);
-      if (cudaMemcpy(d_in, x, x_bytes, cudaMemcpyHostToDevice) == cudaSuccess) {
+      const size_t x_bytes = static_cast<size_t>(T) * rw.in_cols * sizeof(float);
+      const size_t y_bytes = static_cast<size_t>(T) * rw.out_rows * sizeof(float);
+      if (cudaMemcpy(d_in, x_all, x_bytes, cudaMemcpyHostToDevice) == cudaSuccess) {
         int rc = -1;
         if (rw.ggml_type == 12u) {
-          rc = kernels::launch_q4k_gemv_f32(reinterpret_cast<const kernels::BlockQ4K*>(rw.d_ptr), d_in, d_out, rw.out_rows, rw.in_cols);
+          rc = kernels::launch_h3_q4k_gemm_f32(
+              reinterpret_cast<const kernels::BlockQ4K*>(rw.d_ptr), d_in, d_out, T, rw.out_rows, rw.in_cols);
         } else if (rw.ggml_type == 14u) {
-          rc = kernels::launch_q6k_gemv_f32(reinterpret_cast<const kernels::BlockQ6K*>(rw.d_ptr), d_in, d_out, rw.out_rows, rw.in_cols);
+          rc = 0;
+          for (uint32_t t = 0; t < T && rc == 0; ++t) {
+            rc = kernels::launch_q6k_gemv_f32(
+                reinterpret_cast<const kernels::BlockQ6K*>(rw.d_ptr),
+                d_in + static_cast<size_t>(t) * rw.in_cols,
+                d_out + static_cast<size_t>(t) * rw.out_rows,
+                rw.out_rows, rw.in_cols);
+          }
         }
-        if (rc == 0 && cudaMemcpy(y, d_out, y_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
+        if (rc == 0 && cudaMemcpy(y_all, d_out, y_bytes, cudaMemcpyDeviceToHost) == cudaSuccess) {
           return true;
         }
+        (void)cudaGetLastError();
+      } else {
+        (void)cudaGetLastError();
       }
     }
 #endif
-    if (rw.ggml_type == 12u) {
-      kernels::q4k_gemv_ref_f32(reinterpret_cast<const kernels::BlockQ4K*>(rw.bytes.data()), x, y, rw.out_rows, rw.in_cols);
-      return true;
+    for (uint32_t t = 0; t < T; ++t) {
+      const float* xt = x_all + static_cast<size_t>(t) * rw.in_cols;
+      float* yt = y_all + static_cast<size_t>(t) * rw.out_rows;
+      if (rw.ggml_type == 12u) {
+        kernels::q4k_gemv_ref_f32(reinterpret_cast<const kernels::BlockQ4K*>(rw.bytes.data()), xt, yt, rw.out_rows, rw.in_cols);
+      } else if (rw.ggml_type == 14u) {
+        kernels::q6k_gemv_ref_f32(reinterpret_cast<const kernels::BlockQ6K*>(rw.bytes.data()), xt, yt, rw.out_rows, rw.in_cols);
+      } else {
+        error = "unsupported_qwen3_linear_type";
+        return false;
+      }
     }
-    if (rw.ggml_type == 14u) {
-      kernels::q6k_gemv_ref_f32(reinterpret_cast<const kernels::BlockQ6K*>(rw.bytes.data()), x, y, rw.out_rows, rw.in_cols);
-      return true;
-    }
-    error = "unsupported_qwen3_linear_type";
-    return false;
+    return true;
   };
 
   const uint32_t group = nq / nkv;
   const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
+  std::vector<float> an, qn, kn, fn;
 
   for (uint32_t l = 0; l < layers; ++l) {
     const std::string p = "blk." + std::to_string(l) + ".";
-    std::vector<float> an, qn, kn, fn;
-    RawWeight wq, wk, wv, wo, wgate, wup, wdown;
-    auto cleanup_layer = [&]() {
-      free_w(wq); free_w(wk); free_w(wv); free_w(wo);
-      free_w(wgate); free_w(wup); free_w(wdown);
-    };
     if (!load_f32(p + "attn_norm.weight", H, an) ||
         !load_f32(p + "attn_q_norm.weight", hd, qn) ||
         !load_f32(p + "attn_k_norm.weight", hd, kn) ||
@@ -349,41 +376,35 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
         !load_w(p + "ffn_gate.weight", FFN, H, wgate) ||
         !load_w(p + "ffn_up.weight", FFN, H, wup) ||
         !load_w(p + "ffn_down.weight", H, FFN, wdown)) {
-      cleanup_layer();
-#ifdef FELSIC_KERNELS_CUDA
-      free_cuda();
-#endif
+      free_all();
       return false;
     }
 
-    // QKV projections + per-head QK RMSNorm + NeoX RoPE
+    // Batched RMSNorm + QKV projections + per-head QK RMSNorm + NeoX RoPE
+    kernels::rmsnorm_ref_f32(hidden.data(), an.data(), norm_all.data(), T, H, cfg.rms_eps);
+    if (!run_w_batch(wq, norm_all.data(), q_all.data()) ||
+        !run_w_batch(wk, norm_all.data(), k_all.data()) ||
+        !run_w_batch(wv, norm_all.data(), v_all.data())) {
+      free_all();
+      return false;
+    }
     for (uint32_t t = 0; t < T; ++t) {
-      kernels::rmsnorm_ref_f32(hidden.data() + static_cast<size_t>(t) * H, an.data(), norm_x.data(), 1, H, cfg.rms_eps);
       float* qt = q_all.data() + static_cast<size_t>(t) * nq * hd;
       float* kt = k_all.data() + static_cast<size_t>(t) * kv_dim;
-      float* vt = v_all.data() + static_cast<size_t>(t) * kv_dim;
-      if (!run_w(wq, norm_x.data(), qt) ||
-          !run_w(wk, norm_x.data(), kt) ||
-          !run_w(wv, norm_x.data(), vt)) {
-        cleanup_layer();
-#ifdef FELSIC_KERNELS_CUDA
-        free_cuda();
-#endif
-        return false;
-      }
       kernels::rmsnorm_ref_f32(qt, qn.data(), qt, nq, hd, cfg.rms_eps);
       kernels::rmsnorm_ref_f32(kt, kn.data(), kt, nkv, hd, cfg.rms_eps);
       apply_rope_neox_f32(qt, nq, hd, t, cfg.rope_freq_base);
       apply_rope_neox_f32(kt, nkv, hd, t, cfg.rope_freq_base);
     }
 
-    // Causal GQA attention + output proj + residual + SwiGLU FFN + residual
+    // Causal GQA attention across all T tokens
     for (uint32_t t = 0; t < T; ++t) {
       const float* qt = q_all.data() + static_cast<size_t>(t) * nq * hd;
+      float* ot = attn_all.data() + static_cast<size_t>(t) * nq * hd;
       for (uint32_t h = 0; h < nq; ++h) {
         const uint32_t kvh = h / group;
         const float* qh = qt + static_cast<size_t>(h) * hd;
-        float* oh = attn_out.data() + static_cast<size_t>(h) * hd;
+        float* oh = ot + static_cast<size_t>(h) * hd;
         float max_s = -1e30f;
         std::vector<float> scores(t + 1u);
         for (uint32_t s = 0; s <= t; ++s) {
@@ -404,38 +425,28 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
         const float inv = 1.0f / sum_e;
         for (uint32_t d = 0; d < hd; ++d) oh[d] *= inv;
       }
-
-      if (!run_w(wo, attn_out.data(), o_out.data())) {
-        cleanup_layer();
-#ifdef FELSIC_KERNELS_CUDA
-        free_cuda();
-#endif
-        return false;
-      }
-      float* ht = hidden.data() + static_cast<size_t>(t) * H;
-      for (uint32_t i = 0; i < H; ++i) ht[i] += o_out[i];
-
-      kernels::rmsnorm_ref_f32(ht, fn.data(), norm_x.data(), 1, H, cfg.rms_eps);
-      if (!run_w(wgate, norm_x.data(), gate.data()) ||
-          !run_w(wup, norm_x.data(), up.data())) {
-        cleanup_layer();
-#ifdef FELSIC_KERNELS_CUDA
-        free_cuda();
-#endif
-        return false;
-      }
-      kernels::swiglu_ref_f32(gate.data(), up.data(), swiglu_out.data(), FFN);
-      if (!run_w(wdown, swiglu_out.data(), down_out.data())) {
-        cleanup_layer();
-#ifdef FELSIC_KERNELS_CUDA
-        free_cuda();
-#endif
-        return false;
-      }
-      for (uint32_t i = 0; i < H; ++i) ht[i] += down_out[i];
     }
 
-    cleanup_layer();
+    // Batched output proj + residual
+    if (!run_w_batch(wo, attn_all.data(), o_all.data())) {
+      free_all();
+      return false;
+    }
+    for (size_t i = 0; i < hidden.size(); ++i) hidden[i] += o_all[i];
+
+    // Batched FFN RMSNorm + SwiGLU + down proj + residual
+    kernels::rmsnorm_ref_f32(hidden.data(), fn.data(), norm_all.data(), T, H, cfg.rms_eps);
+    if (!run_w_batch(wgate, norm_all.data(), gate_all.data()) ||
+        !run_w_batch(wup, norm_all.data(), up_all.data())) {
+      free_all();
+      return false;
+    }
+    kernels::swiglu_ref_f32(gate_all.data(), up_all.data(), swiglu_all.data(), static_cast<uint64_t>(T) * FFN);
+    if (!run_w_batch(wdown, swiglu_all.data(), down_all.data())) {
+      free_all();
+      return false;
+    }
+    for (size_t i = 0; i < hidden.size(); ++i) hidden[i] += down_all[i];
 
     if (l == tap0) {
       for (uint32_t t = 0; t < T; ++t) {
@@ -453,9 +464,7 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
       }
     }
   }
-#ifdef FELSIC_KERNELS_CUDA
-  free_cuda();
-#endif
+  free_all();
   return true;
 }
 

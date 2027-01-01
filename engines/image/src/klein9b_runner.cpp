@@ -157,20 +157,124 @@ bool Klein9BDitRunner::load(std::string& error) {
 #endif
   cuda_resident_ = use_cuda;
 
-  std::vector<uint8_t> raw;
+  // Sort tensors by file offset for strictly sequential NVMe reads.
+  using Entry = decltype(report_.tensors)::mapped_type;
+  std::vector<std::pair<std::string, const Entry*>> ordered;
+  ordered.reserve(report_.tensors.size());
+  size_t max_bytes = 0;
   for (const auto& [name, e] : report_.tensors) {
+    uint64_t ne = 1;
+    for (uint64_t d : e.dims) ne *= d;
+    uint64_t b = 0;
+    if (e.ggml_type == 30u) b = ne * 2ULL;
+    else if (e.ggml_type == 2u && (ne % kernels::kQk40) == 0) b = (ne / kernels::kQk40) * sizeof(kernels::BlockQ4_0);
+    if (b > max_bytes) max_bytes = static_cast<size_t>(b);
+    ordered.emplace_back(name, &e);
+  }
+  std::sort(ordered.begin(), ordered.end(),
+            [](const auto& a, const auto& b) { return a.second->abs_offset < b.second->abs_offset; });
+
+#ifdef FELSIC_KERNELS_CUDA
+  cudaStream_t up_stream = nullptr;
+  uint8_t* pinned[2] = {nullptr, nullptr};
+  cudaEvent_t ev[2] = {nullptr, nullptr};
+  bool use_pinned = false;
+  if (cuda_resident_ && max_bytes > 0) {
+    if (cudaStreamCreateWithFlags(&up_stream, cudaStreamNonBlocking) == cudaSuccess &&
+        cudaHostAlloc(&pinned[0], max_bytes, cudaHostAllocDefault) == cudaSuccess &&
+        cudaHostAlloc(&pinned[1], max_bytes, cudaHostAllocDefault) == cudaSuccess &&
+        cudaEventCreateWithFlags(&ev[0], cudaEventDisableTiming) == cudaSuccess &&
+        cudaEventCreateWithFlags(&ev[1], cudaEventDisableTiming) == cudaSuccess) {
+      use_pinned = true;
+    } else {
+      if (ev[0]) { cudaEventDestroy(ev[0]); ev[0] = nullptr; }
+      if (ev[1]) { cudaEventDestroy(ev[1]); ev[1] = nullptr; }
+      if (pinned[0]) { cudaFreeHost(pinned[0]); pinned[0] = nullptr; }
+      if (pinned[1]) { cudaFreeHost(pinned[1]); pinned[1] = nullptr; }
+      if (up_stream) { cudaStreamDestroy(up_stream); up_stream = nullptr; }
+      (void)cudaGetLastError();
+    }
+  }
+  struct PinnedGuard {
+    uint8_t* (&buf)[2];
+    cudaEvent_t (&events)[2];
+    cudaStream_t& st;
+    ~PinnedGuard() {
+      if (st) { (void)cudaStreamSynchronize(st); (void)cudaStreamDestroy(st); st = nullptr; }
+      if (events[0]) { cudaEventDestroy(events[0]); events[0] = nullptr; }
+      if (events[1]) { cudaEventDestroy(events[1]); events[1] = nullptr; }
+      if (buf[0]) { cudaFreeHost(buf[0]); buf[0] = nullptr; }
+      if (buf[1]) { cudaFreeHost(buf[1]); buf[1] = nullptr; }
+    }
+  } pinned_guard{pinned, ev, up_stream};
+  int pslot = 0;
+  auto abort_load = [&](const std::string& msg) -> bool {
+    if (up_stream) (void)cudaStreamSynchronize(up_stream);
+    release_cache();
+    error = msg;
+    return false;
+  };
+#else
+  auto abort_load = [&](const std::string& msg) -> bool {
+    release_cache();
+    error = msg;
+    return false;
+  };
+#endif
+
+  std::vector<uint8_t> raw;
+  for (const auto& [name, ep] : ordered) {
+    const Entry& e = *ep;
     uint64_t ne = 1;
     for (uint64_t d : e.dims) ne *= d;
     if (e.ggml_type == 30u) { // BF16
       const uint64_t bytes = ne * 2ULL;
+#ifdef FELSIC_KERNELS_CUDA
+      if (cuda_resident_) {
+        uint8_t* dst = nullptr;
+        if (use_pinned) {
+          // Only wait for THIS slot's previous async upload; the other slot overlaps with disk read.
+          (void)cudaEventSynchronize(ev[pslot]);
+          dst = pinned[pslot];
+        } else {
+          raw.resize(static_cast<size_t>(bytes));
+          dst = raw.data();
+        }
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(e.abs_offset), std::ios::beg);
+        f.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(bytes));
+        if (static_cast<uint64_t>(f.gcount()) != bytes) {
+          return abort_load("short_read_bf16:" + name);
+        }
+        void* d_b = nullptr;
+        if (cudaMalloc(&d_b, static_cast<size_t>(bytes)) == cudaSuccess &&
+            (use_pinned ? cudaMemcpyAsync(d_b, dst, static_cast<size_t>(bytes), cudaMemcpyHostToDevice, up_stream)
+                        : cudaMemcpy(d_b, dst, static_cast<size_t>(bytes), cudaMemcpyHostToDevice)) == cudaSuccess) {
+          try {
+            bf16_u16_dev_cache_.emplace(name, d_b);
+          } catch (...) {
+            if (use_pinned) (void)cudaStreamSynchronize(up_stream);
+            cudaFree(d_b);
+            throw;
+          }
+          if (use_pinned) {
+            (void)cudaEventRecord(ev[pslot], up_stream);
+            pslot ^= 1;
+          }
+          continue;
+        }
+        if (use_pinned) (void)cudaStreamSynchronize(up_stream);
+        if (d_b) cudaFree(d_b);
+        (void)cudaGetLastError();
+        return abort_load("cuda_bf16_upload_failed:" + name);
+      }
+#endif
       raw.resize(static_cast<size_t>(bytes));
       f.clear();
       f.seekg(static_cast<std::streamoff>(e.abs_offset), std::ios::beg);
       f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(bytes));
       if (static_cast<uint64_t>(f.gcount()) != bytes) {
-        release_cache();
-        error = "short_read_bf16:" + name;
-        return false;
+        return abort_load("short_read_bf16:" + name);
       }
       if (e.dims.size() == 1) {
         std::vector<uint16_t> u16(static_cast<size_t>(ne));
@@ -182,54 +286,58 @@ bool Klein9BDitRunner::load(std::string& error) {
         for (uint64_t i = 0; i < ne; ++i) f32[static_cast<size_t>(i)] = bf16_to_f32_scalar(src[i]);
         bf16_cache_[name] = std::move(f32);
       }
-#ifdef FELSIC_KERNELS_CUDA
-      if (cuda_resident_) {
-        void* d_b = nullptr;
-        if (cudaMalloc(&d_b, static_cast<size_t>(bytes)) == cudaSuccess &&
-            cudaMemcpy(d_b, raw.data(), static_cast<size_t>(bytes), cudaMemcpyHostToDevice) == cudaSuccess) {
-          try {
-            bf16_u16_dev_cache_.emplace(name, d_b);
-          } catch (...) {
-            cudaFree(d_b);
-            throw;
-          }
-        } else {
-          if (d_b) cudaFree(d_b);
-          (void)cudaGetLastError();
-          release_cache();
-          error = "cuda_bf16_upload_failed:" + name;
-          return false;
-        }
-      }
-#endif
     } else if (e.ggml_type == 2u) { // Q4_0
       if ((ne % kernels::kQk40) != 0) {
-        release_cache();
-        error = "bad_q40_ne:" + name;
-        return false;
+        return abort_load("bad_q40_ne:" + name);
       }
       const uint64_t bytes = (ne / kernels::kQk40) * sizeof(kernels::BlockQ4_0);
+#ifdef FELSIC_KERNELS_CUDA
+      if (cuda_resident_) {
+        uint8_t* dst = nullptr;
+        if (use_pinned) {
+          // Only wait for THIS slot's previous async upload; the other slot overlaps with disk read.
+          (void)cudaEventSynchronize(ev[pslot]);
+          dst = pinned[pslot];
+        } else {
+          raw.resize(static_cast<size_t>(bytes));
+          dst = raw.data();
+        }
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(e.abs_offset), std::ios::beg);
+        f.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(bytes));
+        if (static_cast<uint64_t>(f.gcount()) != bytes) {
+          return abort_load("short_read_q40:" + name);
+        }
+        void* d_w = nullptr;
+        if (cudaMalloc(&d_w, static_cast<size_t>(bytes)) == cudaSuccess &&
+            (use_pinned ? cudaMemcpyAsync(d_w, dst, static_cast<size_t>(bytes), cudaMemcpyHostToDevice, up_stream)
+                        : cudaMemcpy(d_w, dst, static_cast<size_t>(bytes), cudaMemcpyHostToDevice)) == cudaSuccess) {
+          try {
+            q40_dev_cache_.emplace(name, d_w);
+          } catch (...) {
+            if (use_pinned) (void)cudaStreamSynchronize(up_stream);
+            cudaFree(d_w);
+            throw;
+          }
+          if (use_pinned) {
+            (void)cudaEventRecord(ev[pslot], up_stream);
+            pslot ^= 1;
+          }
+          continue;
+        }
+        if (use_pinned) (void)cudaStreamSynchronize(up_stream);
+        if (d_w) cudaFree(d_w);
+        (void)cudaGetLastError();
+        return abort_load("cuda_q40_upload_failed:" + name);
+      }
+#endif
       raw.resize(static_cast<size_t>(bytes));
       f.clear();
       f.seekg(static_cast<std::streamoff>(e.abs_offset), std::ios::beg);
       f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(bytes));
       if (static_cast<uint64_t>(f.gcount()) != bytes) {
-        release_cache();
-        error = "short_read_q40:" + name;
-        return false;
+        return abort_load("short_read_q40:" + name);
       }
-#ifdef FELSIC_KERNELS_CUDA
-      if (cuda_resident_) {
-        void* d_w = nullptr;
-        if (cudaMalloc(&d_w, static_cast<size_t>(bytes)) == cudaSuccess &&
-            cudaMemcpy(d_w, raw.data(), static_cast<size_t>(bytes), cudaMemcpyHostToDevice) == cudaSuccess) {
-          q40_dev_cache_[name] = d_w;
-          continue;
-        }
-        if (d_w) cudaFree(d_w);
-        cuda_resident_ = false;
-      }
-#endif
       q40_host_cache_[name] = raw;
     }
   }
