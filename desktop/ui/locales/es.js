@@ -90,5 +90,12 @@ window.FELSIC_LOCALES.es = {
     profile_stop_btn: 'Detener',
     profile_starting: 'Iniciando…',
     profile_active: 'Activo',
-    profile_error: 'No se pudo iniciar el perfil.'
+    profile_error: 'No se pudo iniciar el perfil.',
+    prog_queued: 'Iniciando…',
+    prog_encoding: 'Leyendo tu prompt…',
+    prog_step: 'Paso',
+    prog_decoding_img: 'Finalizando la imagen…',
+    prog_decoding_vid: 'Decodificando fotogramas…',
+    prog_decoding_aud: 'Generando audio estéreo…',
+    prog_muxing: 'Guardando MP4…'
 };

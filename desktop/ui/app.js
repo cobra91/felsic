@@ -397,6 +397,51 @@ function renderMediaResultCard(card, fullUrl, isVideo, mdl, elapsedMs, gpuIndex)
   card.appendChild(metaRow);
 }
 
+function formatJobProgress(msg, isVideo) {
+  const m = typeof msg === 'string' ? msg : '';
+  if (m === 'encoding_prompt') return { label: i18n('prog_encoding'), pct: 10 };
+  const sm = m.match(/^step_(\d+)_of_(\d+)$/);
+  if (sm) {
+    const cur = parseInt(sm[1], 10);
+    const tot = Math.max(1, parseInt(sm[2], 10));
+    const span = isVideo ? 65 : 70;
+    const pct = Math.min(82, Math.round(15 + ((cur - 1) / tot) * span));
+    return { label: `${i18n('prog_step')} ${cur}/${tot}…`, pct };
+  }
+  if (m === 'decoding_image') return { label: i18n('prog_decoding_img'), pct: 88 };
+  if (m === 'decoding_video') return { label: i18n('prog_decoding_vid'), pct: 82 };
+  if (m === 'decoding_audio') return { label: i18n('prog_decoding_aud'), pct: 92 };
+  if (m === 'muxing_video') return { label: i18n('prog_muxing'), pct: 97 };
+  if (m.startsWith('generating_')) return { label: i18n('prog_queued'), pct: 6 };
+  return { label: i18n(isVideo ? 'creating_vid' : 'creating_img'), pct: 4 };
+}
+
+function buildLoadingCardHtml(label, pct) {
+  const safePct = Math.max(2, Math.min(100, Number(pct) || 4));
+  return `<div class="media-loading" role="status" aria-live="polite">
+    <div class="media-progress-row">
+      <span class="media-progress-label">${escapeHtml(label)}</span>
+      <span class="media-progress-pct">${safePct}%</span>
+    </div>
+    <div class="media-progress-track"><div class="media-progress-fill" style="width:${safePct}%"></div></div>
+  </div>`;
+}
+
+function updateLoadingCard(card, msg, isVideo) {
+  if (!card || !card.isConnected) return;
+  const info = formatJobProgress(msg, isVideo);
+  const lbl = card.querySelector('.media-progress-label');
+  const pctEl = card.querySelector('.media-progress-pct');
+  const fill = card.querySelector('.media-progress-fill');
+  if (lbl && pctEl && fill) {
+    lbl.textContent = info.label;
+    pctEl.textContent = `${info.pct}%`;
+    fill.style.width = `${info.pct}%`;
+  } else {
+    card.innerHTML = buildLoadingCardHtml(info.label, info.pct);
+  }
+}
+
 function pollMediaJob(session, record, card, isVideo, mdl) {
   const jobId = record.job_id;
   if (!jobId) return;
@@ -407,14 +452,16 @@ function pollMediaJob(session, record, card, isVideo, mdl) {
   const stream = document.getElementById('stream');
   let pollFailures = 0;
   const maxPollFailures = 10;
-  const intervalMs = isVideo ? 1200 : 850;
+  const intervalMs = isVideo ? 700 : 450;
   const timer = setInterval(async () => {
     try {
       const jr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(jobId));
       if (!jr.ok) throw new Error('HTTP ' + jr.status);
       const j = await jr.json();
       pollFailures = 0;
-      if (j.status === 'completed') {
+      if (j.status === 'queued' || j.status === 'running') {
+        updateLoadingCard(card, j.message, isVideo);
+      } else if (j.status === 'completed') {
         clearInterval(timer);
         if (activeJobTimers.get(jobId) === timer) activeJobTimers.delete(jobId);
         record.output_url = j.output_url;
@@ -562,7 +609,7 @@ function openSession(id) {
       const isVid = t.kind === 'video';
       const card = document.createElement('div');
       card.className = 'media-card';
-      card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n(isVid ? 'creating_vid' : 'creating_img'))}</span></div>`;
+      card.innerHTML = buildLoadingCardHtml(i18n(isVid ? 'creating_vid' : 'creating_img'), 4);
       el.appendChild(card);
       pollMediaJob(s, t, card, isVid, t.model || (isVid ? 'h3-video' : 'klein-9b'));
       rendered = true;
@@ -731,7 +778,7 @@ async function runImageTurn(session, turnEl, prompt) {
 
   const card = document.createElement('div');
   card.className = 'media-card';
-  card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n('creating_img'))}</span></div>`;
+  card.innerHTML = buildLoadingCardHtml(i18n('creating_img'), 4);
   turnEl.appendChild(card);
 
   const defaultSteps = mdl === 'h3-image' ? 6 : 4;
@@ -786,7 +833,7 @@ async function runVideoTurn(session, turnEl, prompt) {
 
   const card = document.createElement('div');
   card.className = 'media-card';
-  card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n('creating_vid'))}</span></div>`;
+  card.innerHTML = buildLoadingCardHtml(i18n('creating_vid'), 4);
   turnEl.appendChild(card);
 
   const rawSteps = parseInt(document.getElementById('optSteps').value, 10);
@@ -1121,7 +1168,17 @@ async function refreshStrataProfiles(activeProfileId) {
   } catch (e) {}
 }
 
+let strataLaunchPoll = null;
+
+function clearStrataLaunchPoll() {
+  if (strataLaunchPoll !== null) {
+    clearTimeout(strataLaunchPoll);
+    strataLaunchPoll = null;
+  }
+}
+
 async function launchStrataProfile(profileId, btn, msg) {
+  clearStrataLaunchPoll();
   if (btn) btn.disabled = true;
   if (msg) msg.textContent = i18n('profile_starting');
   try {
@@ -1132,6 +1189,29 @@ async function launchStrataProfile(profileId, btn, msg) {
     });
     if (r.status === 202 || r.ok) {
       await refreshModels();
+      // Poll briefly with chained setTimeout until Strata HTTP endpoint answers on managed port.
+      let tries = 0;
+      const pollOnce = async () => {
+        tries += 1;
+        try {
+          const mr = await fetch(API_BASE + '/v1/models');
+          if (mr.ok) {
+            const md = await mr.json();
+            const se = Array.isArray(md.data) ? md.data.find(x => x && x.id === 'strata-llm') : null;
+            if (se && se.status === 'attached') {
+              strataLaunchPoll = null;
+              await refreshModels();
+              return;
+            }
+          }
+        } catch (e) {}
+        if (tries < 30 && strataLaunchPoll !== null) {
+          strataLaunchPoll = setTimeout(pollOnce, 2000);
+        } else {
+          strataLaunchPoll = null;
+        }
+      };
+      strataLaunchPoll = setTimeout(pollOnce, 2000);
     } else if (msg) {
       let detail = '';
       try {
@@ -1148,6 +1228,7 @@ async function launchStrataProfile(profileId, btn, msg) {
 }
 
 async function stopStrataProfile(btn, msg) {
+  clearStrataLaunchPoll();
   if (btn) btn.disabled = true;
   try {
     const r = await fetch(API_BASE + '/v1/strata/stop', { method: 'POST' });

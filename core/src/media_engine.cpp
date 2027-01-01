@@ -384,6 +384,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       };
 
       do {
+        sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
         image::Qwen3TextEncoderLoader te_loader;
         if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
         const std::string wrapped = "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n";
@@ -416,6 +417,8 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         std::vector<float> vvel, avel;
         bool step_ok = true;
         for (int s = 0; s < task.steps; ++s) {
+          sched_.update_job(task.job_id, JobStatus::Running,
+                            "step_" + std::to_string(s + 1) + "_of_" + std::to_string(task.steps));
           const float lc = 1.0f - static_cast<float>(s) / static_cast<float>(task.steps);
           const float ln = 1.0f - static_cast<float>(s + 1) / static_cast<float>(task.steps);
           const float sv_c = h3_shift(lc, 12.0f), sv_n = h3_shift(ln, 12.0f);
@@ -432,6 +435,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         }
         dit.release_cache();
         if (!step_ok) break;
+        sched_.update_job(task.job_id, JobStatus::Running, "decoding_video");
 
         const uint32_t lat_h = ph * 2u, lat_w = pw * 2u;
         const uint32_t out_h = lat_h * 16u, out_w = lat_w * 16u;
@@ -593,6 +597,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         }
         bool has_wav = false;
         if (with_audio) {
+          sched_.update_job(task.job_id, JobStatus::Running, "decoding_audio");
           std::vector<float> wav_l, wav_r;
           if (!video::decode_h3_audio_vae_f32(cfg_.h3_audio_vae_path, alat.data(), aud_t, wav_l, wav_r, err)) {
             break;
@@ -615,6 +620,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         ff_args.insert(ff_args.end(), {"-c:v", "libx264", "-pix_fmt", "yuv420p"});
         if (has_wav) ff_args.insert(ff_args.end(), {"-c:a", "aac", "-shortest"});
         ff_args.push_back(out_path.string());
+        sched_.update_job(task.job_id, JobStatus::Running, "muxing_video");
         const int rc = run_ffmpeg(ff_args);
         if (rc != 0) { err = "ffmpeg_mux_failed:" + std::to_string(rc); break; }
         ok = true;
@@ -671,6 +677,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     const uint32_t vid_tokens = ph * pw;
 
     do {
+      sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
       image::Qwen3TextEncoderLoader te_loader;
       if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
       const std::string wrapped = "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n";
@@ -694,6 +701,8 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       std::vector<float> vel;
       bool step_ok = true;
       for (int s = 0; s < task.steps; ++s) {
+        sched_.update_job(task.job_id, JobStatus::Running,
+                          "step_" + std::to_string(s + 1) + "_of_" + std::to_string(task.steps));
         const float lc = 1.0f - static_cast<float>(s) / static_cast<float>(task.steps);
         const float ln = 1.0f - static_cast<float>(s + 1) / static_cast<float>(task.steps);
         const float sc = use_pdd_grid ? kH3ImagePddSigmas[s] : h3_shift(lc, 12.0f);
@@ -718,6 +727,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       }
       dit.release_cache();
       if (!step_ok) break;
+      sched_.update_job(task.job_id, JobStatus::Running, "decoding_image");
 
       const uint32_t lat_h = ph * 2u, lat_w = pw * 2u;
       const uint32_t img_h = lat_h * 16u, img_w = lat_w * 16u;
@@ -888,6 +898,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     const uint32_t img_len = ph * pw;
 
     // 1. Qwen3 prompt conditioning (full 36 layers, Flux.2 Klein 9B chat template)
+    sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
     image::Qwen3TextEncoderLoader qwen_loader;
     if (!qwen_loader.load_gguf(cfg_.klein_te_path, err)) break;
     const std::string wrapped =
@@ -915,6 +926,8 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     std::vector<float> v_pred;
     bool step_ok = true;
     for (size_t s = 0; s + 1 < sigmas.size(); ++s) {
+      sched_.update_job(task.job_id, JobStatus::Running,
+                        "step_" + std::to_string(s + 1) + "_of_" + std::to_string(sigmas.size() - 1));
       if (!dit.predict_velocity_f32(patches.data(), img_len, cond.data(), static_cast<uint32_t>(ids.size()),
                                     sigmas[s], v_pred, err, 0, 0, ph, pw)) {
         step_ok = false;
@@ -930,6 +943,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     }
     dit.release_cache();
     if (!step_ok) break;
+    sched_.update_job(task.job_id, JobStatus::Running, "decoding_image");
 
     // 3. Flux.2 BN denormalization + unpatchify + VAE decode + PNG write
     std::vector<float> bn_mean, bn_std;

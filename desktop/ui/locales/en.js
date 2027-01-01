@@ -90,5 +90,12 @@ window.FELSIC_LOCALES.en = {
     profile_stop_btn: 'Stop',
     profile_starting: 'Starting…',
     profile_active: 'Active',
-    profile_error: 'Could not launch profile.'
+    profile_error: 'Could not launch profile.',
+    prog_queued: 'Starting…',
+    prog_encoding: 'Reading your prompt…',
+    prog_step: 'Step',
+    prog_decoding_img: 'Finalizing image…',
+    prog_decoding_vid: 'Decoding video frames…',
+    prog_decoding_aud: 'Generating stereo audio…',
+    prog_muxing: 'Saving MP4…'
 };
