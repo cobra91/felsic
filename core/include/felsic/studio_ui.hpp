@@ -1226,7 +1226,7 @@ function applyLanguage(lang) {
   updateGpuModeButtons();
   renderHistory();
   if (typeof activeView !== 'undefined' && activeView === 'models') refreshModels();
-  setTaskMode(taskMode);
+  setTaskMode(taskMode, false);
 }
 
 let taskMode = 'image';
@@ -1716,7 +1716,20 @@ function updateModelSub() {
   }
 }
 
-function setTaskMode(m) {
+function applyImageModelDefaults() {
+  const isH3 = selectedImageModel === 'h3-image';
+  const optSteps = document.getElementById('optSteps');
+  if (optSteps) optSteps.value = isH3 ? '6' : '4';
+  const def = isH3 ? 1024 : 512;
+  const presetSel = document.getElementById('presetSelect');
+  const optW = document.getElementById('optW');
+  const optH = document.getElementById('optH');
+  if (presetSel) presetSel.value = def + 'x' + def;
+  if (optW) optW.value = String(def);
+  if (optH) optH.value = String(def);
+}
+
+function setTaskMode(m, applyDefaults = true) {
   taskMode = m;
   const isImg = m === 'image';
   const isVid = m === 'video';
@@ -1728,10 +1741,19 @@ function setTaskMode(m) {
   document.getElementById('presetSelect').classList.toggle('hidden', isChat);
   const imSw = document.getElementById('imageModelSwitch');
   const mTitle = document.getElementById('modelTitle');
-  const optSteps = document.getElementById('optSteps');
-  if (optSteps) {
-    if (isImg) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
-    else if (isVid) optSteps.value = '8';
+  if (applyDefaults) {
+    if (isImg) {
+      applyImageModelDefaults();
+    } else if (isVid) {
+      const optSteps = document.getElementById('optSteps');
+      const presetSel = document.getElementById('presetSelect');
+      const optW = document.getElementById('optW');
+      const optH = document.getElementById('optH');
+      if (optSteps) optSteps.value = '8';
+      if (presetSel && presetSel.value === '1024x1024') presetSel.value = '512x512';
+      if (optW && optW.value === '1024') optW.value = '512';
+      if (optH && optH.value === '1024') optH.value = '512';
+    }
   }
   if (imSw) {
     imSw.classList.toggle('hidden', !isImg);
@@ -2528,8 +2550,7 @@ function bindEvents() {
       if (next !== 'klein-9b' && next !== 'h3-image') return;
       selectedImageModel = next;
       try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
-      const optSteps = document.getElementById('optSteps');
-      if (optSteps) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
+      applyImageModelDefaults();
       document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(b => {
         const act = b.dataset.imgModel === selectedImageModel;
         b.classList.toggle('active', act);
