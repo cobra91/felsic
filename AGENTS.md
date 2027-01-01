@@ -7,6 +7,7 @@ Single source of truth for any AI agent or contributor working on **Felsic** (`c
   - `core/`, `engines/`, `desktop/`, `docs/`, `tools/`, root CMake: **`AGPL-3.0-only` + Section 7(b) Attribution + Kernel Linking Exception** ([LICENSE](LICENSE)).
   - `kernels/`: **`Source-Available — All Rights Reserved`** ([LICENSE-KERNELS](LICENSE-KERNELS)).
     - **ALL new original custom CUDA kernels** (`Klein 9B`, `H3`, etc.) MUST live in `kernels/`, never inside `third_party/strata/`.
+    - **Reference reading vs. raw copy-paste**: reading MIT/open-source references (`third_party/strata/`, `ggml`, `llama.cpp`, etc.) to verify exact math specs, tensor layouts, or binary quantization formats (e.g. `IQ2_XXS`, `Q2_K`, RoPE conventions) is **allowed and encouraged** — **never raw copy-paste** external source code into `kernels/`. Re-implement cleanly from the verified specification inside `kernels/`.
   - `third_party/strata/`: **`MIT`** (upstream Strata by `Niko1221` and contributors — preserve [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [NOTICE](NOTICE)).
 - **Mandatory file headers** on every new source file:
   - In `core/`, `engines/`, `desktop/`:
