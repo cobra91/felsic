@@ -829,8 +829,98 @@ async function refreshModels() {
     if (connectBtn) {
       connectBtn.addEventListener('click', connectStrata);
     }
+    refreshStrataProfiles(strataAdapter.active_profile || '');
     refreshCatalog();
   } catch (e) {}
+}
+
+async function refreshStrataProfiles(activeProfileId) {
+  const heading = document.getElementById('profilesHeading');
+  const grid = document.getElementById('profilesGrid');
+  if (!grid || !heading) return;
+  try {
+    const r = await fetch(API_BASE + '/v1/strata/profiles');
+    if (!r.ok) return;
+    const data = await r.json();
+    const list = Array.isArray(data.profiles) ? data.profiles : [];
+    if (!list.length) {
+      heading.classList.add('hidden');
+      grid.innerHTML = '';
+      return;
+    }
+    heading.textContent = i18n('profiles_title');
+    heading.classList.remove('hidden');
+    grid.innerHTML = list.map(p => {
+      const isActive = (activeProfileId && p.id === activeProfileId);
+      const tags = [];
+      if (p.has_vision) tags.push('Vision');
+      if (p.has_mtp) tags.push('MTP');
+      if (p.has_dflash) tags.push('DFlash');
+      const sub = [p.id].concat(tags).join(' · ');
+      const btnTxt = isActive ? i18n('profile_stop_btn') : i18n('profile_load_btn');
+      const btnCls = isActive ? 'pill-btn' : 'pill-btn active';
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <h3>${escapeHtml(p.shape_title || p.id)}</h3>
+          ${isActive ? `<span class="badge completed">${escapeHtml(i18n('profile_active'))}</span>` : ''}
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${escapeHtml(sub)}</div>
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+          <button type="button" class="${btnCls}" data-profile-id="${escapeHtml(p.id)}" data-profile-active="${isActive ? '1' : '0'}">${escapeHtml(btnTxt)}</button>
+          <span class="profile-msg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+      </div>`;
+    }).join('');
+    grid.querySelectorAll('button[data-profile-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-profile-id') || '';
+        const isAct = btn.getAttribute('data-profile-active') === '1';
+        const msg = btn.parentElement ? btn.parentElement.querySelector('.profile-msg') : null;
+        if (isAct) {
+          stopStrataProfile(btn, msg);
+        } else {
+          launchStrataProfile(pid, btn, msg);
+        }
+      });
+    });
+  } catch (e) {}
+}
+
+async function launchStrataProfile(profileId, btn, msg) {
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = i18n('profile_starting');
+  try {
+    const r = await fetch(API_BASE + '/v1/strata/launch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ profile_id: profileId })
+    });
+    if (r.status === 202 || r.ok) {
+      await refreshModels();
+    } else if (msg) {
+      msg.textContent = i18n('profile_error');
+    }
+  } catch (e) {
+    if (msg) msg.textContent = i18n('profile_error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function stopStrataProfile(btn, msg) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(API_BASE + '/v1/strata/stop', { method: 'POST' });
+    if (r.ok) {
+      await refreshModels();
+    } else if (msg) {
+      msg.textContent = i18n('profile_error');
+    }
+  } catch (e) {
+    if (msg) msg.textContent = i18n('profile_error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function refreshCatalog() {

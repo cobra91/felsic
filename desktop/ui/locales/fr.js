@@ -72,5 +72,11 @@ window.FELSIC_LOCALES.fr = {
     attach_too_large: 'Image trop lourde (max 1 Mo).',
     attach_bad_type: 'Format d’image non supporté (PNG, JPEG, WebP).',
     thinking: 'Réflexion…',
-    start_err: 'Impossible de démarrer la génération.'
+    start_err: 'Impossible de démarrer la génération.',
+    profiles_title: 'Profils Chat installés',
+    profile_load_btn: 'Charger',
+    profile_stop_btn: 'Arrêter',
+    profile_starting: 'Démarrage…',
+    profile_active: 'Actif',
+    profile_error: 'Impossible de lancer ce profil.'
 };

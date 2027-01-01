@@ -72,5 +72,11 @@ window.FELSIC_LOCALES.es = {
     attach_too_large: 'Imagen demasiado grande (máx. 1 MB).',
     attach_bad_type: 'Formato no soportado (PNG, JPEG, WebP).',
     thinking: 'Pensando…',
-    start_err: 'No se pudo iniciar la generación.'
+    start_err: 'No se pudo iniciar la generación.',
+    profiles_title: 'Perfiles de Chat instalados',
+    profile_load_btn: 'Cargar',
+    profile_stop_btn: 'Detener',
+    profile_starting: 'Iniciando…',
+    profile_active: 'Activo',
+    profile_error: 'No se pudo iniciar el perfil.'
 };

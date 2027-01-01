@@ -72,5 +72,11 @@ window.FELSIC_LOCALES.en = {
     attach_too_large: 'Image too large (max 1 MB).',
     attach_bad_type: 'Unsupported image type (PNG, JPEG, WebP).',
     thinking: 'Thinking…',
-    start_err: 'Could not start generation.'
+    start_err: 'Could not start generation.',
+    profiles_title: 'Installed Chat Profiles',
+    profile_load_btn: 'Load',
+    profile_stop_btn: 'Stop',
+    profile_starting: 'Starting…',
+    profile_active: 'Active',
+    profile_error: 'Could not launch profile.'
 };
