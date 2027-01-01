@@ -45,6 +45,30 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
                                           uint32_t inter,
                                           void* stream = nullptr) noexcept;
 
+// Indirect-pointer variants for mono-GPU zero-copy MoE (reads per-expert device pointers from
+// d_gate_ptrs[k] / d_up_ptrs[k] / d_down_ptrs[k] produced by mono_moe_route_split_kernel).
+// 100% CUDA-Graph capturable, zero host sync, supports Q8_0 / Q4_K / IQ3_S / IQ4_XS.
+int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
+                                                         const uint8_t* const* d_gate_ptrs,
+                                                         uint32_t up_type,
+                                                         const uint8_t* const* d_up_ptrs,
+                                                         uint32_t top_k,
+                                                         const float* d_x,
+                                                         float* d_act,
+                                                         uint32_t hidden,
+                                                         uint32_t inter,
+                                                         void* stream = nullptr) noexcept;
+
+int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
+                                                   const uint8_t* const* d_down_ptrs,
+                                                   const float* d_topk_w,
+                                                   uint32_t top_k,
+                                                   const float* d_act,
+                                                   float* d_out,
+                                                   uint32_t hidden,
+                                                   uint32_t inter,
+                                                   void* stream = nullptr) noexcept;
+
 // Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               const float* d_x,

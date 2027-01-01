@@ -267,6 +267,90 @@ __global__ void qwen4_grouped_moe_down_sum_kernel(uint32_t down_type,
   }
 }
 
+template <int kWarpsPerBlock>
+__global__ void qwen4_grouped_moe_gate_up_swiglu_indirect_kernel(uint32_t gate_type,
+                                                                 const uint8_t* const* __restrict__ gate_ptrs,
+                                                                 uint64_t gate_row_bytes,
+                                                                 uint32_t up_type,
+                                                                 const uint8_t* const* __restrict__ up_ptrs,
+                                                                 uint64_t up_row_bytes,
+                                                                 const float* __restrict__ x,
+                                                                 float* __restrict__ act,
+                                                                 uint32_t hidden,
+                                                                 uint32_t inter) {
+  extern __shared__ float s_x[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t nthreads = kWarpsPerBlock * 32u;
+
+  const uint32_t h4 = hidden >> 2;
+  const float4* x4 = reinterpret_cast<const float4*>(x);
+  float4* sx4 = reinterpret_cast<float4*>(s_x);
+  for (uint32_t i = tid; i < h4; i += nthreads) {
+    sx4[i] = x4[i];
+  }
+  __syncthreads();
+
+  const uint32_t k = blockIdx.y;
+  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
+  if (row >= inter) return;
+
+  const uint8_t* g_base = gate_ptrs[k];
+  const uint8_t* u_base = up_ptrs[k];
+  if (!g_base || !u_base) return;
+  const uint8_t* g_row = g_base + static_cast<size_t>(row) * gate_row_bytes;
+  const uint8_t* u_row = u_base + static_cast<size_t>(row) * up_row_bytes;
+
+  const float gv = dot_quant_row_smem(gate_type, g_row, s_x, hidden, lane);
+  const float uv = dot_quant_row_smem(up_type, u_row, s_x, hidden, lane);
+  if (lane == 0) {
+    act[static_cast<size_t>(k) * inter + row] = silu_d(gv) * uv;
+  }
+}
+
+template <int kWarpsPerBlock>
+__global__ void qwen4_grouped_moe_down_sum_indirect_kernel(uint32_t down_type,
+                                                           const uint8_t* const* __restrict__ down_ptrs,
+                                                           uint64_t down_row_bytes,
+                                                           const float* __restrict__ topk_w,
+                                                           uint32_t top_k,
+                                                           const float* __restrict__ act,
+                                                           float* __restrict__ out,
+                                                           uint32_t hidden,
+                                                           uint32_t inter) {
+  extern __shared__ float s_act[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t nthreads = kWarpsPerBlock * 32u;
+
+  const uint32_t total4 = (top_k * inter) >> 2;
+  const float4* a4 = reinterpret_cast<const float4*>(act);
+  float4* sa4 = reinterpret_cast<float4*>(s_act);
+  for (uint32_t i = tid; i < total4; i += nthreads) {
+    sa4[i] = a4[i];
+  }
+  __syncthreads();
+
+  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
+  if (row >= hidden) return;
+
+  float total = 0.0f;
+  for (uint32_t k = 0; k < top_k; ++k) {
+    const uint8_t* d_base = down_ptrs[k];
+    if (!d_base) continue;
+    const uint8_t* d_row = d_base + static_cast<size_t>(row) * down_row_bytes;
+    const float dv = dot_quant_row_smem(down_type, d_row, s_act + static_cast<size_t>(k) * inter, inter, lane);
+    if (lane == 0) {
+      total = fmaf(topk_w[k], dv, total);
+    }
+  }
+  if (lane == 0) {
+    out[row] = total;
+  }
+}
+
 // Fast SMEM-cached Q8_0 GEMV (8 warps / block, 2 rows / warp = 16 rows / block, x in SMEM).
 template <int kWarpsPerBlock>
 __global__ void q8_0_gemv_fast_kernel(const uint8_t* __restrict__ w,
@@ -617,6 +701,62 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
   qwen4_grouped_moe_down_sum_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
       down_type, d_down_base, down_expert_bytes, drb,
       d_topk_idx, d_topk_w, num_experts, top_k, d_act, d_out, hidden, inter);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
+                                                         const uint8_t* const* d_gate_ptrs,
+                                                         uint32_t up_type,
+                                                         const uint8_t* const* d_up_ptrs,
+                                                         uint32_t top_k,
+                                                         const float* d_x,
+                                                         float* d_act,
+                                                         uint32_t hidden,
+                                                         uint32_t inter,
+                                                         void* stream) noexcept {
+  if (!d_gate_ptrs || !d_up_ptrs || !d_x || !d_act ||
+      top_k == 0 || hidden == 0 || inter == 0 || (hidden & 3u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_x) & 15u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint64_t grb = moe_row_bytes(gate_type, hidden);
+  const uint64_t urb = moe_row_bytes(up_type, hidden);
+  if (grb == 0 || urb == 0) return static_cast<int>(cudaErrorInvalidValue);
+
+  constexpr int kWarps = 8;
+  const size_t smem = static_cast<size_t>(hidden) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  const dim3 grid((inter + kWarps - 1u) / kWarps, top_k);
+  const dim3 block(kWarps * 32u);
+  qwen4_grouped_moe_gate_up_swiglu_indirect_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
+                                                   const uint8_t* const* d_down_ptrs,
+                                                   const float* d_topk_w,
+                                                   uint32_t top_k,
+                                                   const float* d_act,
+                                                   float* d_out,
+                                                   uint32_t hidden,
+                                                   uint32_t inter,
+                                                   void* stream) noexcept {
+  if (!d_down_ptrs || !d_topk_w || !d_act || !d_out ||
+      top_k == 0 || hidden == 0 || inter == 0 || (inter & 3u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_act) & 15u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint64_t drb = moe_row_bytes(down_type, inter);
+  if (drb == 0) return static_cast<int>(cudaErrorInvalidValue);
+
+  constexpr int kWarps = 8;
+  const size_t smem = static_cast<size_t>(top_k) * static_cast<size_t>(inter) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  const dim3 grid((hidden + kWarps - 1u) / kWarps);
+  const dim3 block(kWarps * 32u);
+  qwen4_grouped_moe_down_sum_indirect_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      down_type, d_down_ptrs, drb, d_topk_w, top_k, d_act, d_out, hidden, inter);
   return static_cast<int>(cudaGetLastError());
 }
 
