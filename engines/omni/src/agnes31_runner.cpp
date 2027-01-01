@@ -349,9 +349,15 @@ struct Agnes31Runner::Impl {
   uint8_t* d_exp_stage[3] = {nullptr, nullptr, nullptr};
   uint64_t exp_stage_bytes[3] = {0, 0, 0};
 
-  // Bounded LRU cache for routed experts on GPU
+  // Bounded LRU cache for routed experts on GPU (Track C: contiguous arena + zero cudaFree + async prefetch)
+  uint8_t* d_lru_arena = nullptr;
+  uint64_t lru_slot_bytes = 0;
+  uint32_t lru_slot_count = 0;
+  uint32_t lru_next_alloc = 0;
   std::list<ExpertKey> lru_list;
   std::unordered_map<ExpertKey, ExpertCacheEntry, ExpertKeyHash> lru_map;
+  cudaStream_t prefetch_stream = nullptr;
+  cudaEvent_t miss_events[8] = {nullptr};
   uint64_t cache_hits = 0;
   uint64_t cache_misses = 0;
   double accum_gpu0_ms = 0.0;
@@ -471,63 +477,70 @@ struct Agnes31Runner::Impl {
     return true;
   }
 
-  const uint8_t* fetch_expert(uint32_t layer, uint32_t expert, uint8_t kind, const HostExperts& he) {
+  // Track C: O(1) contiguous LRU arena slot acquisition (ZERO cudaMalloc/cudaFree during inference!)
+  uint8_t* acquire_lru_slot(const ExpertKey& key, uint64_t bytes) noexcept {
+    if (d_lru_arena && lru_slot_count > 0 && bytes <= lru_slot_bytes) {
+      uint8_t* d_slot = nullptr;
+      if (lru_next_alloc < lru_slot_count) {
+        d_slot = d_lru_arena + static_cast<size_t>(lru_next_alloc++) * lru_slot_bytes;
+      } else if (!lru_list.empty()) {
+        const ExpertKey evict_key = lru_list.back();
+        lru_list.pop_back();
+        auto eit = lru_map.find(evict_key);
+        if (eit != lru_map.end()) {
+          d_slot = eit->second.d_ptr;
+          lru_map.erase(eit);
+        }
+      }
+      if (d_slot) {
+        lru_list.push_front(key);
+        lru_map[key] = ExpertCacheEntry{d_slot, bytes, lru_list.begin()};
+        return d_slot;
+      }
+    }
+    return nullptr;
+  }
+
+  const uint8_t* fetch_expert(uint32_t layer, uint32_t expert, uint8_t kind, const HostExperts& he,
+                              cudaStream_t copy_stream = nullptr, bool* out_is_miss = nullptr) {
     const uint8_t* h_src = he.base + static_cast<uint64_t>(expert) * he.expert_bytes;
     const uint8_t k = (kind < 3u) ? kind : 0u;
-    if (expert_cache_limit < he.expert_bytes) {
+    const cudaStream_t cs = copy_stream ? copy_stream : stream;
+
+    const ExpertKey key{layer, expert, kind};
+    auto it = lru_map.find(key);
+    if (it != lru_map.end()) {
+      ++cache_hits;
+      if (out_is_miss) *out_is_miss = false;
+      lru_list.splice(lru_list.begin(), lru_list, it->second.lru_it);
+      return it->second.d_ptr;
+    }
+    ++cache_misses;
+    if (out_is_miss) *out_is_miss = true;
+
+    // Fast path: pre-allocated contiguous LRU arena (O(1) eviction, zero cudaFree).
+    uint8_t* d_slot = acquire_lru_slot(key, he.expert_bytes);
+    const bool inserted_in_lru = (d_slot != nullptr);
+    if (!d_slot) {
       if (exp_stage_bytes[k] < he.expert_bytes) {
         if (d_exp_stage[k]) cudaFree(d_exp_stage[k]);
         d_exp_stage[k] = nullptr;
         if (cudaMalloc(&d_exp_stage[k], he.expert_bytes) != cudaSuccess) return nullptr;
         exp_stage_bytes[k] = he.expert_bytes;
       }
-      ++cache_misses;
-      if (cudaMemcpyAsync(d_exp_stage[k], h_src, he.expert_bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) {
-        return nullptr;
-      }
-      return d_exp_stage[k];
+      d_slot = d_exp_stage[k];
     }
 
-    const ExpertKey key{layer, expert, kind};
-    auto it = lru_map.find(key);
-    if (it != lru_map.end()) {
-      ++cache_hits;
-      lru_list.splice(lru_list.begin(), lru_list, it->second.lru_it);
-      return it->second.d_ptr;
-    }
-    ++cache_misses;
-
-    uint8_t* d_slot = nullptr;
-    while (expert_cache_used + he.expert_bytes > expert_cache_limit && !lru_list.empty()) {
-      const ExpertKey evict_key = lru_list.back();
-      lru_list.pop_back();
-      auto eit = lru_map.find(evict_key);
-      if (eit != lru_map.end()) {
-        expert_cache_used -= eit->second.bytes;
-        if (eit->second.bytes >= he.expert_bytes && d_slot == nullptr) {
-          d_slot = eit->second.d_ptr;
-          if (eit->second.bytes > he.expert_bytes) {
-            cudaFree(d_slot);
-            d_slot = nullptr;
-          }
-        } else {
-          cudaFree(eit->second.d_ptr);
+    if (cudaMemcpyAsync(d_slot, h_src, he.expert_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
+      if (inserted_in_lru) {
+        auto mit = lru_map.find(key);
+        if (mit != lru_map.end()) {
+          lru_list.erase(mit->second.lru_it);
+          lru_map.erase(mit);
         }
-        lru_map.erase(eit);
       }
-    }
-    if (!d_slot) {
-      void* p = nullptr;
-      if (cudaMalloc(&p, he.expert_bytes) != cudaSuccess) return nullptr;
-      d_slot = static_cast<uint8_t*>(p);
-    }
-    if (cudaMemcpyAsync(d_slot, h_src, he.expert_bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) {
-      cudaFree(d_slot);
       return nullptr;
     }
-    lru_list.push_front(key);
-    lru_map[key] = ExpertCacheEntry{d_slot, he.expert_bytes, lru_list.begin()};
-    expert_cache_used += he.expert_bytes;
     return d_slot;
   }
 
@@ -896,11 +909,9 @@ struct Agnes31Runner::Impl {
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
 
-      // Inject attention output into residual streams H
-      launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr, 4u, 2048u, st);
-
-      // --- FFN / MoE HC read ---
-      launch_hc_norm_streams_f32(S.d_H, ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      // Inject attention output + FFN per-stream RMSNorm (fused!)
+      launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr,
+                                        ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
       dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
                     S.d_N, S.d_down_out, 260u, 8192u, st);
       launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
@@ -908,24 +919,37 @@ struct Agnes31Runner::Impl {
                     S.d_low, S.d_up_out, 8192u, 256u, st);
       launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
 
-      // Router + shared expert gate
-      dispatch_gemv(ly.router.type, ly.router.d_ptr,
-                    S.d_x, S.d_router_logits, 256u, 2048u, st);
+      // Fused MoE front + topk_softmax
+      if (ly.router.type == 0u && ly.shexp_gate_inp.type == 0u &&
+          ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
+        launch_qwen4_moe_front_fused_f32(
+            reinterpret_cast<const float*>(ly.router.d_ptr),
+            reinterpret_cast<const float*>(ly.shexp_gate_inp.d_ptr),
+            ly.shexp_gate.d_ptr, ly.shexp_up.d_ptr,
+            S.d_x, S.d_router_logits, S.d_shexp_gate, S.d_ffn_gate, S.d_ffn_up,
+            256u, 2048u, 512u, st);
+      } else {
+        dispatch_gemv(ly.router.type, ly.router.d_ptr, S.d_x, S.d_router_logits, 256u, 2048u, st);
+        dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr, S.d_x, S.d_shexp_gate, 1u, 2048u, st);
+        launch_sigmoid_scalar_f32(S.d_shexp_gate, st);
+        dispatch_gemv(ly.shexp_gate.type, ly.shexp_gate.d_ptr, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+        dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, S.d_x, S.d_ffn_up, 512u, 2048u, st);
+      }
       launch_moe_topk_softmax_f32(S.d_router_logits, 1u, 256u, 8u, S.d_topk_idx, S.d_topk_w, st);
-      dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr,
-                    S.d_x, S.d_shexp_gate, 1u, 2048u, st);
-      launch_sigmoid_scalar_f32(S.d_shexp_gate, st);
 
-      // Shared expert forward
-      dispatch_gemv(ly.shexp_gate.type, ly.shexp_gate.d_ptr,
-                    S.d_x, S.d_ffn_gate, 512u, 2048u, st);
-      dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr,
-                    S.d_x, S.d_ffn_up, 512u, 2048u, st);
-      launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
-      dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr,
-                    S.d_ffn_act, S.d_y, 2048u, 512u, st);
+      // Kick off shared expert SwiGLU + down in parallel with topk D2H (when non-resident)
+      if (!ly.experts_resident) {
+        cudaMemcpyAsync(h_topk_idx.data(), S.d_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
+        cudaMemcpyAsync(h_topk_w.data(), S.d_topk_w, 8u * sizeof(float), cudaMemcpyDeviceToHost, st);
+      }
+      if (ly.shexp_down.type == 8u) {
+        launch_qwen4_shexp_swiglu_down_f32(ly.shexp_down.d_ptr, S.d_ffn_gate, S.d_ffn_up, S.d_y, 2048u, 512u, st);
+      } else {
+        launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+        dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr, S.d_ffn_act, S.d_y, 2048u, 512u, st);
+      }
 
-      // Routed experts (top-8): ZERO CPU SYNC path when experts are resident in VRAM!
+      // Routed experts (top-8): LES 2.0 async pinned prefetch overlapping cache hits!
       if (ly.experts_resident) {
         launch_qwen4_grouped_moe_gate_up_swiglu_f32(
             ly.gate_exps.type, ly.d_gate_all, ly.gate_exps.expert_bytes,
@@ -935,23 +959,69 @@ struct Agnes31Runner::Impl {
             ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
             S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
       } else {
-        cudaMemcpyAsync(h_topk_idx.data(), S.d_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(h_topk_w.data(), S.d_topk_w, 8u * sizeof(float), cudaMemcpyDeviceToHost, st);
         cudaStreamSynchronize(st);
-
         cudaMemsetAsync(S.d_moe_sum, 0, 2048u * sizeof(float), st);
-        for (uint32_t k = 0; k < 8u; ++k) {
-          const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
-          const float ew = h_topk_w[k];
-          const uint8_t* dg = fetch_expert(l, eid, 0, ly.gate_exps);
-          const uint8_t* du = fetch_expert(l, eid, 1, ly.up_exps);
-          const uint8_t* dd = fetch_expert(l, eid, 2, ly.down_exps);
-          if (!dg || !du || !dd) continue;
-          dispatch_gemv(ly.gate_exps.type, dg, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
-          dispatch_gemv(ly.up_exps.type, du, S.d_x, S.d_ffn_up, 512u, 2048u, st);
-          launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
-          dispatch_gemv(ly.down_exps.type, dd, S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
-          launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, ew, nullptr, 2048u, st);
+
+        const bool use_two_phase = (d_lru_arena != nullptr && lru_slot_count >= 24u &&
+                                    ly.gate_exps.expert_bytes <= lru_slot_bytes &&
+                                    ly.up_exps.expert_bytes <= lru_slot_bytes &&
+                                    ly.down_exps.expert_bytes <= lru_slot_bytes);
+        if (use_two_phase) {
+          const bool use_async = (prefetch_stream != nullptr);
+          const uint8_t* d_g[8] = {nullptr};
+          const uint8_t* d_u[8] = {nullptr};
+          const uint8_t* d_d[8] = {nullptr};
+          bool is_miss[8] = {false};
+
+          // Phase 1: resolve all hits immediately, enqueue all misses on prefetch_stream!
+          if (use_async) {
+            cudaStreamSynchronize(prefetch_stream);
+          }
+          for (uint32_t k = 0; k < 8u; ++k) {
+            const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
+            bool mg = false, mu = false, md = false;
+            const cudaStream_t cs = use_async ? prefetch_stream : st;
+            d_g[k] = fetch_expert(l, eid, 0, ly.gate_exps, cs, &mg);
+            d_u[k] = fetch_expert(l, eid, 1, ly.up_exps, cs, &mu);
+            d_d[k] = fetch_expert(l, eid, 2, ly.down_exps, cs, &md);
+            is_miss[k] = (mg || mu || md);
+            if (use_async && is_miss[k] && miss_events[k]) {
+              cudaEventRecord(miss_events[k], prefetch_stream);
+            }
+          }
+
+          // Phase 2: execute ALL cache hits first while PCIe finishes delivering misses!
+          for (int pass = 0; pass < 2; ++pass) {
+            const bool want_miss = (pass == 1);
+            for (uint32_t k = 0; k < 8u; ++k) {
+              if (is_miss[k] != want_miss) continue;
+              if (!d_g[k] || !d_u[k] || !d_d[k]) continue;
+              if (use_async && want_miss && miss_events[k]) {
+                cudaStreamWaitEvent(st, miss_events[k], 0);
+              }
+              const float ew = h_topk_w[k];
+              dispatch_gemv(ly.gate_exps.type, d_g[k], S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+              dispatch_gemv(ly.up_exps.type, d_u[k], S.d_x, S.d_ffn_up, 512u, 2048u, st);
+              launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+              dispatch_gemv(ly.down_exps.type, d_d[k], S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
+              launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, ew, nullptr, 2048u, st);
+            }
+          }
+        } else {
+          // Safe sequential fallback when arena is disabled or smaller than 24 slots.
+          for (uint32_t k = 0; k < 8u; ++k) {
+            const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
+            const uint8_t* dg = fetch_expert(l, eid, 0, ly.gate_exps, st, nullptr);
+            const uint8_t* du = fetch_expert(l, eid, 1, ly.up_exps, st, nullptr);
+            const uint8_t* dd = fetch_expert(l, eid, 2, ly.down_exps, st, nullptr);
+            if (!dg || !du || !dd) continue;
+            const float ew = h_topk_w[k];
+            dispatch_gemv(ly.gate_exps.type, dg, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+            dispatch_gemv(ly.up_exps.type, du, S.d_x, S.d_ffn_up, 512u, 2048u, st);
+            launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+            dispatch_gemv(ly.down_exps.type, dd, S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
+            launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, ew, nullptr, 2048u, st);
+          }
         }
       }
 
@@ -1198,6 +1268,48 @@ bool Agnes31Runner::load(const std::string& shard1_path,
   }
 
   cudaSetDevice(device_index);
+  // Track C: in single-GPU mode, pre-allocate contiguous LRU arena capped to free VRAM (zero cudaFree!)
+  if (!im->split_mode && expert_cache_bytes > 0) {
+    size_t free_b = 0, total_b = 0;
+    const bool got_mem = (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess);
+    if (got_mem) {
+      const uint64_t reserve = 512ULL * 1024ULL * 1024ULL;
+      const uint64_t safe_cap = (free_b > reserve) ? (free_b - reserve) : 0ULL;
+      if (expert_cache_bytes > safe_cap) {
+        expert_cache_bytes = safe_cap;
+      }
+      uint64_t max_eb = 0;
+      for (const auto& ly : im->layers) {
+        max_eb = std::max(max_eb, ly.gate_exps.expert_bytes);
+        max_eb = std::max(max_eb, ly.up_exps.expert_bytes);
+        max_eb = std::max(max_eb, ly.down_exps.expert_bytes);
+      }
+      const uint64_t aligned_eb = (max_eb > 0 && max_eb <= (UINT64_MAX - 255ULL)) ? ((max_eb + 255ULL) & ~255ULL) : 0ULL;
+      if (aligned_eb > 0 && expert_cache_bytes >= aligned_eb) {
+        const uint32_t slots = static_cast<uint32_t>(std::min<uint64_t>(expert_cache_bytes / aligned_eb, 131072ULL));
+        void* arena = nullptr;
+        if (slots >= 24u && cudaMalloc(&arena, static_cast<size_t>(slots) * aligned_eb) == cudaSuccess) {
+          im->d_lru_arena = static_cast<uint8_t*>(arena);
+          im->lru_slot_bytes = aligned_eb;
+          im->lru_slot_count = slots;
+          im->lru_next_alloc = 0;
+          bool async_ok = (cudaStreamCreateWithFlags(&im->prefetch_stream, cudaStreamNonBlocking) == cudaSuccess);
+          for (int i = 0; async_ok && i < 8; ++i) {
+            if (cudaEventCreateWithFlags(&im->miss_events[i], cudaEventDisableTiming) != cudaSuccess) {
+              async_ok = false;
+            }
+          }
+          if (!async_ok) {
+            for (int i = 0; i < 8; ++i) {
+              if (im->miss_events[i]) { cudaEventDestroy(im->miss_events[i]); im->miss_events[i] = nullptr; }
+            }
+            if (im->prefetch_stream) { cudaStreamDestroy(im->prefetch_stream); im->prefetch_stream = nullptr; }
+          }
+        }
+      }
+    }
+  }
+
   im->h_embd.resize(2048u, 0.0f);
   im->h_ple.resize(2048u, 0.0f);
   im->h_topk_idx.resize(8u, 0);
@@ -1221,13 +1333,27 @@ void Agnes31Runner::unload() noexcept {
     cudaStreamSynchronize(impl_->sc[1].stream);
   }
   if (impl_->sc[0].device_index >= 0) cudaSetDevice(impl_->sc[0].device_index);
-  for (auto& kv : impl_->lru_map) {
-    if (kv.second.d_ptr) cudaFree(kv.second.d_ptr);
+  if (impl_->prefetch_stream) cudaStreamSynchronize(impl_->prefetch_stream);
+  for (int i = 0; i < 8; ++i) {
+    if (impl_->miss_events[i]) { cudaEventDestroy(impl_->miss_events[i]); impl_->miss_events[i] = nullptr; }
   }
+  if (impl_->prefetch_stream) { cudaStreamDestroy(impl_->prefetch_stream); impl_->prefetch_stream = nullptr; }
+  if (impl_->d_lru_arena) {
+    cudaFree(impl_->d_lru_arena);
+    impl_->d_lru_arena = nullptr;
+  } else {
+    for (auto& kv : impl_->lru_map) {
+      if (kv.second.d_ptr) cudaFree(kv.second.d_ptr);
+    }
+  }
+  impl_->lru_slot_bytes = 0;
+  impl_->lru_slot_count = 0;
+  impl_->lru_next_alloc = 0;
   impl_->lru_map.clear();
   impl_->lru_list.clear();
   for (int k = 0; k < 3; ++k) {
-    if (impl_->d_exp_stage[k]) cudaFree(impl_->d_exp_stage[k]);
+    if (impl_->d_exp_stage[k]) { cudaFree(impl_->d_exp_stage[k]); impl_->d_exp_stage[k] = nullptr; }
+    impl_->exp_stage_bytes[k] = 0;
   }
 
   for (auto* p : impl_->trunk_allocs) cudaFree(p);
