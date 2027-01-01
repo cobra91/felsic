@@ -303,6 +303,24 @@ int launch_h3_vae_qkv_rope_f32(const float* d_qkv,
                                uint32_t pairs_per_axis,
                                float eps = 1e-5f,
                                void* stream = nullptr) noexcept;
+
+// Batched exact FP32 GEMM: w [n_rows, k_cols] row-major, optional bias [n_rows] (nullable),
+// x [m_tokens, k_cols] row-major, y [m_tokens, n_rows]. Uses register-batched kTm=8 tiles.
+int launch_h3_f32_gemm_f32(const float* d_w,
+                           const float* d_bias,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream = nullptr) noexcept;
+
+// In-place broadcast bias add: y[t, r] += bias[r] for t in [0, m_tokens), r in [0, n_rows).
+int launch_h3_add_bias_f32(float* d_y,
+                           const float* d_bias,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           void* stream = nullptr) noexcept;
 #endif
 
 } // namespace felsic::kernels

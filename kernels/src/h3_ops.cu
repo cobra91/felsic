@@ -2004,4 +2004,90 @@ int launch_h3_vae_qkv_rope_f32(const float* d_qkv,
   return static_cast<int>(cudaGetLastError());
 }
 
+namespace {
+
+// Register-batched exact FP32 GEMM (up to 8 tokens per warp pass, weight loaded once per k-step).
+__global__ void h3_f32_gemm_kernel(const float* __restrict__ w,
+                                   const float* __restrict__ bias,
+                                   const float* __restrict__ x,
+                                   float* __restrict__ y,
+                                   uint32_t m_tokens,
+                                   uint32_t n_rows,
+                                   uint32_t k_cols) {
+  constexpr uint32_t kTm = 8u;
+  const uint32_t row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t tok_base = blockIdx.y * kTm;
+  if (row >= n_rows || tok_base >= m_tokens) return;
+
+  const uint32_t tok_n = (m_tokens - tok_base < kTm) ? (m_tokens - tok_base) : kTm;
+  const float* wrow = w + static_cast<size_t>(row) * k_cols;
+  float acc[kTm];
+  #pragma unroll
+  for (uint32_t t = 0; t < kTm; ++t) acc[t] = 0.0f;
+
+  for (uint32_t k = lane; k < k_cols; k += 32u) {
+    const float wv = wrow[k];
+    for (uint32_t t = 0; t < tok_n; ++t) {
+      acc[t] += wv * x[static_cast<size_t>(tok_base + t) * k_cols + k];
+    }
+  }
+  const float b = bias ? bias[row] : 0.0f;
+  for (uint32_t t = 0; t < tok_n; ++t) {
+    float v = acc[t];
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      v += __shfl_down_sync(0xFFFFFFFFu, v, offset);
+    }
+    if (lane == 0u) {
+      y[static_cast<size_t>(tok_base + t) * n_rows + row] = v + b;
+    }
+  }
+}
+
+__global__ void h3_add_bias_kernel(float* __restrict__ y,
+                                   const float* __restrict__ bias,
+                                   uint32_t m_tokens,
+                                   uint32_t n_rows) {
+  const uint64_t total = static_cast<uint64_t>(m_tokens) * n_rows;
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  y[idx] += bias[idx % n_rows];
+}
+
+} // namespace
+
+int launch_h3_f32_gemm_f32(const float* d_w,
+                           const float* d_bias,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || m_tokens == 0u || n_rows == 0u || k_cols == 0u) return -1;
+  const uint32_t warps_per_block = 4u;
+  const uint32_t threads = warps_per_block * 32u;
+  const uint32_t gy = 1u + (m_tokens - 1u) / 8u;
+  if (gy > 65535u) return -1;
+  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, gy, 1u);
+  h3_f32_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_add_bias_f32(float* d_y,
+                           const float* d_bias,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           void* stream) noexcept {
+  if (!d_y || !d_bias || m_tokens == 0u || n_rows == 0u) return -1;
+  const uint64_t total = static_cast<uint64_t>(m_tokens) * n_rows;
+  const uint64_t blocks = (total + 255ULL) / 256ULL;
+  if (blocks > 2147483647ULL) return -1;
+  h3_add_bias_kernel<<<static_cast<uint32_t>(blocks), 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_y, d_bias, m_tokens, n_rows);
+  return static_cast<int>(cudaGetLastError());
+}
+
 } // namespace felsic::kernels

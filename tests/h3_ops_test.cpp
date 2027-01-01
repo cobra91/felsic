@@ -435,6 +435,61 @@ bool test_q4k_gemm() {
   return ok;
 }
 
+bool test_f32_gemm_and_bias() {
+  constexpr uint32_t M = 19, N = 37, K = 131;
+  std::mt19937 rng(2027);
+  std::normal_distribution<float> nd(0.0f, 0.5f);
+  std::vector<float> w(static_cast<size_t>(N) * K);
+  std::vector<float> b(N);
+  std::vector<float> x(static_cast<size_t>(M) * K);
+  for (auto& v : w) v = nd(rng);
+  for (auto& v : b) v = nd(rng);
+  for (auto& v : x) v = nd(rng);
+
+  std::vector<float> ref_nobias(static_cast<size_t>(M) * N, 0.0f);
+  std::vector<float> ref_bias(static_cast<size_t>(M) * N, 0.0f);
+  for (uint32_t m = 0; m < M; ++m) {
+    for (uint32_t n = 0; n < N; ++n) {
+      double acc = 0.0;
+      for (uint32_t k = 0; k < K; ++k) {
+        acc += static_cast<double>(w[static_cast<size_t>(n) * K + k]) *
+               static_cast<double>(x[static_cast<size_t>(m) * K + k]);
+      }
+      ref_nobias[static_cast<size_t>(m) * N + n] = static_cast<float>(acc);
+      ref_bias[static_cast<size_t>(m) * N + n] = static_cast<float>(acc) + b[n];
+    }
+  }
+
+  float *d_w = nullptr, *d_b = nullptr, *d_x = nullptr, *d_y = nullptr;
+  std::vector<float> got_nobias(ref_nobias.size()), got_bias(ref_bias.size()), got_addbias(ref_bias.size());
+  bool ok_cuda = check_cuda(cudaMalloc(&d_w, w.size() * sizeof(float)), "alloc f32 w") &&
+                 check_cuda(cudaMalloc(&d_b, b.size() * sizeof(float)), "alloc f32 b") &&
+                 check_cuda(cudaMalloc(&d_x, x.size() * sizeof(float)), "alloc f32 x") &&
+                 check_cuda(cudaMalloc(&d_y, ref_nobias.size() * sizeof(float)), "alloc f32 y") &&
+                 check_cuda(cudaMemcpy(d_w, w.data(), w.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy f32 w") &&
+                 check_cuda(cudaMemcpy(d_b, b.data(), b.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy f32 b") &&
+                 check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy f32 x") &&
+                 felsic::kernels::launch_h3_f32_gemm_f32(d_w, nullptr, d_x, d_y, M, N, K) == 0 &&
+                 check_cuda(cudaMemcpy(got_nobias.data(), d_y, got_nobias.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy y nobias") &&
+                 felsic::kernels::launch_h3_add_bias_f32(d_y, d_b, M, N) == 0 &&
+                 check_cuda(cudaMemcpy(got_addbias.data(), d_y, got_addbias.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy y addbias") &&
+                 felsic::kernels::launch_h3_f32_gemm_f32(d_w, d_b, d_x, d_y, M, N, K) == 0 &&
+                 check_cuda(cudaMemcpy(got_bias.data(), d_y, got_bias.size() * sizeof(float), cudaMemcpyDeviceToHost), "cpy y bias");
+  if (d_w) cudaFree(d_w);
+  if (d_b) cudaFree(d_b);
+  if (d_x) cudaFree(d_x);
+  if (d_y) cudaFree(d_y);
+  if (!ok_cuda) return false;
+
+  const float err_nb = max_abs_err(ref_nobias, got_nobias);
+  const float err_b = max_abs_err(ref_bias, got_bias);
+  const float err_ab = max_abs_err(ref_bias, got_addbias);
+  const bool ok = (err_nb < 1e-4f) && (err_b < 1e-4f) && (err_ab < 1e-4f);
+  std::cout << (ok ? "[PASS] " : "[FAIL] ") << "h3_f32_gemm_f32 + add_bias (M=" << M << " N=" << N << " K=" << K
+            << ") err_nb=" << err_nb << " err_b=" << err_b << " err_ab=" << err_ab << "\n";
+  return ok;
+}
+
 } // namespace
 
 int main() {
@@ -449,7 +504,8 @@ int main() {
     cudaSetDevice(d);
     std::cout << "=== GPU " << d << ": " << prop.name << " (sm_" << prop.major << prop.minor << ") ===\n";
     if (!test_adaln_interp() || !test_rmsnorm_f16() || !test_layernorm_and_res_scale_f16() || !test_rope_3d() ||
-        !test_f16_bf16_gemm() || !test_iq2xxs_gemm() || !test_q2k_gemm() || !test_q3k_gemm() || !test_q4k_gemm()) {
+        !test_f16_bf16_gemm() || !test_iq2xxs_gemm() || !test_q2k_gemm() || !test_q3k_gemm() || !test_q4k_gemm() ||
+        !test_f32_gemm_and_bias()) {
       std::cerr << "FAIL on GPU " << d << "\n";
       return 1;
     }
