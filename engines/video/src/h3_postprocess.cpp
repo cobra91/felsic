@@ -14,10 +14,13 @@ namespace felsic::video {
 
 namespace {
 
-inline uint8_t norm_to_u8(float v) noexcept {
+constexpr float kImageNetMean[3] = {0.485f, 0.456f, 0.406f};
+constexpr float kImageNetStd[3] = {0.229f, 0.224f, 0.225f};
+
+inline uint8_t norm_to_u8(float v, uint32_t c) noexcept {
   if (!std::isfinite(v)) return 0u;
-  const float scaled = (v * 0.5f + 0.5f) * 255.0f;
-  return static_cast<uint8_t>(std::clamp(std::lround(scaled), 0L, 255L));
+  const float p = std::clamp(v * kImageNetStd[c] + kImageNetMean[c], 0.0f, 1.0f);
+  return static_cast<uint8_t>(std::clamp(std::lround(p * 255.0f), 0L, 255L));
 }
 
 } // namespace
@@ -51,9 +54,9 @@ bool unpatchify_h3_image_to_rgb24(const float* patches,
           const uint32_t ox = x_blk * kP + px;
           const size_t dst = (static_cast<size_t>(oy) * W + ox) * 3u;
           const size_t off = static_cast<size_t>(py) * kP + px;
-          out_rgb[dst + 0u] = norm_to_u8(p[0u * 256u + off]);
-          out_rgb[dst + 1u] = norm_to_u8(p[1u * 256u + off]);
-          out_rgb[dst + 2u] = norm_to_u8(p[2u * 256u + off]);
+          out_rgb[dst + 0u] = norm_to_u8(p[0u * 256u + off], 0u);
+          out_rgb[dst + 1u] = norm_to_u8(p[1u * 256u + off], 1u);
+          out_rgb[dst + 2u] = norm_to_u8(p[2u * 256u + off], 2u);
         }
       }
     }
@@ -103,9 +106,9 @@ bool unpatchify_h3_video_to_rgb24(const float* patches,
               const uint32_t ox = x_blk * kP + px;
               const size_t dst = (static_cast<size_t>(oy) * W + ox) * 3u;
               const size_t off = static_cast<size_t>(lt) * 256u + static_cast<size_t>(py) * kP + px;
-              frame[dst + 0u] = norm_to_u8(p[0u * 1024u + off]);
-              frame[dst + 1u] = norm_to_u8(p[1u * 1024u + off]);
-              frame[dst + 2u] = norm_to_u8(p[2u * 1024u + off]);
+              frame[dst + 0u] = norm_to_u8(p[0u * 1024u + off], 0u);
+              frame[dst + 1u] = norm_to_u8(p[1u * 1024u + off], 1u);
+              frame[dst + 2u] = norm_to_u8(p[2u * 1024u + off], 2u);
             }
           }
         }

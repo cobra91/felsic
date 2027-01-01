@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
   int gpu = 0;
   float vel_sign = 1.0f;
   bool use_t_asc = false;
-  bool use_denorm = false;
+  bool use_denorm = true;
   bool vae_only = false;
 
   for (int i = 1; i < argc; ++i) {
