@@ -978,7 +978,19 @@ async function runChatTurn(session, turnEl, text) {
           friendly = errStr + (j.hint ? ' — ' + j.hint : '');
         }
       } catch (e) {
-        if (txt && txt.trim()) friendly = txt.slice(0, 240);
+        const trimmed = (txt || '').trim();
+        const isHtml = /^\s*<(!doctype|html|head|body)/i.test(trimmed);
+        if (isHtml) {
+          if (r.status === 524 || r.status === 504) {
+            friendly = 'Request timed out (HTTP ' + r.status + '). The model may still be loading or generating — please retry.';
+          } else if (r.status === 502 || r.status === 503) {
+            friendly = 'Upstream engine unavailable (HTTP ' + r.status + '). Please retry in a moment.';
+          } else {
+            friendly = 'Request failed (HTTP ' + r.status + ').';
+          }
+        } else if (trimmed) {
+          friendly = trimmed.slice(0, 240);
+        }
       }
       b.className = 'bubble-err';
       b.style.color = '';
