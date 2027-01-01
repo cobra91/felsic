@@ -1,0 +1,92 @@
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+#include "felsic/omni/agnes31_runner.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <string>
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
+                 "[--max-tokens N] [--cache-gb G] [--device D] [--device2 D2] [--split-layer L] [--mtp]\n";
+    return 1;
+  }
+  std::string shard1 = argv[1];
+  std::string shard2;
+  std::string prompt = "Who are you? Reply in one short sentence.";
+  uint32_t max_tokens = 48;
+  double cache_gb = 6.0;
+  int device = 0;
+  int device2 = -1;
+  uint32_t split_layer = 32;
+  bool enable_mtp = false;
+
+  for (int i = 2; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--shard2" && i + 1 < argc) shard2 = argv[++i];
+    else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
+    else if (a == "--max-tokens" && i + 1 < argc) max_tokens = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    else if (a == "--cache-gb" && i + 1 < argc) cache_gb = std::strtod(argv[++i], nullptr);
+    else if (a == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
+    else if (a == "--device2" && i + 1 < argc) device2 = std::atoi(argv[++i]);
+    else if (a == "--split-layer" && i + 1 < argc) split_layer = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    else if (a == "--mtp") enable_mtp = true;
+  }
+
+  felsic::omni::Agnes31Runner runner;
+  std::string err;
+  const auto tl0 = std::chrono::steady_clock::now();
+  const double safe_gb = (std::isfinite(cache_gb) && cache_gb > 0.0) ? std::min(cache_gb, 1024.0) : 0.0;
+  const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
+  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer, enable_mtp)) {
+    std::cerr << "[FAIL] load: " << err << "\n";
+    return 1;
+  }
+  const auto tl1 = std::chrono::steady_clock::now();
+  const double load_s = std::chrono::duration<double>(tl1 - tl0).count();
+  std::cout << std::fixed << std::setprecision(2)
+            << "[OK] Loaded Agnes 3.1 Flash (100% native Felsic, zero Strata) in " << load_s << " s\n"
+            << "     trunk_vram=" << (runner.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0)) << " GiB"
+            << "  state_vram=" << (runner.state_vram_bytes() / (1024.0 * 1024.0)) << " MiB"
+            << "  expert_cache_cap=" << (runner.expert_cache_bytes() / (1024.0 * 1024.0 * 1024.0)) << " GiB"
+            << "  vocab=" << runner.tokenizer().vocab_size() << "\n";
+
+  felsic::omni::Agnes31GenerateParams params;
+  params.max_new_tokens = max_tokens;
+  params.max_seq_len = 2048u;
+  std::cout << "\n> " << prompt << "\n< " << std::flush;
+  params.on_token = [](const std::string& piece) {
+    std::cout << piece << std::flush;
+    return true;
+  };
+  const auto res = runner.generate_chat({{"user", prompt}}, params);
+  std::cout << "\n\n";
+  if (!res.ok) {
+    std::cerr << "[FAIL] generate: " << res.error << "\n";
+    return 1;
+  }
+  std::cout << "[STATS] prompt_tok=" << res.prompt_tokens
+            << "  gen_tok=" << res.generated_tokens
+            << "  prefill_ms=" << res.prefill_ms
+            << "  decode_ms=" << res.decode_ms
+            << "  tok/s=" << res.tokens_per_sec
+            << "  gpu0_ms/tok=" << res.gpu0_ms_per_tok
+            << "  gpu1_ms/tok=" << res.gpu1_ms_per_tok
+            << "  cache_hit=" << res.expert_cache_hits
+            << "  cache_miss=" << res.expert_cache_misses << "\n";
+  if (res.mtp_draft_count > 0) {
+    const double acc_pct = 100.0 * static_cast<double>(res.mtp_accepted_count) / static_cast<double>(res.mtp_draft_count);
+    std::cout << "[MTP]   drafts=" << res.mtp_draft_count
+              << "  accepted=" << res.mtp_accepted_count
+              << "  accept_rate=" << acc_pct << "%"
+              << "  ms/draft=" << res.mtp_ms_per_draft << "\n";
+  }
+  return 0;
+}

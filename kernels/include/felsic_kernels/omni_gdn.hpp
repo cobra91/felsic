@@ -231,4 +231,6 @@ void kda_step_ref_f32(const float* q,
                       uint32_t head_k_dim,
                       uint32_t head_v_dim) noexcept;
 
+#endif
+
 } // namespace felsic::kernels

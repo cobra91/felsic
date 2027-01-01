@@ -27,6 +27,8 @@ if(FELSIC_ENABLE_CUDA)
     src/vae_cuda_ops.cu
     src/omni_kquant.cu
     src/omni_quant_dispatch.cu
+    src/omni_qwen4_ops.cu
+    src/omni_qwen4_moe.cu
     src/h3_ops.cu
   )
 endif()

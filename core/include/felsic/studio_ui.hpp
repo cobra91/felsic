@@ -1239,7 +1239,7 @@ function applyLanguage(lang) {
 let taskMode = 'image';
 let gpuMode = 'cross';
 let gpuCount = 0;
-let modelState = { strata: false, klein: false, h3Image: false, h3Video: false };
+let modelState = { agnes: false, strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
 let activeSessionId = null;
 let activeView = 'home';
@@ -1717,9 +1717,15 @@ function updateModelSub() {
       ? 'H3 FL2VA Q4_K_M · Media GPU'
       : i18n('sub_video');
   } else {
-    document.getElementById('modelSub').textContent = expert
-      ? 'Strata HTTP bridge · LLM GPU'
-      : (modelState.strata ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
+    if (modelState.agnes && !modelState.strata) {
+      document.getElementById('modelSub').textContent = expert
+        ? 'Agnes 3.1 Flash · Felsic native'
+        : 'Agnes 3.1 Flash · Felsic';
+    } else {
+      document.getElementById('modelSub').textContent = expert
+        ? 'Strata HTTP bridge · LLM GPU'
+        : ((modelState.agnes || modelState.strata) ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
+    }
   }
 }
 
@@ -1799,8 +1805,8 @@ function updateModelChip() {
     chip.textContent = modelState.h3Video ? i18n('st_ready') : i18n('st_setup');
     chip.className = 'status-chip ' + (modelState.h3Video ? 'ready' : 'off');
   } else {
-    chip.textContent = modelState.strata ? i18n('st_connected') : i18n('st_not_connected');
-    chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
+    chip.textContent = (modelState.agnes || modelState.strata) ? i18n('st_connected') : i18n('st_not_connected');
+    chip.className = 'status-chip ' + ((modelState.agnes || modelState.strata) ? 'ready' : 'off');
   }
 }
 
@@ -1967,7 +1973,9 @@ async function runChatTurn(session, turnEl, text) {
   b.textContent = i18n('thinking');
   turnEl.appendChild(b);
 
-  const modelToSend = (selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : 'strata-llm';
+  const modelToSend = modelState.agnes && !modelState.strata
+    ? 'agnes-3.1-flash'
+    : ((selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : (modelState.agnes ? 'agnes-3.1-flash' : 'strata-llm'));
   const attached = pendingImage;
   clearPendingImage();
   const msgContent = attached
@@ -1978,7 +1986,7 @@ async function runChatTurn(session, turnEl, text) {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ model: modelToSend, stream: true, messages: [{role:'user', content:msgContent}] })
     });
-    if (r.ok && !modelState.strata) {
+    if (r.ok && modelToSend !== 'agnes-3.1-flash' && !modelState.strata) {
       modelState.strata = true;
       updateModelSub();
       updateModelChip();
@@ -1996,6 +2004,9 @@ async function runChatTurn(session, turnEl, text) {
       let buf = '';
       let fullReply = '';
       let streamErr = '';
+      let usedModel = modelToSend;
+      let chunkCount = 0;
+      let tFirst = 0;
       const streamEl = document.getElementById('stream');
       const processSseLine = (rawLine) => {
         const line = rawLine.trim();
@@ -2008,8 +2019,11 @@ async function runChatTurn(session, turnEl, text) {
             streamErr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
             return;
           }
+          if (j && typeof j.model === 'string' && j.model) usedModel = j.model;
           const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
           if (delta && typeof delta.content === 'string' && delta.content) {
+            if (!tFirst) tFirst = performance.now();
+            chunkCount += 1;
             fullReply += delta.content;
             b.textContent = fullReply;
             if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
@@ -2035,6 +2049,14 @@ async function runChatTurn(session, turnEl, text) {
         b.textContent = record.error;
       } else {
         record.reply = fullReply;
+        record.model = usedModel;
+        const dtS = tFirst ? Math.max(0.001, (performance.now() - tFirst) / 1000) : 0;
+        const label = usedModel === 'agnes-3.1-flash' ? 'Agnes 3.1 Flash · Felsic' : usedModel;
+        const tps = (chunkCount > 1 && dtS > 0) ? (' · ' + (chunkCount / dtS).toFixed(1) + ' tok/s') : '';
+        const meta = document.createElement('div');
+        meta.style.cssText = 'font-size:11px;color:var(--muted);margin-top:4px;';
+        meta.textContent = label + tps;
+        turnEl.appendChild(meta);
       }
       saveSessions();
       if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
@@ -2194,10 +2216,12 @@ async function refreshModels() {
     const r = await fetch(API_BASE + '/v1/models');
     const data = await r.json();
     const list = Array.isArray(data.data) ? data.data : [];
+    const agnesEntry = list.find(m => m && m.id === 'agnes-3.1-flash');
     const strataEntry = list.find(m => m && m.id === 'strata-llm');
     const kleinEntry = list.find(m => m && m.id === 'klein-9b');
     const h3ImgEntry = list.find(m => m && m.id === 'h3-image');
     const h3VidEntry = list.find(m => m && m.id === 'h3');
+    modelState.agnes = !!(agnesEntry && agnesEntry.status === 'ready');
     modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
@@ -2217,6 +2241,7 @@ async function refreshModels() {
       : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
 
     const labels = {
+      'agnes-3.1-flash': { title: 'Agnes 3.1 Flash', desc: modelState.agnes ? i18n('sub_chat_ready') : i18n('sub_chat_off') },
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
       'h3-image': { title: i18n('h3_img_title'), desc: modelState.h3Image ? i18n('h3_img_desc_ready') : i18n('h3_img_desc_missing') },

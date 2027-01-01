@@ -5,10 +5,13 @@
 #include "felsic/device_manager.hpp"
 #include "felsic/http_server.hpp"
 #include "felsic/media_engine.hpp"
+#include "felsic/omni/agnes31_runner.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/version.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -47,6 +50,10 @@ void print_help() {
       << "  --logo-path <path>     Path to felsic-logo.png for Studio UI\n"
       << "  --strata-url <url>     Running Strata OpenAI-compatible HTTP endpoint to proxy\n"
       << "  --strata-api-key <key> Optional Bearer token (or FELSIC_STRATA_API_KEY env var)\n"
+      << "  --agnes-model <path>   Path to Agnes 3.1 Flash shard-1 GGUF (100% native Felsic chat, zero Strata)\n"
+      << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
+      << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
+      << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
       << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
@@ -69,6 +76,10 @@ int main(int argc, char** argv) {
   felsic::HttpServerConfig http_cfg;
   felsic::StrataBridgeConfig strata_cfg;
   felsic::MediaEngineConfig media_cfg;
+  std::string agnes_model_path;
+  double agnes_cache_gb = 6.0;
+  int agnes_device = 0;
+  int agnes_device2 = -1;
   bool check_gpus = false;
   bool serve = false;
 
@@ -98,6 +109,14 @@ int main(int argc, char** argv) {
       strata_cfg.endpoint_url = argv[++i];
     } else if (arg == "--strata-api-key" && i + 1 < argc) {
       strata_cfg.api_key = argv[++i];
+    } else if (arg == "--agnes-model" && i + 1 < argc) {
+      agnes_model_path = argv[++i];
+    } else if (arg == "--agnes-cache-gb" && i + 1 < argc) {
+      agnes_cache_gb = std::strtod(argv[++i], nullptr);
+    } else if (arg == "--agnes-device" && i + 1 < argc) {
+      agnes_device = std::atoi(argv[++i]);
+    } else if (arg == "--agnes-device2" && i + 1 < argc) {
+      agnes_device2 = std::atoi(argv[++i]);
     } else if (arg == "--sd-cli" && i + 1 < argc) {
       // Deprecated no-op kept for backward CLI compatibility (Klein 9B is now native).
       media_cfg.sd_cli_path = argv[++i];
@@ -176,12 +195,31 @@ int main(int argc, char** argv) {
   if (serve) {
     felsic::Scheduler sched(dm);
     felsic::StrataBridge strata(strata_cfg);
-    if (!strata.is_attached()) {
+    felsic::omni::Agnes31Runner agnes;
+    if (!agnes_model_path.empty()) {
+      std::string aerr;
+      const double safe_gb = (std::isfinite(agnes_cache_gb) && agnes_cache_gb > 0.0)
+          ? std::min(agnes_cache_gb, 1024.0)
+          : 0.0;
+      const uint64_t cache_bytes =
+          static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
+      const bool split_active = (agnes_device2 >= 0 && agnes_device2 != agnes_device);
+      if (agnes.load(agnes_model_path, "", agnes_device, cache_bytes, 2048u, aerr, agnes_device2)) {
+        std::cout << "Native Agnes 3.1  : ready on GPU " << agnes_device
+                  << (split_active ? ("+" + std::to_string(agnes_device2) + " Split 100% resident") : "")
+                  << " (zero Strata, trunk+experts=" << (agnes.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
+                  << " GiB, cache_cap=" << (split_active ? 0.0 : agnes_cache_gb) << " GiB)\n";
+      } else {
+        std::cerr << "Warning: failed to load native Agnes model: " << aerr << "\n";
+      }
+    }
+    // Only auto-attach Strata if caller did not configure native Felsic-only Agnes chat.
+    if (!agnes.is_loaded() && !strata.is_attached()) {
       strata.auto_attach_local();
     }
     felsic::MediaEngine media(dm, sched, media_cfg);
     media.start();
-    felsic::HttpServer server(dm, sched, strata, media, http_cfg);
+    felsic::HttpServer server(dm, sched, strata, media, http_cfg, agnes.is_loaded() ? &agnes : nullptr);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
