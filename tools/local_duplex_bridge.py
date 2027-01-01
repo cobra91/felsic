@@ -339,12 +339,12 @@ class DuplexSession:
 
         self.fast_url: str = defaults["fast_url"]
         self.fast_model: str = defaults["fast_model"]
-        self.fast_api_key: str = ""
+        self.fast_api_key: str = os.environ.get("FELSIC_FAST_API_KEY", "").strip()
         self.fast_vision: bool = False
 
         self.heavy_url: str = defaults["heavy_url"]
         self.heavy_model: str = defaults["heavy_model"]
-        self.heavy_api_key: str = ""
+        self.heavy_api_key: str = os.environ.get("FELSIC_HEAVY_API_KEY", "").strip()
         self.heavy_vision: bool = False
 
         self.language: str = defaults["language"]
@@ -392,6 +392,8 @@ class DuplexSession:
                 self.fast_url = safe
         if "fast_model" in cfg:
             self.fast_model = str(cfg.get("fast_model") or "").strip()
+        if "fast_api_key" in cfg:
+            self.fast_api_key = str(cfg.get("fast_api_key") or "").strip()
         if "fast_vision" in cfg:
             self.fast_vision = bool(cfg.get("fast_vision"))
         if "heavy_url" in cfg:
@@ -404,6 +406,8 @@ class DuplexSession:
                     self.heavy_url = safe_h
         if "heavy_model" in cfg:
             self.heavy_model = str(cfg.get("heavy_model") or "").strip()
+        if "heavy_api_key" in cfg:
+            self.heavy_api_key = str(cfg.get("heavy_api_key") or "").strip()
         if "heavy_vision" in cfg:
             self.heavy_vision = bool(cfg.get("heavy_vision"))
         if cfg.get("language"):
@@ -411,20 +415,47 @@ class DuplexSession:
         if "chat_only" in cfg:
             self.chat_only = bool(cfg.get("chat_only"))
 
-    async def interrupt_active_turn(self, reason: str = "listen") -> None:
+    def _localized_phrase(self, key: str) -> str:
+        lang = (self.language or "en").strip().lower()[:2]
+        phrases = {
+            "endpoint_unreachable": {
+                "fr": "Je n'arrive pas à joindre le modèle. Vérifie l'endpoint configuré.",
+                "es": "No puedo conectar con el modelo. Comprueba el endpoint configurado.",
+                "en": "I could not reach the model. Please check the configured endpoint.",
+            },
+            "escalation_done": {
+                "fr": "Le modèle avancé a terminé. La réponse détaillée est affichée dans le chat.",
+                "es": "El modelo avanzado ha terminado. La respuesta detallada está en el chat.",
+                "en": "The advanced model has finished. The detailed answer is shown in the chat.",
+            },
+        }
+        table = phrases.get(key, {})
+        return table.get(lang, table.get("en", ""))
+
+    async def interrupt_active_turn(self, reason: str = "listen", cancel_stt: bool = True) -> None:
         self.cancel_event.set()
-        if reason in ("disconnect", "close") and self.stt_task and not self.stt_task.done():
-            self.stt_task.cancel()
+        if cancel_stt and reason in ("disconnect", "close", "new_turn"):
+            self.stt_seq += 1
+            stt_t = self.stt_task
+            if stt_t and not stt_t.done():
+                stt_t.cancel()
+                try:
+                    await stt_t
+                except asyncio.CancelledError:
+                    if not stt_t.done():
+                        raise
+                except Exception:
+                    pass
+                self.stt_task = None
+        turn_t = self.turn_task
+        if turn_t and not turn_t.done():
+            turn_t.cancel()
             try:
-                await self.stt_task
-            except BaseException:
-                pass
-            self.stt_task = None
-        if self.turn_task and not self.turn_task.done():
-            self.turn_task.cancel()
-            try:
-                await self.turn_task
-            except BaseException:
+                await turn_t
+            except asyncio.CancelledError:
+                if not turn_t.done():
+                    raise
+            except Exception:
                 pass
         self.turn_task = None
         was_speaking = self.ai_speaking
@@ -561,11 +592,11 @@ class DuplexSession:
                         self.cli_allowed_hosts,
                     )
                 except Exception as exc2:
-                    await self.speak_text("Je n'arrive pas à joindre le modèle. Vérifie l'endpoint configuré.")
+                    await self.speak_text(self._localized_phrase("endpoint_unreachable"))
                     await self.send_json({"type": "response.unit.metrics", "metrics": {"error": str(exc2)}})
                     return
             else:
-                await self.speak_text("Je n'arrive pas à joindre le modèle. Vérifie l'endpoint configuré.")
+                await self.speak_text(self._localized_phrase("endpoint_unreachable"))
                 await self.send_json({"type": "response.unit.metrics", "metrics": {"error": str(exc)}})
                 return
 
@@ -625,7 +656,7 @@ class DuplexSession:
                     clean_heavy = re.sub(r"<think>.*?</think>", "", heavy_raw, flags=re.S | re.I).strip() or heavy_raw
                     await self.send_json({"type": "response.chat.display", "text": clean_heavy})
                     await self.send_json({"type": "response.escalation.done", "ok": True, "model": self.heavy_model or self.heavy_url, "action_count": 0})
-                    await self.speak_text("Le modèle avancé a terminé. La réponse détaillée est affichée dans le chat.")
+                    await self.speak_text(self._localized_phrase("escalation_done"))
             except Exception as exc:
                 await self.send_json({"type": "response.escalation.done", "ok": False, "error": str(exc)})
 
@@ -638,7 +669,9 @@ class DuplexSession:
         if seq != self.stt_seq:
             return
         if text:
-            await self.interrupt_active_turn("new_turn")
+            await self.interrupt_active_turn("new_turn", cancel_stt=False)
+            if seq != self.stt_seq:
+                return
             self.turn_task = asyncio.create_task(self.process_user_utterance(text))
 
     async def handle_audio_unit(self, inp: Dict[str, Any]) -> None:

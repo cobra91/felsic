@@ -323,6 +323,7 @@ std::string status_text_for(int code) {
     case 429: return "Too Many Requests";
     case 502: return "Bad Gateway";
     case 503: return "Service Unavailable";
+    case 508: return "Loop Detected";
     default: return "Error";
   }
 }
@@ -367,9 +368,15 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
                                                     const std::string& path,
                                                     const std::string& body,
                                                     const std::string& auth_header,
-                                                    bool csrf_ok) {
+                                                    bool csrf_ok,
+                                                    bool forwarded_hop) {
   if (method == "OPTIONS") {
     return {204, "No Content", "text/plain", ""};
+  }
+
+  if (forwarded_hop && (path == "/v1/chat/completions" || path == "/v1/models")) {
+    return {508, "Loop Detected", "application/json",
+            "{\"error\":\"proxy_loop_detected\",\"hint\":\"Refusing to proxy a request already forwarded by felsicd\"}"};
   }
 
   if (method == "GET" && (path == "/" || path == "/index.html")) {
@@ -437,20 +444,27 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     const std::string requested = json::get_string(body, "endpoint", "");
     auto sync_strata_endpoint = [&]() {
       if (strata_.is_attached()) {
+        const auto existing = endpoints_.get("strata-local");
         EndpointSpec ep;
         ep.id = "strata-local";
         ep.name = "Strata Endpoint";
         ep.url = strata_.endpoint_url();
         ep.api_key = strata_.api_key();
-        ep.role = endpoints_.empty() ? "primary" : "chat";
-        endpoints_.upsert(ep);
-        endpoints_.probe("strata-local");
+        ep.role = existing.has_value() ? existing->role : (endpoints_.empty() ? "primary" : "chat");
+        if (endpoints_.upsert(ep)) {
+          endpoints_.probe("strata-local");
+        }
       }
     };
     if (!requested.empty()) {
       if (!StrataBridge::is_loopback_url(requested)) {
         return {400, "Bad Request", "application/json",
                 "{\"error\":\"non_loopback_endpoint_rejected\",\"hint\":\"Only local loopback http:// URLs are allowed\"}"};
+      }
+      const uint16_t self_p = bound_port_.load(std::memory_order_acquire);
+      if (self_p != 0 && requested.find(":" + std::to_string(self_p)) != std::string::npos) {
+        return {400, "Bad Request", "application/json",
+                "{\"error\":\"self_endpoint_rejected\",\"hint\":\"Cannot attach Strata to felsicd's own listen port\"}"};
       }
       if (StrataBridge::probe_endpoint(requested, 500)) {
         if (!strata_.set_endpoint_url(requested)) {
@@ -492,12 +506,13 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       return {code, text, "application/json", "{\"error\":\"" + json::escape(err) + "\"}"};
     }
     if (!strata_.endpoint_url().empty()) {
+      const auto existing = endpoints_.get("strata-local");
       EndpointSpec ep;
       ep.id = "strata-local";
       ep.name = "Strata Endpoint";
       ep.url = strata_.endpoint_url();
       ep.api_key = strata_.api_key();
-      ep.role = endpoints_.empty() ? "primary" : "chat";
+      ep.role = existing.has_value() ? existing->role : (endpoints_.empty() ? "primary" : "chat");
       endpoints_.upsert(ep);
     }
     return {202, "Accepted", "application/json",
@@ -928,9 +943,21 @@ bool HttpServer::run() {
     return false;
   }
 
+  sockaddr_in bound{};
+#ifdef _WIN32
+  int bound_len = sizeof(bound);
+#else
+  socklen_t bound_len = sizeof(bound);
+#endif
+  uint16_t actual_port = cfg_.port;
+  if (getsockname(ls, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) {
+    actual_port = ntohs(bound.sin_port);
+  }
+  endpoints_.set_self_listen(cfg_.host, actual_port);
   listen_fd_.store(static_cast<intptr_t>(ls));
   running_.store(true);
-  std::cout << "Felsic Studio UI  : http://" << cfg_.host << ":" << cfg_.port << "/\n";
+  bound_port_.store(actual_port, std::memory_order_release);
+  std::cout << "Felsic Studio UI  : http://" << cfg_.host << ":" << actual_port << "/\n";
   std::cout << "Strata LLM bridge : " << (strata_.is_attached() ? strata_.endpoint_url() : "unattached (--strata-url)") << "\n";
   std::cout << "Klein 9B media    : " << (media_.is_configured() ? "ready" : "unconfigured (--klein-*)") << "\n";
   std::cout << std::flush;
@@ -951,93 +978,118 @@ bool HttpServer::run() {
     }
 
     active_handlers_.fetch_add(1);
-    std::thread([this, cs, loopback_only]() {
+    std::thread([this, cs, loopback_only, actual_port]() {
       struct HandlerGuard {
         std::atomic<int>& cnt;
-        ~HandlerGuard() { cnt.fetch_sub(1); }
-      } guard{active_handlers_};
+        socket_t sock;
+        ~HandlerGuard() {
+          close_socket(sock);
+          cnt.fetch_sub(1);
+        }
+      } guard{active_handlers_, cs};
+      try {
 #ifdef _WIN32
-      const DWORD rcv_ms = 15000;
-      setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_ms), sizeof(rcv_ms));
+        const DWORD rcv_ms = 15000;
+        setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_ms), sizeof(rcv_ms));
 #else
-      timeval tv{};
-      tv.tv_sec = 15;
-      tv.tv_usec = 0;
-      setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        timeval tv{};
+        tv.tv_sec = 15;
+        tv.tv_usec = 0;
+        setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
-      std::string raw;
-      char buf[4096];
-      size_t header_end = std::string::npos;
-      size_t content_length = 0;
+        std::string raw;
+        char buf[4096];
+        size_t header_end = std::string::npos;
+        size_t content_length = 0;
 
-      while (raw.size() < 32 * 1024 * 1024) {
+        while (raw.size() < 32 * 1024 * 1024) {
 #ifdef _WIN32
-        const int n = recv(cs, buf, sizeof(buf), 0);
+          const int n = recv(cs, buf, sizeof(buf), 0);
 #else
-        const ssize_t n = recv(cs, buf, sizeof(buf), 0);
+          const ssize_t n = recv(cs, buf, sizeof(buf), 0);
 #endif
-        if (n <= 0) break;
-        raw.append(buf, static_cast<size_t>(n));
-        if (header_end == std::string::npos) {
-          header_end = raw.find("\r\n\r\n");
-          if (header_end != std::string::npos) {
-            content_length = parse_content_length(raw.substr(0, header_end));
+          if (n <= 0) break;
+          raw.append(buf, static_cast<size_t>(n));
+          if (header_end == std::string::npos) {
+            header_end = raw.find("\r\n\r\n");
+            if (header_end != std::string::npos) {
+              content_length = parse_content_length(raw.substr(0, header_end));
+            }
+          }
+          if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_length) {
+            break;
           }
         }
-        if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_length) {
-          break;
-        }
-      }
 
-      if (header_end != std::string::npos) {
-        if (raw.size() < header_end + 4 + content_length) {
-          const std::string wire = build_http_response(
-              408, "Request Timeout", "application/json", "{\"error\":\"incomplete_request_body\"}");
-          send_all(cs, wire);
-        } else {
-          const std::string header_block = raw.substr(0, header_end);
-          const std::string body = raw.substr(header_end + 4, content_length);
-          const size_t line_end = header_block.find("\r\n");
-          const std::string req_line = header_block.substr(0, line_end);
-          std::istringstream rs(req_line);
-          std::string method, full_path;
-          rs >> method >> full_path;
-          const size_t qpos = full_path.find('?');
-          const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
+        if (header_end != std::string::npos) {
+          if (raw.size() < header_end + 4 + content_length) {
+            const std::string wire = build_http_response(
+                408, "Request Timeout", "application/json", "{\"error\":\"incomplete_request_body\"}");
+            send_all(cs, wire);
+          } else {
+            const std::string header_block = raw.substr(0, header_end);
+            const std::string body = raw.substr(header_end + 4, content_length);
+            const size_t line_end = header_block.find("\r\n");
+            const std::string req_line = header_block.substr(0, line_end);
+            std::istringstream rs(req_line);
+            std::string method, full_path;
+            rs >> method >> full_path;
+            const size_t qpos = full_path.find('?');
+            const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
 
-          const std::string host_hdr = parse_header_value(header_block, "host");
-          const std::string req_origin = parse_header_value(header_block, "origin");
-          const std::string auth_header = parse_header_value(header_block, "authorization");
-          const std::string csrf_header = parse_header_value(header_block, "x-felsic-token");
-          const bool csrf_ok = constant_time_equal(csrf_header, csrf_token_);
+            const std::string host_hdr = parse_header_value(header_block, "host");
+            const std::string req_origin = parse_header_value(header_block, "origin");
+            const std::string auth_header = parse_header_value(header_block, "authorization");
+            const std::string csrf_header = parse_header_value(header_block, "x-felsic-token");
+            const bool forwarded_hop = !parse_header_value(header_block, "x-felsic-forwarded").empty();
+            const bool csrf_ok = constant_time_equal(csrf_header, csrf_token_);
 
-          if (loopback_only) {
-            const std::string allowed_origin =
-                is_allowed_loopback_origin(req_origin, cfg_.host, cfg_.port) ? req_origin : "";
-            if (!is_allowed_host_header(host_hdr, cfg_.host, cfg_.port)) {
-              const std::string wire = build_http_response(
-                  403, "Forbidden", "application/json", "{\"error\":\"host_not_allowed\"}");
-              send_all(cs, wire);
-            } else if (!req_origin.empty() && allowed_origin.empty()) {
-              const std::string wire = build_http_response(
-                  403, "Forbidden", "application/json", "{\"error\":\"origin_not_allowed\"}");
-              send_all(cs, wire);
+            if (loopback_only) {
+              const std::string allowed_origin =
+                  is_allowed_loopback_origin(req_origin, cfg_.host, actual_port) ? req_origin : "";
+              if (!is_allowed_host_header(host_hdr, cfg_.host, actual_port)) {
+                const std::string wire = build_http_response(
+                    403, "Forbidden", "application/json", "{\"error\":\"host_not_allowed\"}");
+                send_all(cs, wire);
+              } else if (!req_origin.empty() && allowed_origin.empty()) {
+                const std::string wire = build_http_response(
+                    403, "Forbidden", "application/json", "{\"error\":\"origin_not_allowed\"}");
+                send_all(cs, wire);
+              } else {
+                const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
+                const std::string wire = build_http_response(
+                    resp.status, resp.status_text, resp.content_type, resp.body, allowed_origin);
+                send_all(cs, wire);
+              }
             } else {
-              const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok);
+              const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
               const std::string wire = build_http_response(
-                  resp.status, resp.status_text, resp.content_type, resp.body, allowed_origin);
+                  resp.status, resp.status_text, resp.content_type, resp.body, "*");
               send_all(cs, wire);
             }
-          } else {
-            const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok);
-            const std::string wire = build_http_response(
-                resp.status, resp.status_text, resp.content_type, resp.body, "*");
-            send_all(cs, wire);
           }
         }
+      } catch (...) {
+        static constexpr char kErr500[] =
+            "HTTP/1.1 500 Internal Server Error\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 33\r\n"
+            "Connection: close\r\n\r\n"
+            "{\"error\":\"internal_server_error\"}";
+        size_t sent = 0;
+        const size_t total = sizeof(kErr500) - 1;
+        while (sent < total) {
+#ifdef _WIN32
+          const int n = send(cs, kErr500 + sent, static_cast<int>(total - sent), 0);
+#elif defined(MSG_NOSIGNAL)
+          const ssize_t n = send(cs, kErr500 + sent, total - sent, MSG_NOSIGNAL);
+#else
+          const ssize_t n = send(cs, kErr500 + sent, total - sent, 0);
+#endif
+          if (n <= 0) break;
+          sent += static_cast<size_t>(n);
+        }
       }
-
-      close_socket(cs);
     }).detach();
   }
 

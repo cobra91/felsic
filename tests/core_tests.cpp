@@ -485,8 +485,7 @@ void test_endpoint_registry_and_http_routes() {
   EXPECT(saw_image_url.load());
   EXPECT(px.body.find("Vision chat OK") != std::string::npos);
 
-  // End-to-end HttpServer route test on ephemeral high port 18099 (loopback CSRF mode)
-  constexpr uint16_t kTestPort = 18099;
+  // End-to-end HttpServer route test on OS-assigned ephemeral port (loopback CSRF mode)
   felsic::DeviceManager dm;
   felsic::Scheduler sched(dm);
   felsic::StrataBridge strata;
@@ -494,14 +493,21 @@ void test_endpoint_registry_and_http_routes() {
   felsic::MediaEngine media(dm, sched, {});
   felsic::HttpServerConfig cfg;
   cfg.host = "127.0.0.1";
-  cfg.port = kTestPort;
+  cfg.port = 0;
   cfg.duplex_ws_url = "ws://127.0.0.1:8080/backend";
   felsic::HttpServer srv(dm, sched, strata, http_eps, media, cfg);
 
   std::thread srv_thr([&]() { srv.run(); });
+  uint16_t test_port = 0;
+  for (int i = 0; i < 80; ++i) {
+    test_port = srv.bound_port();
+    if (test_port != 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT(test_port != 0);
   std::string health;
   for (int i = 0; i < 40; ++i) {
-    health = raw_http_call(kTestPort, "GET", "/health");
+    health = raw_http_call(test_port, "GET", "/health");
     if (!health.empty()) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
@@ -510,80 +516,102 @@ void test_endpoint_registry_and_http_routes() {
 
   const std::string tok_hdr = "X-Felsic-Token: " + srv.csrf_token() + "\r\n";
 
-  const std::string root = raw_http_call(kTestPort, "GET", "/");
+  const std::string root = raw_http_call(test_port, "GET", "/");
   EXPECT(root.find("200 OK") != std::string::npos);
   EXPECT(root.find("name=\"felsic-token\" content=\"" + srv.csrf_token() + "\"") != std::string::npos);
 
-  const std::string manifest = raw_http_call(kTestPort, "GET", "/manifest.json");
+  const std::string manifest = raw_http_call(test_port, "GET", "/manifest.json");
   EXPECT(manifest.find("200 OK") != std::string::npos && manifest.find("Felsic Studio") != std::string::npos);
 
-  const std::string cat = raw_http_call(kTestPort, "GET", "/v1/catalog");
+  const std::string cat = raw_http_call(test_port, "GET", "/v1/catalog");
   EXPECT(cat.find("200 OK") != std::string::npos && cat.find("klein-9b") != std::string::npos);
 
   // Verify DNS-rebinding Host block, cross-port CORS block, and missing-token 401
-  const std::string bad_host = raw_http_call(kTestPort, "GET", "/health", "", "", "rebind.evil.test:18099");
+  const std::string bad_host = raw_http_call(
+      test_port, "GET", "/health", "", "", "rebind.evil.test:" + std::to_string(test_port));
   EXPECT(bad_host.find("403 Forbidden") != std::string::npos);
-  const std::string bad_cors = raw_http_call(kTestPort, "GET", "/health", "", "Origin: http://localhost:3000\r\n");
+  const std::string bad_cors = raw_http_call(test_port, "GET", "/health", "", "Origin: http://localhost:3000\r\n");
   EXPECT(bad_cors.find("403 Forbidden") != std::string::npos);
-  const std::string tauri_cors = raw_http_call(kTestPort, "GET", "/health", "", "Origin: http://tauri.localhost\r\n");
+  const std::string tauri_cors = raw_http_call(test_port, "GET", "/health", "", "Origin: http://tauri.localhost\r\n");
   EXPECT(tauri_cors.find("200 OK") != std::string::npos);
 
   const std::string unauth_ep = raw_http_call(
-      kTestPort, "POST", "/v1/endpoints",
+      test_port, "POST", "/v1/endpoints",
       R"({"id":"unauth-test","name":"Bad","url":"http://127.0.0.1:19999","role":"primary","probe":false})");
   EXPECT(unauth_ep.find("401 Unauthorized") != std::string::npos);
 
-  const std::string dcfg1 = raw_http_call(kTestPort, "GET", "/v1/duplex/config");
+  // Verify self-referencing endpoint and proxy loop header are both rejected
+  const std::string self_ep = raw_http_call(
+      test_port, "POST", "/v1/endpoints",
+      std::string(R"({"id":"self-loop","name":"Self","url":"http://127.0.0.1:)") +
+          std::to_string(test_port) + R"(","role":"chat","probe":false})",
+      tok_hdr);
+  EXPECT(self_ep.find("400 Bad Request") != std::string::npos &&
+         self_ep.find("self_endpoint_rejected") != std::string::npos);
+
+  const std::string loop_req = raw_http_call(
+      test_port, "POST", "/v1/chat/completions",
+      R"({"model":"strata-llm","messages":[{"role":"user","content":"hi"}]})",
+      tok_hdr + "X-Felsic-Forwarded: 1\r\n");
+  EXPECT(loop_req.find("508 Loop Detected") != std::string::npos);
+
+  const std::string dcfg1 = raw_http_call(test_port, "GET", "/v1/duplex/config");
   EXPECT(dcfg1.find("ws://127.0.0.1:8080/backend") != std::string::npos);
-  const std::string dcfg2 = raw_http_call(kTestPort, "POST", "/v1/duplex/config",
+  const std::string dcfg2 = raw_http_call(test_port, "POST", "/v1/duplex/config",
                                           R"({"ws_url":"ws://192.168.1.42:8080/backend"})", tok_hdr);
   EXPECT(dcfg2.find("ws://192.168.1.42:8080/backend") != std::string::npos);
-  const std::string dcfg_bad = raw_http_call(kTestPort, "POST", "/v1/duplex/config",
+  const std::string dcfg_bad = raw_http_call(test_port, "POST", "/v1/duplex/config",
                                              R"({"ws_url":"http://evil.example/backend"})", tok_hdr);
   EXPECT(dcfg_bad.find("400 Bad Request") != std::string::npos);
 
   // Verify multi-turn chat /image cross-call inspects ONLY the last user message
   const std::string mt_normal = raw_http_call(
-      kTestPort, "POST", "/v1/chat/completions",
+      test_port, "POST", "/v1/chat/completions",
       R"({"model":"strata-llm","messages":[{"role":"user","content":"/image a cat"},{"role":"assistant","content":"ok"},{"role":"user","content":"normal question"}]})",
       tok_hdr);
   EXPECT(mt_normal.find("chatcmpl-crosscall-") == std::string::npos);
   const std::string mt_cmd = raw_http_call(
-      kTestPort, "POST", "/v1/chat/completions",
+      test_port, "POST", "/v1/chat/completions",
       R"({"model":"strata-llm","messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"/image a dog"}]})",
       tok_hdr);
   EXPECT(mt_cmd.find("chatcmpl-crosscall-") != std::string::npos);
 
   const std::string ep_add = raw_http_call(
-      kTestPort, "POST", "/v1/endpoints",
+      test_port, "POST", "/v1/endpoints",
       R"({"id":"ws-test","name":"WS","url":"http://127.0.0.1:19999","role":"primary","probe":false})", tok_hdr);
   EXPECT(ep_add.find("200 OK") != std::string::npos && ep_add.find("\"ws-test\"") != std::string::npos);
-  const std::string ep_del = raw_http_call(kTestPort, "DELETE", "/v1/endpoints/ws-test", "", tok_hdr);
+  const std::string ep_del = raw_http_call(test_port, "DELETE", "/v1/endpoints/ws-test", "", tok_hdr);
   EXPECT(ep_del.find("200 OK") != std::string::npos && ep_del.find("\"ws-test\"") == std::string::npos);
 
   srv.stop();
   if (srv_thr.joinable()) srv_thr.join();
 
   // Verify Bearer token auth mode (#33 v1) protects /v1/endpoints & /v1/duplex/config cleanly
-  constexpr uint16_t kBearerPort = 18100;
   felsic::HttpServerConfig bcfg;
   bcfg.host = "127.0.0.1";
-  bcfg.port = kBearerPort;
+  bcfg.port = 0;
   bcfg.api_token = "test-bearer-secret";
   bcfg.duplex_ws_url = "ws://192.168.1.42:8080/backend";
   felsic::HttpServer bsrv(dm, sched, strata, http_eps, media, bcfg);
   std::thread bsrv_thr([&]() { bsrv.run(); });
+  uint16_t bearer_port = 0;
+  for (int i = 0; i < 80; ++i) {
+    bearer_port = bsrv.bound_port();
+    if (bearer_port != 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT(bearer_port != 0);
   std::string bhealth;
   for (int i = 0; i < 40; ++i) {
-    bhealth = raw_http_call(kBearerPort, "GET", "/health");
+    bhealth = raw_http_call(bearer_port, "GET", "/health");
     if (!bhealth.empty()) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
   EXPECT(bhealth.find("\"auth_required\":true") != std::string::npos);
-  EXPECT(raw_http_call(kBearerPort, "GET", "/v1/duplex/config").find("401 Unauthorized") != std::string::npos);
+  EXPECT(raw_http_call(bearer_port, "GET", "/v1/duplex/config").find("401 Unauthorized") != std::string::npos);
   const std::string bhdr = "Authorization: Bearer test-bearer-secret\r\n";
-  EXPECT(raw_http_call(kBearerPort, "GET", "/v1/duplex/config", "", bhdr).find("ws://192.168.1.42:8080/backend") != std::string::npos);
-  EXPECT(raw_http_call(kBearerPort, "POST", "/v1/duplex/config",
+  EXPECT(raw_http_call(bearer_port, "GET", "/v1/duplex/config", "", bhdr).find("ws://192.168.1.42:8080/backend") != std::string::npos);
+  EXPECT(raw_http_call(bearer_port, "POST", "/v1/duplex/config",
                        R"({"ws_url":"ws://127.0.0.1:8080/backend"})", bhdr).find("200 OK") != std::string::npos);
   bsrv.stop();
   if (bsrv_thr.joinable()) bsrv_thr.join();

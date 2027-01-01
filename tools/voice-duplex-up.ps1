@@ -39,8 +39,15 @@ if (-not (Test-Path $PyExe)) {
   if ($LASTEXITCODE -ne 0) { throw "Failed to create Python venv (exit $LASTEXITCODE)" }
 }
 
-& $PyExe -c "import websockets, faster_whisper, piper, numpy" 2>$null
-if ($LASTEXITCODE -ne 0) {
+$PrevEap = $ErrorActionPreference
+try {
+  $ErrorActionPreference = "Continue"
+  & $PyExe -c "import websockets, faster_whisper, piper, numpy" 2>$null
+  $ImportExit = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $PrevEap
+}
+if ($ImportExit -ne 0) {
   Write-Host "[Felsic Voice] Installing voice duplex dependencies in $VenvDir..."
   & $PyExe -m pip install -q --upgrade pip
   if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed (exit $LASTEXITCODE)" }
@@ -48,11 +55,28 @@ if ($LASTEXITCODE -ne 0) {
   if ($LASTEXITCODE -ne 0) { throw "Dependency install failed (exit $LASTEXITCODE)" }
 }
 
-$OnnxPath = Join-Path $ModelsDir "$VoiceName.onnx"
-if (-not (Test-Path $OnnxPath)) {
+function Find-VoiceOnnx {
+  param([string]$Root, [string]$Name)
+  $Found = Get-ChildItem -Path $Root -Recurse -File -Filter "$Name.onnx" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($Found) { return $Found.FullName }
+  return $null
+}
+
+$OnnxPath = Find-VoiceOnnx -Root $ModelsDir -Name $VoiceName
+if (-not $OnnxPath) {
   Write-Host "[Felsic Voice] Downloading Piper neural voice $VoiceName..."
-  & $PyExe -m piper.download_voices --download-dir $ModelsDir $VoiceName
+  $PrevEap = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = "Continue"
+    $HelpOut = (& $PyExe -m piper.download_voices --help 2>&1) -join " "
+  } finally {
+    $ErrorActionPreference = $PrevEap
+  }
+  $DirFlag = if ($HelpOut -match "--data-dir") { "--data-dir" } else { "--download-dir" }
+  & $PyExe -m piper.download_voices $DirFlag $ModelsDir $VoiceName
   if ($LASTEXITCODE -ne 0) { throw "Piper voice download failed (exit $LASTEXITCODE)" }
+  $OnnxPath = Find-VoiceOnnx -Root $ModelsDir -Name $VoiceName
+  if (-not $OnnxPath) { throw "Piper voice model $VoiceName.onnx not found in $ModelsDir after download." }
 }
 
 $BridgeArgs = @(
@@ -69,3 +93,4 @@ if ($HeavyUrl) { $BridgeArgs += @("--heavy-url", $HeavyUrl) }
 if ($HeavyModel) { $BridgeArgs += @("--heavy-model", $HeavyModel) }
 
 & $PyExe @BridgeArgs
+exit $LASTEXITCODE

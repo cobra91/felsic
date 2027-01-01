@@ -8,10 +8,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <unordered_set>
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
@@ -42,7 +44,6 @@
   }
 #else
   #include <arpa/inet.h>
-  #include <cerrno>
   #include <fcntl.h>
   #include <netdb.h>
   #include <netinet/in.h>
@@ -88,17 +89,34 @@ std::string ep_decode_chunked(const std::string& raw) {
   while (pos < raw.size()) {
     const size_t line_end = raw.find("\r\n", pos);
     if (line_end == std::string::npos) break;
-    const std::string size_str = raw.substr(pos, line_end - pos);
+    std::string size_str = raw.substr(pos, line_end - pos);
+    const size_t semi = size_str.find(';');
+    if (semi != std::string::npos) size_str.resize(semi);
+    while (!size_str.empty() && (size_str.front() == ' ' || size_str.front() == '\t')) size_str.erase(size_str.begin());
+    while (!size_str.empty() && (size_str.back() == ' ' || size_str.back() == '\t')) size_str.pop_back();
+    if (size_str.empty()) break;
+    bool all_hex = true;
+    for (unsigned char c : size_str) {
+      if (!std::isxdigit(c)) {
+        all_hex = false;
+        break;
+      }
+    }
+    if (!all_hex) break;
     char* end = nullptr;
-    const unsigned long chunk_sz = std::strtoul(size_str.c_str(), &end, 16);
-    if (end == size_str.c_str() || chunk_sz == 0) break;
+    errno = 0;
+    const unsigned long long chunk_sz = std::strtoull(size_str.c_str(), &end, 16);
+    if (end == size_str.c_str() || *end != '\0' || errno == ERANGE || chunk_sz == 0) break;
     pos = line_end + 2;
-    if (pos + chunk_sz > raw.size()) {
-      out.append(raw.data() + pos, raw.size() - pos);
+    if (pos >= raw.size()) break;
+    const size_t remaining = raw.size() - pos;
+    if (chunk_sz > static_cast<unsigned long long>(remaining)) {
+      out.append(raw.data() + pos, remaining);
       break;
     }
-    out.append(raw.data() + pos, chunk_sz);
-    pos += chunk_sz;
+    const size_t take = static_cast<size_t>(chunk_sz);
+    out.append(raw.data() + pos, take);
+    pos += take;
     if (pos + 2 <= raw.size() && raw[pos] == '\r' && raw[pos + 1] == '\n') {
       pos += 2;
     }
@@ -348,7 +366,8 @@ ProxyResponse EndpointRegistry::http_request(const std::string& url,
   std::ostringstream req;
   req << method << " " << target_path << " HTTP/1.1\r\n"
       << "Host: " << host << ":" << port << "\r\n"
-      << "Accept: application/json\r\n";
+      << "Accept: application/json\r\n"
+      << "X-Felsic-Forwarded: 1\r\n";
   if (!api_key.empty()) {
     req << "Authorization: Bearer " << api_key << "\r\n";
   }
@@ -414,16 +433,23 @@ ProxyResponse EndpointRegistry::http_request(const std::string& url,
   return resp;
 }
 
+void EndpointRegistry::set_self_listen(const std::string& host, uint16_t port) {
+  std::lock_guard<std::mutex> lk(mu_);
+  self_host_ = ep_to_lower(host);
+  self_port_ = port;
+}
+
 bool EndpointRegistry::upsert(EndpointSpec spec, std::string* error_out) {
   if (!is_valid_id(spec.id)) {
     if (error_out) *error_out = "invalid_endpoint_id";
     return false;
   }
   spec.url = normalize_url(spec.url);
+  std::string parsed_host;
+  uint16_t parsed_port = 0;
   if (spec.kind != "local_omni") {
-    std::string h, bp;
-    uint16_t p = 0;
-    if (!parse_http_url(spec.url, h, p, bp)) {
+    std::string bp;
+    if (!parse_http_url(spec.url, parsed_host, parsed_port, bp)) {
       if (error_out) *error_out = "invalid_endpoint_url";
       return false;
     }
@@ -437,6 +463,16 @@ bool EndpointRegistry::upsert(EndpointSpec spec, std::string* error_out) {
   if (spec.timeout_ms <= 0) spec.timeout_ms = 120000;
 
   std::lock_guard<std::mutex> lk(mu_);
+  if (spec.kind != "local_omni" && self_port_ != 0 && parsed_port == self_port_) {
+    const std::string lh = ep_to_lower(parsed_host);
+    const bool target_is_loopback = (lh == "127.0.0.1" || lh == "localhost" || lh == "::1" || lh == "0.0.0.0");
+    const bool self_is_any = (self_host_.empty() || self_host_ == "0.0.0.0" || self_host_ == "::");
+    const bool self_is_loopback = (self_host_ == "127.0.0.1" || self_host_ == "localhost" || self_host_ == "::1");
+    if (lh == self_host_ || (target_is_loopback && (self_is_loopback || self_is_any))) {
+      if (error_out) *error_out = "self_endpoint_rejected";
+      return false;
+    }
+  }
   if (spec.role == "primary") {
     for (auto& existing : endpoints_) {
       if (existing.id != spec.id && existing.role == "primary") {
@@ -534,12 +570,15 @@ bool EndpointRegistry::empty() const {
 
 std::vector<std::string> EndpointRegistry::parse_models_list(const std::string& models_json) {
   std::vector<std::string> ids;
+  std::unordered_set<std::string> seen;
   size_t pos = 0;
+  constexpr size_t kMaxLookahead = 4096;
   while (pos < models_json.size()) {
     const size_t key_pos = models_json.find("\"id\"", pos);
     if (key_pos == std::string::npos) break;
-    const std::string val = json::get_string(models_json.substr(key_pos), "id");
-    if (!val.empty() && std::find(ids.begin(), ids.end(), val) == ids.end()) {
+    const size_t win_len = std::min<size_t>(kMaxLookahead, models_json.size() - key_pos);
+    const std::string val = json::get_string(models_json.substr(key_pos, win_len), "id");
+    if (!val.empty() && seen.insert(val).second) {
       ids.push_back(val);
     }
     pos = key_pos + 4;

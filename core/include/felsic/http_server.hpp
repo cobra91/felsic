@@ -42,6 +42,9 @@ public:
   // Per-boot random CSRF token injected into / for loopback mutating duplex/endpoint routes.
   const std::string& csrf_token() const { return csrf_token_; }
 
+  // Actual bound TCP port (useful when cfg.port == 0 requests an ephemeral port).
+  uint16_t bound_port() const { return bound_port_.load(std::memory_order_acquire); }
+
 private:
   struct HttpResponse {
     int status = 200;
@@ -54,7 +57,8 @@ private:
                               const std::string& path,
                               const std::string& body,
                               const std::string& auth_header,
-                              bool csrf_ok);
+                              bool csrf_ok,
+                              bool forwarded_hop);
 
   DeviceManager& dm_;
   Scheduler& sched_;
@@ -68,6 +72,7 @@ private:
   std::atomic<bool> running_{false};
   std::atomic<int> active_handlers_{0};
   std::atomic<intptr_t> listen_fd_{-1};
+  std::atomic<uint16_t> bound_port_{0};
 };
 
 } // namespace felsic

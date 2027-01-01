@@ -41,9 +41,24 @@ if ! "${VENV}/bin/python" -c "import websockets, faster_whisper, piper, numpy" >
   "${VENV}/bin/python" -m pip install -q websockets faster-whisper piper-tts numpy
 fi
 
-if [[ ! -f "${MODELS}/${VOICE_NAME}.onnx" ]]; then
+find_voice_onnx() {
+  find "${MODELS}" -type f -name "${VOICE_NAME}.onnx" 2>/dev/null | awk 'NR==1{print}' || true
+}
+
+ONNX_PATH="$(find_voice_onnx)"
+if [[ -z "${ONNX_PATH}" ]]; then
   echo "[Felsic Voice] Downloading Piper neural voice ${VOICE_NAME}..."
-  "${VENV}/bin/python" -m piper.download_voices --download-dir "${MODELS}" "${VOICE_NAME}"
+  HELP_OUT="$("${VENV}/bin/python" -m piper.download_voices --help 2>&1 || true)"
+  if [[ "${HELP_OUT}" == *"--data-dir"* ]]; then
+    "${VENV}/bin/python" -m piper.download_voices --data-dir "${MODELS}" "${VOICE_NAME}"
+  else
+    "${VENV}/bin/python" -m piper.download_voices --download-dir "${MODELS}" "${VOICE_NAME}"
+  fi
+  ONNX_PATH="$(find_voice_onnx)"
+  if [[ -z "${ONNX_PATH}" ]]; then
+    echo "[Felsic Voice] Error: ${VOICE_NAME}.onnx not found in ${MODELS} after download." >&2
+    exit 1
+  fi
 fi
 
 exec "${VENV}/bin/python" "${SCRIPT_DIR}/local_duplex_bridge.py" \
@@ -55,4 +70,4 @@ exec "${VENV}/bin/python" "${SCRIPT_DIR}/local_duplex_bridge.py" \
   --heavy-model "${HEAVY_MODEL}" \
   --language "${LANG_CODE}" \
   --allowed-origin-ports "${ALLOWED_PORTS}" \
-  --piper-model "${MODELS}/${VOICE_NAME}.onnx"
+  --piper-model "${ONNX_PATH}"

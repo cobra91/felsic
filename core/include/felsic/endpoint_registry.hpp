@@ -36,6 +36,9 @@ class EndpointRegistry {
 public:
   EndpointRegistry() = default;
 
+  // Records the daemon's own listen address so self-referencing endpoints are rejected.
+  void set_self_listen(const std::string& host, uint16_t port);
+
   // Inserts or updates an endpoint by ID. Returns false if id or url is invalid.
   bool upsert(EndpointSpec spec, std::string* error_out = nullptr);
 
@@ -84,6 +87,8 @@ private:
                                     int timeout_ms);
 
   mutable std::mutex mu_;
+  std::string self_host_;
+  uint16_t self_port_ = 0;
   std::vector<EndpointSpec> endpoints_;
 };
 
