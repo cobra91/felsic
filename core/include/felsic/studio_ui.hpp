@@ -802,26 +802,60 @@ inline const std::string kStudioHtml =
   }
   .live-capsule {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    height: 42px; padding: 0 10px 0 12px; margin-bottom: 8px; border-radius: 12px;
+    min-height: 44px; padding: 4px 10px 4px 12px; margin-bottom: 8px; border-radius: 12px;
     background: #141820; border: 1px solid var(--border-strong);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36); flex-wrap: wrap;
   }
-  .lc-left { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
-  .lc-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .live-capsule.sharing { border-color: #214e39; }
+  .lc-left { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; flex: 1 1 130px; }
+  .lc-right { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; max-width: 100%; min-width: 0; flex-wrap: wrap; }
   .lc-dot {
     width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0;
     animation: felsicPulse 1.8s ease-in-out infinite;
   }
-  .live-capsule.speaking .lc-dot { background: var(--cyan); }
-  .live-capsule.muted .lc-dot { background: var(--amber); animation: none; }
+  .live-capsule.speaking .lc-dot, .screen-overlay.speaking .lc-dot { background: var(--cyan); }
+  .live-capsule.muted .lc-dot, .screen-overlay.muted .lc-dot { background: var(--amber); animation: none; }
   .cv-eq { display: inline-flex; align-items: center; gap: 2px; height: 14px; width: 16px; justify-content: center; flex-shrink: 0; }
   .cv-eq i { display: block; width: 2px; height: 4px; background: var(--text); border-radius: 2px; transition: height .08s ease; }
-  .live-capsule.speaking .cv-eq i { background: var(--cyan); }
-  .live-capsule.muted .cv-eq i { background: var(--muted); }
+  .live-capsule.speaking .cv-eq i, .screen-overlay.speaking .cv-eq i { background: var(--cyan); }
+  .live-capsule.muted .cv-eq i, .screen-overlay.muted .cv-eq i { background: var(--muted); }
   .cv-state { font-size: 12px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+  /* Teams-style Split Controls ([Mic | v], [Cam | v]) */
+  .cv-split {
+    display: inline-flex; align-items: center; height: 28px; border-radius: 8px;
+    background: var(--surface); border: 1px solid var(--border);
+    transition: background .15s, border-color .15s;
+  }
+  .cv-split:hover { border-color: var(--border-strong); }
+  .cv-split.cam-on { background: #142633; border-color: #214a60; }
+  .cv-split.muted-on { background: #2b181b; border-color: #59262c; }
+  .cv-split-main {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 30px; height: 100%; border: none; border-radius: 7px 0 0 7px; background: transparent;
+    color: var(--text); cursor: pointer; padding: 0;
+  }
+  .cv-split-main:hover { background: var(--surface-hover); }
+  .cv-split.cam-on .cv-split-main:hover, .cv-split.cam-on .cv-split-caret:hover { background: rgba(56, 189, 248, 0.14); }
+  .cv-split.muted-on .cv-split-main:hover, .cv-split.muted-on .cv-split-caret:hover { background: rgba(248, 113, 113, 0.14); }
+  .cv-split.cam-on .cv-split-main, .cv-split.cam-on .cv-split-caret { color: var(--cyan); }
+  .cv-split.muted-on .cv-split-main, .cv-split.muted-on .cv-split-caret { color: #fca5a5; }
+  .cv-split-caret {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 100%; border: none; border-radius: 0 7px 7px 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; padding: 0;
+  }
+  .cv-split-caret:hover, .cv-split-caret.open { background: var(--surface-hover); color: var(--text); }
+  .cv-split-main:focus-visible, .cv-split-caret:focus-visible,
+  .cv-icon-btn:focus-visible, .cv-btn:focus-visible,
+  .cv-dev-row:focus-visible, .cv-star-btn:focus-visible,
+  .so-icon-btn:focus-visible, .so-btn:focus-visible {
+    outline: 2px solid var(--cyan); outline-offset: 1px;
+  }
+
   .cv-icon-btn {
-    width: 32px; height: 28px; border-radius: 8px; border: 1px solid var(--border);
+    width: 30px; height: 28px; border-radius: 8px; border: 1px solid var(--border);
     background: var(--surface); color: var(--text); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; padding: 0;
     transition: background .15s, border-color .15s, color .15s;
@@ -830,20 +864,174 @@ inline const std::string kStudioHtml =
   .cv-icon-btn.sm { width: 24px; height: 24px; border: none; background: transparent; color: var(--muted); font-size: 16px; }
   .cv-icon-btn.sm:hover { background: var(--surface-hover); color: var(--text); }
   .cv-icon-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
+  .cv-icon-btn.cam-on:hover { background: #193243; border-color: #2c6280; }
+  .cv-icon-btn.screen-on { background: #12261e; color: #4ade80; border-color: #1f4d3b; }
+  .cv-icon-btn.screen-on:hover { background: #173328; border-color: #2b6950; }
   .cv-icon-btn.muted-on { background: #2b181b; color: #fca5a5; border-color: #59262c; }
+  .cv-icon-btn.muted-on:hover { background: #381e22; border-color: #78333b; }
 
   .cv-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--text); font-size: 12px; font-weight: 500;
-    cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s;
+    height: 28px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-size: 12px; font-weight:)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( 500;
+    cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, color .15s, opacity .15s;
   }
   .cv-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
   .cv-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
-  .cv-btn.interrupt { background: #142633; color: var(--cyan); border-color: #214a60; }
-  .cv-btn.interrupt:hover { background: #193243; border-color: #2c6280; }
+  .cv-btn.interrupt.idle { background: transparent; color: #a3aec0; border-color: var(--border); opacity: 0.92; }
+  .cv-btn.interrupt.idle:hover { opacity: 1; color: var(--text); background: var(--surface-hover); }
+  .cv-btn.interrupt.speaking { background: #2b2113; color: #fbbf24; border-color: #6b4e1d; opacity: 1; }
+  .cv-btn.interrupt.speaking:hover { background: #382b18; border-color: #8c6626; }
   .cv-btn.stop { background: #2b181b; color: #fca5a5; border-color: #59262c; }
   .cv-btn.stop:hover { background: #381e22; border-color: #78333b; }
+
+  /* Quick Device Picker Popover ([Cam v] & [Mic v]) */
+  .cv-quick-pop {
+    position: fixed; right: 16px; bottom: 80px;
+    width: 286px; max-width: calc(100vw - 24px); max-height: 320px;
+    overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
+    background: #141820; border: 1px solid var(--border-strong);
+    border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.54); z-index: 65;
+  }
+  .cv-quick-body { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .cv-quick-group { display: flex; flex-direction: column; gap: 4px; }
+  .cv-quick-sec { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); padding: 2px 4px 0; }
+  .cv-quick-status {
+    font-size: 11px; color: var(--green); padding: 4px 7px; border-radius: 7px;
+    background: #12261e; border: 1px solid #1f4d3b;
+  }
+  .cv-quick-status.err { color: #fca5a5; background: #2b181b; border-color: #59262c; }
+  .cv-dev-row {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    padding: 6px 8px; border-radius: 8px; border: 1px solid transparent;
+    background: transparent; color: var(--text); font-size: 12px; text-align: left;
+    cursor: pointer; transition: background .12s, border-color .12s;
+  }
+  .cv-dev-row:hover { background: var(--surface-hover); }
+  .cv-dev-row.selected { background: #142230; border-color: #214a60; color: #f0f6fc; }
+  .cv-dev-radio {
+    width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--border-strong);
+    flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .cv-dev-row.selected .cv-dev-radio { border-color: var(--cyan); }
+  .cv-dev-row.selected .cv-dev-radio::after {
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--cyan);
+  }
+  .cv-dev-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cv-dev-badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 99px;
+    background: rgba(56, 189, 248, 0.14); color: var(--cyan); flex-shrink: 0;
+  }
+  .cv-star-btn {
+    width: 24px; height: 24px; border-radius: 6px; border: none; background: transparent;
+    color: var(--muted); cursor: pointer; font-size: 13px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .cv-star-btn:hover { background: var(--surface); color: #fbbf24; }
+  .cv-star-btn.is-def { color: #fbbf24; }
+  .cv-quick-empty { font-size: 12px; color: var(--muted); padding: 6px 4px; }
+  .cv-quick-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 6px; margin-top: 2px; border-top: 1px solid #202630;
+  }
+
+  /* Docked Side-by-Side Media Frame (Screen + optional Cam PiP) */
+  .cv-cam-frame.has-both #cvVideoPreview {
+    position: absolute; right: 4px; bottom: 4px; width: 44px; height: 26px;
+    border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.6); z-index: 2;
+  }
+
+  /* Pretty Floating Screen-Share Overlay Bar (Tauri always-on-top OR draggable web top bar) */
+  .screen-overlay {
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+    z-index: 58; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    max-width: calc(100vw - 16px); user-select: none;
+  }
+  .screen-overlay.dragged { transform: none; }
+  .so-pill {
+    display: flex; align-items: center; gap: 8px; min-height: 42px; max-width: 100%;
+    padding: 4px 8px 4px 10px; border-radius: 12px; background: rgba(17, 21, 29, 0.95);
+    border: 1px solid #2b3444; border-top: 1.5px solid rgba(56, 189, 248, 0.52);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56); backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  .screen-overlay.speaking .so-pill { border-top-color: var(--cyan); }
+  .so-left {
+    display: flex; align-items: center; gap: 7px; cursor: grab; padding-right: 4px;
+    min-width: 0; touch-action: none;
+  }
+  .so-left:active { cursor: grabbing; }
+  .so-grip { color: #596579; display: inline-flex; align-items: center; flex-shrink: 0; }
+  .so-state { font-size: 12px; font-weight: 500; color: #f0f6fc; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .so-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  @media (max-width: 640px) {
+    .so-pill { flex-wrap: wrap; justify-content: center; row-gap: 5px; padding: 6px 8px; }
+    .so-actions { flex-wrap: wrap; justify-content: center; flex-shrink: 1; }
+  }
+  .screen-overlay.collapsed .so-actions { display: none; }
+  .screen-overlay.collapsed .so-caption,
+  .screen-overlay.collapsed .so-preview { display: none !important; }
+  .so-icon-btn {
+    width: 28px; height: 26px; border-radius: 7px; border: 1px solid #242c39;
+    background: #171c26; color: var(--text); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; padding: 0;
+    transition: background .14s, border-color .14s, color .14s, opacity .14s;
+  }
+  .so-icon-btn:hover { background: #212836; border-color: #374256; }
+  .so-icon-btn.sm { width: 22px; height: 24px; border: none; background: transparent; color: var(--muted); font-size: 11px; flex-shrink: 0; }
+  .so-icon-btn.sm:hover { color: var(--text); background: #1e2532; }
+  .so-icon-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
+  .so-icon-btn.cam-on:hover { background: #193243; border-color: #2c6280; }
+  .so-icon-btn.muted-on { background: #2b181b; color: #fca5a5; border-color: #59262c; }
+  .so-icon-btn.muted-on:hover { background: #381e22; border-color: #78333b; }
+  .so-icon-btn.interrupt.idle { opacity: 0.9; color: #a3aec0; }
+  .so-icon-btn.interrupt.idle:hover { opacity: 1; color: var(--text); background: #212836; }
+  .so-icon-btn.interrupt.speaking { background: #2b2113; color: #fbbf24; border-color: #6b4e1d; opacity: 1; }
+  .so-icon-btn.interrupt.speaking:hover { background: #382b18; border-color: #8c6626; }
+  .so-icon-btn.preview-on { background: #142633; color: var(--cyan); border-color: #214a60; }
+  .so-icon-btn.preview-on:hover { background: #193243; border-color: #2c6280; }
+  .so-btn {
+    height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid #293242;
+    background: #1a202c; color: var(--text); font-size: 11.5px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .so-btn:hover { background: #232b3a; border-color: #39465c; }
+  .so-btn.stop { background: #2b181b; color: #fca5a5; border-color: #59262c; }
+  .so-btn.stop:hover { background: #381e22; border-color: #78333b; }
+  .so-caption {
+    max-width: min(520px, 100%); padding: 5px 12px; border-radius: 9px;
+    background: rgba(14, 18, 25, 0.90); border: 1px solid #252e3d;
+    color: #d7e1ec; font-size: 12px; line-height: 1.35;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    transition: opacity .25s ease;
+  }
+  .so-caption.faded { opacity: 0.45; }
+  .so-caption:hover { opacity: 1; }
+  .so-preview {
+    width: 212px; border-radius: 10px; overflow: hidden;
+    background: #0e1218; border: 1px solid #2b3444;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  }
+  .so-preview-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 3px 6px 3px 9px; background: #141820; border-bottom: 1px solid #202630;
+    font-size: 10.5px; font-weight: 600; color: var(--muted);
+  }
+  .so-preview-img { display: block; width: 100%; height: 118px; object-fit: contain; background: #0c0e11; }
+
+  /* Standalone Tauri Overlay Window (?overlay=1) & Document PiP */
+  body.overlay-only {
+    background: #0c0e11 !important; overflow: auto !important; display: flex !important;
+    align-items: flex-start !important; justify-content: center !important; padding: 4px !important;
+  }
+  body.overlay-only .sidebar,
+  body.overlay-only .main-wrap,
+  body.overlay-only .auth-overlay { display: none !important; }
+  body.overlay-only .screen-overlay {
+    position: static !important; transform: none !important; max-width: 100% !important;
+  }
 
   /* Transient Error Notice Pill */
   .cv-notice {
@@ -864,12 +1052,13 @@ inline const std::string kStudioHtml =
   }
   .cv-video { width: 100%; height: 100%; object-fit: cover; display: block; }
   .cv-cam-pill {
-    position: absolute; top: 5px; left: 5px;
+    position: absolute; top: 5px; left: 5px; max-width: calc(100% - 30px);
     display: inline-flex; align-items: center; gap: 4px;
-    padding: 2px 6px; border-radius: 99px; font-size: 10px; font-weight: 600;
-    background: rgba(12, 14, 17, 0.78); color: var(--text); letter-spacing: 0.3px;
+    padding: 2px 5px; border-radius: 99px; font-size: 9px; font-weight: 600;
+    background: rgba(12, 14, 17, 0.82); color: var(--text); letter-spacing: 0.25px;
   }
-  .cv-cam-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  #cvCamStatus { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cv-cam-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); display: inline-block; flex-shrink: 0; }
   .cv-cam-dock.streaming .cv-cam-dot { background: var(--green); }
   .cv-cam-close {
     position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 6px;
@@ -881,8 +1070,7 @@ inline const std::string kStudioHtml =
   .cv-snap-btn {
     width: 136px; height: 24px; border-radius: 7px; border: 1px solid var(--border);
     background: var(--canvas); color: var(--text); font-size: 11px; font-weight: 500;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content:)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( center; gap: 5px;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   }
   .cv-snap-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
 
@@ -900,7 +1088,8 @@ inline const std::string kStudioHtml =
     font-size: 12px; font-weight: 600; color: var(--text);
   }
   .cv-pop-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 9px; }
-  .cv-field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .cv-fiel)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(d label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
   .cv-field select, .cv-field input {
     width: 100%; background: var(--canvas); color: var(--text);
     border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font-size: 12px;
@@ -1062,38 +1251,57 @@ inline const std::string kStudioHtml =
               </div>
             </div>
 
+            <!-- 1b. Quick Device Picker Popover (Camera w/ Default star OR Mic/Headset hot-swap, 0px layout shift) -->
+            <div class="cv-quick-pop hidden" id="cvQuickPop" role="dialog" aria-label="Device selector">
+              <div class="cv-pop-head">
+                <span id="cvQuickTitle">Camera</span>
+                <button type="button" class="cv-icon-btn sm" id="cvQuickCloseBtn" title="Close" aria-label="Close">&times;</button>
+              </div>
+              <div class="cv-quick-body" id="cvQuickBody"></div>
+            </div>
+
             <!-- 2. Transient Inline Notice -->
             <div class="cv-notice hidden" id="cvNotice" role="alert">
               <span id="cvNoticeText"></span>
               <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">&times;</button>
             </div>
 
-            <!-- 3. Floating Live Capsule (mounted ONLY when Live session is active, 8px above .composer) -->
+            <!-- 3. Teams-like Floating Live Call Bar (Voice-only default; mounted 8px above .composer when Live is active) -->
             <div class="live-capsule hidden" id="chatVoiceBar" role="region" aria-label="Live Duplex controls">
               <div class="lc-left">
                 <span class="lc-dot" id="cvLiveDot" aria-hidden="true"></span>
                 <span class="cv-eq" id="cvEq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-                <span class="cv-state" id="cvStateLabel">Listening</span>
+                <span class="cv-state" id="cvStateLabel" aria-live="polite">Listening &middot; Voice</span>
               </div>
               <div class="lc-right">
-                <button type="button" class="cv-icon-btn" id="cvMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
-                  <svg class="ico-mic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
-                  <svg class="ico-mic-off hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                <div class="cv-split" id="cvMicSplit">
+                  <button type="button" class="cv-split-main" id="cvMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
+                    <svg class="ico-mic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                    <svg class="ico-mic-off hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                  </button>
+                  <button type="button" class="cv-split-caret" id="cvMicMenuBtn" aria-expanded="false" title="Choose microphone &amp; headset" aria-label="Choose microphone &amp; headset">&#9662;</button>
+                </div>
+                <div class="cv-split" id="cvCamSplit">
+                  <button type="button" class="cv-split-main" id="cvCamBtn" aria-pressed="false" title="Turn camera on" aria-label="Turn camera on">
+                    <svg class="ico-cam hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                    <svg class="ico-cam-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l7-4.34v11l-3.4-2.11"></path></svg>
+                  </button>
+                  <button type="button" class="cv-split-caret" id="cvCamMenuBtn" aria-expanded="false" title="Choose camera &amp; default" aria-label="Choose camera &amp; default">&#9662;</button>
+                </div>
+                <button type="button" class="cv-icon-btn" id="cvScreenBtn" aria-pressed="false" t)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(itle="Share screen" aria-label="Share screen">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line><polyline points="9 10 12 7 15 10"></polyline><line x1="12" y1="7" x2="12" y2="14"></line></svg>
                 </button>
-                <button type="button" class="cv-btn interrupt hidden" id="cvInterruptBtn" title="Interrupt">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                <button type="button" class="cv-btn interrupt idle" id="cvInterruptBtn" title="Interrupt model immediately (or just speak)">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"></path><path d="M14 10V4a2 2 0 0 0-4 0v6"></path><path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-2.5-4.3a2 2 0 0 1 3.4-2L8 15"></path></svg>
                   <span id="cvInterruptTxt">Interrupt</span>
                 </button>
-                <button type="button" class="cv-icon-btn" id="cvCamBtn" aria-pressed="false" title="Toggle webcam" aria-label="Toggle webcam">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Duplex settings" aria-label="Duplex settings">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
                 </button>
-                <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Audio &amp; Camera settings" aria-label="Audio &amp; Camera settings">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
-                </button>
-                <button type="button" class="cv-btn stop" id="cvStartBtn" title="Stop">
-                  <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8"></rect></svg>
-                  <span id="cvStartTxt">Stop</span>
+                <button type="button" class="cv-btn stop" id="cvStartBtn" title="End live call">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)"></path></svg>
+                  <span id="cvStartTxt">End</span>
                 </button>
               </div>
             </div>
@@ -1128,10 +1336,11 @@ inline const std::string kStudioHtml =
               <div class="composer-body">
                 <div class="cv-cam-dock hidden" id="cvCamDock">
                   <div class="cv-cam-frame">
+                    <video id="cvScreenPreview" class="cv-video hidden" autoplay muted playsinline></video>
                     <video id="cvVideoPreview" class="cv-video" autoplay muted playsinline></video>
                     <canvas id="cvCanvas" class="hidden"></canvas>
                     <span class="cv-cam-pill" id="cvCamPill"><i class="cv-cam-dot"></i><span id="cvCamStatus">CAM</span></span>
-                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop webcam" aria-label="Stop webcam">&times;</button>
+                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop video source" aria-label="Stop video source">&times;</button>
                   </div>
                   <button type="button" class="cv-snap-btn" id="cvSnapBtn">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
@@ -1165,11 +1374,11 @@ inline const std::string kStudioHtml =
                 </div>
                 <div class="composer-actions">
                   <div class="live-split" id="liveSplitBtn">
-                    <button type="button" class="live-main" id="liveLaunchBtn" title="Start Live Duplex (Voice + Photo + Webcam)">
+                    <button type="button" class="live-main" id="liveLaunchBtn" title="Start Live Voice Duplex (Voice only by default; add screen or camera anytime)">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
                       <span id="liveLaunchTxt">Live</span>
                     </button>
-                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, webcam and duplex settings" aria-label="Audio, webcam and duplex settings">&#9662;</button>
+                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, camera and duplex settings" aria-label="Audio, camera and duplex settings">&#9662;</button>
                   </div>
                   <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
                 </div>
@@ -1232,7 +1441,8 @@ inline const std::string kStudioHtml =
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px">
           <div>
             <h2 style="margin:0">GPU Monitor</h2>
-            <p class="desc" style="margin:4px 0 0">Live VRAM across installed cards. Switch between parallel <strong>cross</strong> mode and dual-GPU <strong>split</strong> mode.</p>
+            <p class="desc" style="margin:4px 0 0">Live VRAM across installed cards. Switch between parallel <strong>cross</strong> mode and dual-GPU <strong)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(>split</strong> mode.</p>
           </div>
           <button class="pill cross" id="monitorModeBtn" style="padding:8px 16px;font-size:13px">Mode: cross</button>
         </div>
@@ -1271,6 +1481,57 @@ inline const std::string kStudioHtml =
   </div>
 </div>
 
+<!-- Pretty Floating Screen-Share Overlay Bar (native Tauri always-on-top window OR draggable top-center web bar) -->
+<div class="screen-overlay hidden" id="screenOverlayBar" role="region" aria-label="Floating Screen-Share Overlay">
+  <div class="so-pill" id="soPill">
+    <div class="so-left" id="soDragHandle">
+      <span class="so-grip" aria-hidden="true"><svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg></span>
+      <span class="lc-dot" id="ovLiveDot" aria-hidden="true"></span>
+      <span class="cv-eq" id="ovEq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="so-state" id="ovStateLabel" aria-live="polite">Sharing screen</span>
+    </div>
+    <div class="so-actions" id="soActions">
+      <button type="button" class="so-icon-btn" id="ovMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
+        <svg class="ico-mic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+        <svg class="ico-mic-off hidden" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+      </button>
+      <button type="button" class="so-icon-btn" id="ovCamBtn" aria-pressed="false" title="Turn camera on" aria-label="Turn camera on">
+        <svg class="ico-cam hidden" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+        <svg class="ico-cam-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l7-4.34v11l-3.4-2.11"></path></svg>
+      </button>
+      <button type="button" class="so-icon-btn interrupt idle" id="ovInterruptBtn" title="Interrupt" aria-label="Interrupt">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"></path><path d="M14 10V4a2 2 0 0 0-4 0v6"></path><path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-2.5-4.3a2 2 0 0 1 3.4-2L8 15"></path></svg>
+      </button>
+      <button type="button" class="so-icon-btn" id="ovPreviewBtn" aria-pressed="false" title="Toggle what the model sees" aria-label="Toggle what the model sees">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+      </button>
+      <button type="button" class="so-icon-btn hidden" id="ovPopoutBtn" title="Pop out floating bar" aria-label="Pop out floating bar">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+      </button>
+      <button type="button" class="so-btn" id="ovStopShareBtn" title="Stop sharing">
+        <span id="ovStopShareTxt">Stop Share</span>
+      </button>
+      <button type="button" class="so-icon-btn hidden" id="ovOpenStudioBtn" title="Open Studio" aria-label="Open Studio">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+      </button>
+      <button type="button" class="so-btn stop" id="ovEndBtn" title="End live call">
+        <span id="ovEndTxt">End</span>
+      </button>
+    </div>
+    <button type="button" class="so-icon-btn sm" id="ovCollapseBtn" aria-expanded="true" title="Collapse overlay bar" aria-label="Collapse overlay bar">&#9652;</button>
+  </div>
+  <div class="so-caption hidden" id="ovCaption" role="status" aria-live="polite">
+    <span class="so-caption-txt" id="ovCaptionTxt"></span>
+  </div>
+  <div class="so-preview hidden" id="ovPreviewWrap">
+    <div class="so-preview-head">
+      <span id="ovPreviewTitle">Model sees</span>
+      <button type="button" class="cv-icon-btn sm" id="ovPreviewCloseBtn" title="Hide" aria-label="Hide">&times;</button>
+    </div>
+    <img id="ovPreviewImg" class="so-preview-img" alt="Live view sent to model" />
+  </div>
+</div>
+
 <script>
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
@@ -1280,8 +1541,7 @@ window.FELSIC_LOCALES = window.FELSIC_LOCALES || {};
 window.FELSIC_LOCALES.en = {
     new_creation: '+ New creation',
     top_new: 'New creation',
-    recent: 'Rece)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(nt',
+    recent: 'Recent',
     models: 'Models',
     tasks: 'Tasks',
     monitor: 'Monitor',
@@ -1375,7 +1635,8 @@ window.FELSIC_LOCALES.en = {
     prog_decoding_aud: 'Generating stereo audio…',
     prog_muxing: 'Saving MP4…',
     cat_download: 'Download',
-    cat_downloading: 'Downloading…',
+    cat_downloading: 'Download)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ing…',
     cat_download_done: 'Downloaded!',
     cat_download_err: 'Download failed',
     cat_import: 'Import…',
@@ -1390,39 +1651,66 @@ window.FELSIC_LOCALES.en = {
     code_copy: 'Copy',
     code_copied: 'Copied',
     live_btn: 'Live',
-    live_start_title: 'Start Live Duplex (Voice + Photo + Webcam)',
-    live_cfg_title: 'Audio, webcam and duplex settings',
+    live_start_title: 'Start Live Voice Duplex (Voice only by default; add screen or camera anytime)',
+    live_cfg_title: 'Audio, camera and duplex settings',
     pop_title: 'Audio & Camera',
     pop_close: 'Close',
-    hero_chat_duplex: 'Speak live, share photos or stream your webcam, or type below.',
+    hero_chat_duplex: 'Speak live in voice-only mode, or share your screen or camera anytime.',
     ph_duplex: 'Type a message or attach a photo while Live is active...',
     sub_duplex_local: 'Live full-duplex (Local Bridge)',
     sub_duplex_ws: 'Live full-duplex (MiniCPM-o 5.5 WS)',
     sub_minicpm_ready: 'Workstation · Chat, Vision & Live Duplex',
-    voice_stop: 'Stop',
+    voice_stop: 'End',
+    voice_end_call: 'End live call',
     voice_mute: 'Mute mic',
     voice_unmute: 'Unmute mic',
+    voice_mic_picker: 'Choose microphone & headset',
     voice_interrupt: 'Interrupt',
-    voice_webcam: 'Toggle webcam',
-    voice_webcam_stop: 'Stop webcam',
+    voice_interrupt_title: 'Interrupt model immediately (or just speak)',
+    voice_webcam: 'Turn camera on',
+    voice_webcam_stop: 'Turn camera off',
+    voice_cam_picker: 'Choose camera & default',
+    voice_cam_default: 'Default',
+    voice_cam_set_default: 'Set as default camera',
+    voice_cam_none: 'No camera detected yet',
+    voice_screen_share: 'Share screen',
+    voice_screen_stop: 'Stop sharing',
+    voice_screen_unavail: 'Screen sharing is unavailable in this webview. Open Felsic Studio in Chrome/Edge or the native desktop app.',
     voice_preview: 'Preview',
     voice_cam_hide: 'Hide',
     voice_snap: 'Snap',
     voice_cam_badge: 'CAM',
     voice_cam_live_badge: 'LIVE',
-    voice_audio: 'Audio & Camera settings',
+    voice_screen_badge: 'SCREEN',
+    voice_screen_cam_badge: 'SCREEN + CAM',
+    voice_audio: 'Duplex settings',
     voice_connecting: 'Connecting...',
-    voice_listening: 'Listening',
+    voice_listening: 'Listening · Voice',
     voice_listening_cam: 'Listening · Cam',
+    voice_listening_screen: 'Sharing screen',
+    voice_listening_screen_cam: 'Sharing · Screen + Cam',
     voice_speaking: 'Speaking',
     voice_muted: 'Muted',
     voice_interrupted: 'Interrupted',
     voice_chime_ok: 'Test tone played in headset',
     voice_photo_sent: 'Photo sent to Live',
-    voice_cam_preview: 'Webcam preview active',
+    voice_cam_preview: 'Camera preview active',
+    voice_stop_video_src: 'Stop video source',
+    voice_dev_picker: 'Device selector',
+    voice_audio_picker_title: 'Microphone & Headset',
+    voice_overlay_region: 'Floating Screen-Share Overlay',
+    voice_overlay_preview_alt: 'Live view sent to model',
+    voice_overlay_open_studio: 'Open Studio',
+    voice_overlay_model_sees: 'Model sees',
+    voice_overlay_show_preview: 'Toggle what the model sees',
+    voice_overlay_popout: 'Pop out floating bar',
+    voice_overlay_collapse: 'Collapse overlay bar',
+    voice_overlay_expand: 'Expand overlay bar',
+    voice_err_screen: 'Screen share error:',
+    voice_err_mic_switch: 'Mic switch error:',
     voice_mic: 'Microphone',
     voice_headset: 'Headset',
-    voice_camera: 'Webcam',
+    voice_camera: 'Camera',
     voice_test: 'Test',
     voice_engine: 'Duplex Engine',
     voice_engine_local: 'Local Voice Bridge (Whisper + Piper)',
@@ -1435,7 +1723,7 @@ window.FELSIC_LOCALES.en = {
     voice_lang: 'Voice Language',
     voice_sys_mic: 'System Default Mic',
     voice_sys_headset: 'System Default Headset',
-    voice_sys_cam: 'System Default Webcam',
+    voice_sys_cam: 'System Default Camera',
     minicpm_title: 'MiniCPM-o 5.5 (Omni)',
     minicpm_desc: 'Full-duplex voice, photo & webcam via MiniCPM-o 5.5 WS or HTTP endpoint.',
     minicpm_connect_btn: 'Connect MiniCPM-o 5.5',
@@ -1536,8 +1824,7 @@ window.FELSIC_LOCALES.fr = {
     attach_img_live: 'Envoyer une photo en direct (ou joindre au texte)',
     attach_remove: 'Retirer l’image',
     attach_too_large: 'Image trop lourde (max 15 Mo).',
-    attach_bad_type: 'Format d’image non support)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(é (PNG, JPEG, WebP).',
+    attach_bad_type: 'Format d’image non supporté (PNG, JPEG, WebP).',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.',
     profiles_title: 'Profils Chat installés',
@@ -1569,39 +1856,67 @@ window.FELSIC_LOCALES.fr = {
     code_copy: 'Copier',
     code_copied: 'Copié',
     live_btn: 'Live',
-    live_start_title: 'Démarrer le Duplex live (Voix + Photo + Webcam)',
-    live_cfg_title: 'Réglages audio, webcam et duplex',
+    live_start_title: 'Démarrer le Duplex vocal (Voix seule par défaut ; écran ou caméra en 1 clic)',
+    live_cfg_title: 'Réglages audio, caméra et duplex',
     pop_title: 'Audio & Caméra',
     pop_close: 'Fermer',
-    hero_chat_duplex: 'Parlez en direct, envoyez des photos ou votre webcam, ou écrivez ci-dessous.',
+    hero_chat_duplex: 'Parlez en direct (voix seule par défaut), ou partagez votre écran ou caméra à tout moment.',
     ph_duplex: 'Écrivez un message ou joignez une photo pendant le Live...',
     sub_duplex_local: 'Full-duplex en direct (Pont local)',
     sub_duplex_ws: 'Full-duplex en direct (MiniCPM-o 5.5 WS)',
     sub_minicpm_ready: 'Workstation · Chat, Vision et Live Duplex',
-    voice_stop: 'Arrêter',
+    voice_stop: 'Quitter',
+    voice_end_call: 'Terminer l’appel live',
     voice_mute: 'Couper le micro',
     voice_unmute: 'Réactiver le micro',
+    voice_mic_picker: 'Choisir micro et casque',
     voice_interrupt: 'Interrompre',
-    voice_webcam: 'Activer la webcam',
-    voice_webcam_stop: 'Couper la webcam',
+    voice_interrupt_title: 'Interrompre le modèle instantanément (ou parlez directement)',
+    voice_webcam: 'Activer la caméra',
+    voice_webcam_stop: 'Couper la caméra',
+    voice_cam_picker: 'Choisir la caméra et celle par défaut',
+    voice_cam_default: 'Par défaut',
+    voice_cam_set_default: 'Définir comme caméra par défaut',
+    voice_cam_none: 'Aucune caméra détectée',
+    voice_screen_share: 'Partager l’écran',
+    voice_screen_stop: 'Arrêter le partage',
+    voice_screen_unavail: 'Le partage d’écran n’est pas disponible dans cette vue web. Utilisez Chrome/Edge ou l’application desktop.',
     voice_preview: 'Aperçu',
     voice_cam_hide: 'Masquer',
     voice_snap: 'Capturer',
     voice_cam_badge: 'CAM',
-    voice_cam_live_badge: 'LIVE',
-    voice_audio: 'Réglages audio et caméra',
+    voice_cam_live)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(_badge: 'LIVE',
+    voice_screen_badge: 'ÉCRAN',
+    voice_screen_cam_badge: 'ÉCRAN + CAM',
+    voice_audio: 'Réglages duplex',
     voice_connecting: 'Connexion...',
-    voice_listening: 'À l’écoute',
-    voice_listening_cam: 'À l’écoute · Cam',
+    voice_listening: 'À l’écoute · Voix',
+    voice_listening_cam: 'À l’écoute · Caméra',
+    voice_listening_screen: 'Partage d’écran',
+    voice_listening_screen_cam: 'Partage · Écran + Cam',
     voice_speaking: 'Réponse...',
     voice_muted: 'Micro coupé',
     voice_interrupted: 'Interrompu',
     voice_chime_ok: 'Son de test joué dans le casque',
     voice_photo_sent: 'Photo envoyée au Live',
-    voice_cam_preview: 'Aperçu webcam actif',
+    voice_cam_preview: 'Aperçu caméra actif',
+    voice_stop_video_src: 'Arrêter la source vidéo',
+    voice_dev_picker: 'Sélecteur de périphérique',
+    voice_audio_picker_title: 'Micro et casque',
+    voice_overlay_region: 'Bandeau flottant de partage d’écran',
+    voice_overlay_preview_alt: 'Vue en direct envoyée au modèle',
+    voice_overlay_open_studio: 'Ouvrir Studio',
+    voice_overlay_model_sees: 'Vue du modèle',
+    voice_overlay_show_preview: 'Afficher ce que voit le modèle',
+    voice_overlay_popout: 'Détacher le bandeau flottant',
+    voice_overlay_collapse: 'Réduire le bandeau',
+    voice_overlay_expand: 'Déplier le bandeau',
+    voice_err_screen: 'Erreur partage d’écran :',
+    voice_err_mic_switch: 'Erreur changement micro :',
     voice_mic: 'Microphone',
     voice_headset: 'Casque',
-    voice_camera: 'Webcam',
+    voice_camera: 'Caméra',
     voice_test: 'Tester',
     voice_engine: 'Moteur duplex',
     voice_engine_local: 'Pont vocal local (Whisper + Piper)',
@@ -1614,7 +1929,7 @@ window.FELSIC_LOCALES.fr = {
     voice_lang: 'Langue vocale',
     voice_sys_mic: 'Micro par défaut',
     voice_sys_headset: 'Casque par défaut',
-    voice_sys_cam: 'Webcam par défaut',
+    voice_sys_cam: 'Caméra par défaut',
     minicpm_title: 'MiniCPM-o 5.5 (Omni)',
     minicpm_desc: 'Voix, photo et webcam full-duplex via WS MiniCPM-o 5.5 ou endpoint HTTP.',
     minicpm_connect_btn: 'Connecter MiniCPM-o 5.5',
@@ -1747,39 +2062,66 @@ window.FELSIC_LOCALES.es = {
     code_copy: 'Copiar',
     code_copied: 'Copiado',
     live_btn: 'Live',
-    live_start_title: 'Iniciar Dúplex live (Voz + Foto + Webcam)',
-    live_cfg_title: 'Ajustes de audio, webcam y dúplex',
+    live_start_title: 'Iniciar Dúplex por voz (solo voz por defecto; añade pantalla o cámara en 1 clic)',
+    live_cfg_title: 'Ajustes de audio, cámara y dúplex',
     pop_title: 'Audio y cámara',
     pop_close: 'Cerrar',
-    hero_chat_duplex: 'Habla en directo, comparte fotos o tu webcam, o escribe abajo.',
+    hero_chat_duplex: 'Habla en directo (solo voz por defecto) o comparte tu pantalla o cámara cuando quieras.',
     ph_duplex: 'Escribe un mensaje o adjunta una foto durante Live...',
     sub_duplex_local: 'Full-duplex en directo (Puente local)',
     sub_duplex_ws: 'Full-duplex en directo (MiniCPM-o 5.5 WS)',
     sub_minicpm_ready: 'Workstation · Chat, Visión y Live Dúplex',
-    voice_stop: 'Detener',
+    voice_stop: 'Salir',
+    voice_end_call: 'Finalizar llamada en vivo',
     voice_mute: 'Silenciar micro',
     voice_unmute: 'Activar micro',
+    voice_mic_picker: 'Elegir micrófono y auriculares',
     voice_interrupt: 'Interrumpir',
-    voice_webcam: 'Activar webcam',
-    voice_webcam_stop: 'Detener webcam',
+    voice_interrupt_title: 'Interrumpir al modelo al instante (o solo habla)',
+    voice_webcam: 'Activar cámara',
+    voice_webcam_stop: 'Apagar cámara',
+    voice_cam_picker: 'Elegir cámara y predeterminada',
+    voice_cam_default: 'Predeterminada',
+    voice_cam_set_default: 'Establecer como cámara predeterminada',
+    voice_cam_none: 'No se detectó ninguna cámara',
+    voice_screen_share: 'Compartir pantalla',
+    voice_screen_stop: 'Dejar de compartir',
+    voice_screen_unavail: 'Compartir pantalla no está disponible en esta vista web. Abre Chrome/Edge o la app de escritorio.',
     voice_preview: 'Vista previa',
     voice_cam_hide: 'Ocultar',
     voice_snap: 'Foto',
     voice_cam_badge: 'CAM',
     voice_cam_live_badge: 'LIVE',
-    voice_audio: 'Ajustes de audio y cámara',
+    voice_screen_badge: 'PANTALLA',
+    voice_screen_cam_badge: 'PANTALLA + CAM',
+    voice_audio: 'Ajustes de dúplex',
     voice_connecting: 'Conectando...',
-    voice_listening: 'Escuchando',
-    voice_listening_cam: 'Escuchando · Cam',
+    voice_listening: 'Escuchando · Voz',
+    voice_listening_cam: 'Escuchando · Cámara',
+    voice_listening_screen: 'Compartiendo pantalla',
+    voice_listening_screen_cam: 'Pantalla + Cámara',
     voice_speaking: 'Hablando...',
     voice_muted: 'Silenciado',
     voice_interrupted: 'Interrumpido',
     voice_chime_ok: 'Tono de prueba reproducido',
     voice_photo_sent: 'Foto enviada al Live',
-    voice_cam_preview: 'Vista previa de webcam activa',
+    voice_cam_preview: 'Vista previa de cámara activa',
+    voice_stop_video_src: 'Detener fuente de vídeo',
+    voice_dev_picker: 'Selector de dispositivo',
+    voice_audio_picker_title: 'Micrófono y auriculares',
+    voice_overlay_region: 'Barra flotante de pantalla compartida',
+    voice_overlay_preview_alt: 'Vista en directo enviada al modelo',
+    voice_overlay_open_studio: 'Abrir Studio',
+    voice_overlay_model_sees: 'Vista del modelo',
+    voice_overlay_show_preview: 'Mostrar lo que ve el modelo',
+    voice_overlay_popout: 'Separar barra flotante',
+    voice_overlay_collapse: 'Contraer barra',
+    voice_overlay_expand: 'Expandir barra',
+    voice_err_screen: 'Error al compartir pantalla:',
+    voice_err_mic_switch: 'Error al cambiar micrófono:',
     voice_mic: 'Micrófono',
     voice_headset: 'Auriculares',
-    voice_camera: 'Webcam',
+    voice_camera: 'Cámara',
     voice_test: 'Probar',
     voice_engine: 'Motor dúplex',
     voice_engine_local: 'Puente vocal local (Whisper + Piper)',
@@ -1792,14 +2134,14 @@ window.FELSIC_LOCALES.es = {
     voice_lang: 'Idioma de voz',
     voice_sys_mic: 'Micrófono predeterminado',
     voice_sys_headset: 'Auriculares predeterminados',
-    voice_sys_cam: 'Webcam predeterminada',
+    voice_sys_cam: 'Cámara predeterminada',
     minicpm_title: 'MiniCPM-o 5.5 (Omni)',
-    minicpm_desc: 'Voz, foto y webcam full-duplex por WS MiniCPM-o 5.5 o endpoint HTTP.',
+    minicpm_des)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(c: 'Voz, foto y webcam full-duplex por WS MiniCPM-o 5.5 o endpoint HTTP.',
     minicpm_connect_btn: 'Conectar MiniCPM-o 5.5',
     minicpm_use_btn: 'Usar en el Chat',
     minicpm_url_ph: 'ws://host:8080/backend o http://host:19095',
-    lan_endpoin)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ts_title: 'Endpoints de red (Workstation / LAN)',
+    lan_endpoints_title: 'Endpoints de red (Workstation / LAN)',
     lan_endpoints_sub: 'Conecta un servidor Strata o OpenAI remoto para Chat y escalado a modelos grandes.',
     lan_add_btn: 'Añadir y probar',
     lan_probe_all: 'Probar todos',
@@ -2151,13 +2493,13 @@ function applyLanguage(lang) {
   document.documentElement.lang = currentLang;
   const sel = document.getElementById('langSelect');
   if (sel) {
-    sel.value = currentLang;
+    sel.value = current)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(Lang;
     sel.setAttribute('aria-label', i18n('lang_label'));
   }
   setTxt('newSessionBtn', 'new_creation');
   if (typeof activeView !== 'undefined' && activeView === 'models') setTxt('topTitle', 'models');
-  else if (typeof activeView !== 'undefi)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ned' && activeView === 'tasks') setTxt('topTitle', 'tasks');
+  else if (typeof activeView !== 'undefined' && activeView === 'tasks') setTxt('topTitle', 'tasks');
   else if (typeof activeView !== 'undefined' && activeView === 'monitor') setTxt('topTitle', 'monitor');
   else if (!activeSessionId) setTxt('topTitle', 'top_new');
   setTxt('heroTitle', 'hero_title');
@@ -2177,7 +2519,13 @@ function applyLanguage(lang) {
   setTxt('cvPopTitle', 'pop_title');
   const cvDrawerEl = document.getElementById('cvDrawer');
   if (cvDrawerEl) cvDrawerEl.setAttribute('aria-label', i18n('pop_title'));
-  ['cvPopCloseBtn', 'cvNoticeCloseBtn'].forEach(id => {
+  const cvQuickPopEl = document.getElementById('cvQuickPop');
+  if (cvQuickPopEl) cvQuickPopEl.setAttribute('aria-label', i18n('voice_dev_picker'));
+  const ovRegionEl = document.getElementById('screenOverlayBar');
+  if (ovRegionEl) ovRegionEl.setAttribute('aria-label', i18n('voice_overlay_region'));
+  const ovPrevImgEl = document.getElementById('ovPreviewImg');
+  if (ovPrevImgEl) ovPrevImgEl.alt = i18n('voice_overlay_preview_alt');
+  ['cvPopCloseBtn', 'cvQuickCloseBtn', 'cvNoticeCloseBtn'].forEach(id => {
     const b = document.getElementById(id);
     if (b) {
       b.title = i18n('pop_close');
@@ -2186,20 +2534,62 @@ function applyLanguage(lang) {
   });
   setTxt('cvStartTxt', 'voice_stop');
   const startBtnEl = document.getElementById('cvStartBtn');
-  if (startBtnEl) startBtnEl.title = i18n('voice_stop');
+  if (startBtnEl) startBtnEl.title = i18n('voice_end_call');
   setTxt('cvInterruptTxt', 'voice_interrupt');
   const intBtnEl = document.getElementById('cvInterruptBtn');
-  if (intBtnEl) intBtnEl.title = i18n('voice_interrupt');
+  if (intBtnEl) intBtnEl.title = i18n('voice_interrupt_title');
+  const micMenuEl = document.getElementById('cvMicMenuBtn');
+  if (micMenuEl) {
+    micMenuEl.title = i18n('voice_mic_picker');
+    micMenuEl.setAttribute('aria-label', i18n('voice_mic_picker'));
+  }
+  const camMenuEl = document.getElementById('cvCamMenuBtn');
+  if (camMenuEl) {
+    camMenuEl.title = i18n('voice_cam_picker');
+    camMenuEl.setAttribute('aria-label', i18n('voice_cam_picker'));
+  }
   setTxt('cvSnapTxt', 'voice_snap');
   const stopCamBtnEl = document.getElementById('cvStopCamBtn');
   if (stopCamBtnEl) {
-    stopCamBtnEl.title = i18n('voice_webcam_stop');
-    stopCamBtnEl.setAttribute('aria-label', i18n('voice_webcam_stop'));
+    stopCamBtnEl.title = i18n('voice_stop_video_src');
+    stopCamBtnEl.setAttribute('aria-label', i18n('voice_stop_video_src'));
   }
   const cfgBtnEl = document.getElementById('cvCfgBtn');
   if (cfgBtnEl) {
     cfgBtnEl.title = i18n('voice_audio');
     cfgBtnEl.setAttribute('aria-label', i18n('voice_audio'));
+  }
+  setTxt('ovStopShareTxt', 'voice_screen_stop');
+  setTxt('ovEndTxt', 'voice_stop');
+  setTxt('ovPreviewTitle', 'voice_overlay_model_sees');
+  const ovStopEl = document.getElementById('ovStopShareBtn');
+  if (ovStopEl) ovStopEl.title = i18n('voice_screen_stop');
+  const ovEndEl = document.getElementById('ovEndBtn');
+  if (ovEndEl) ovEndEl.title = i18n('voice_end_call');
+  const ovOpenEl = document.getElementById('ovOpenStudioBtn');
+  if (ovOpenEl) {
+    ovOpenEl.title = i18n('voice_overlay_open_studio');
+    ovOpenEl.setAttribute('aria-label', i18n('voice_overlay_open_studio'));
+  }
+  const ovPrevEl = document.getElementById('ovPreviewBtn');
+  if (ovPrevEl) {
+    ovPrevEl.title = i18n('voice_overlay_show_preview');
+    ovPrevEl.setAttribute('aria-label', i18n('voice_overlay_show_preview'));
+  }
+  const ovPrevCloseEl = document.getElementById('ovPreviewCloseBtn');
+  if (ovPrevCloseEl) {
+    ovPrevCloseEl.title = i18n('voice_cam_hide');
+    ovPrevCloseEl.setAttribute('aria-label', i18n('voice_cam_hide'));
+  }
+  const ovPopoutEl = document.getElementById('ovPopoutBtn');
+  if (ovPopoutEl) {
+    ovPopoutEl.title = i18n('voice_overlay_popout');
+    ovPopoutEl.setAttribute('aria-label', i18n('voice_overlay_popout'));
+  }
+  const ovIntEl = document.getElementById('ovInterruptBtn');
+  if (ovIntEl) {
+    ovIntEl.title = i18n('voice_interrupt_title');
+    ovIntEl.setAttribute('aria-label', i18n('voice_interrupt'));
   }
   setTxt('cvMicLbl', 'voice_mic');
   setTxt('cvSpkLbl', 'voice_headset');
@@ -2278,11 +2668,19 @@ function applyLanguage(lang) {
     refreshModels();
     refreshEndpoints();
   }
+  const micSelOpt0 = document.querySelector('#cvMicSel option[value=""]');
+  if (micSelOpt0) micSelOpt0.textContent = i18n('voice_sys_mic');
+  const spkSelOpt0 = document.querySelector('#cvSpkSel option[value=""]');
+  if (spkSelOpt0) spkSelOpt0.textContent = i18n('voice_sys_headset');
+  const camSelOpt0 = document.querySelector('#cvCamSel option[value=""]');
+  if (camSelOpt0) camSelOpt0.textContent = i18n('voice_sys_cam');
+  if (cvQuickMode) renderQuickPicker();
   setTaskMode(taskMode, { keepPopover: true, applyDefaults: false });
 }
 
 let taskMode = 'image';
 let cvPopoverOpen = false;
+let cvQuickMode = ''; // '' | 'cam' | 'audio'
 let cvPopStatusTimer = null;
 let gpuMode = 'cross';
 let gpuCount = 0;
@@ -2298,6 +2696,10 @@ const chatVoice = {
   aiSpeaking: false,
   camActive: false,
   camStream: null,
+  screenActive: false,
+  screenStream: null,
+  defaultCam: '',
+  mediaDevices: [],
   lastFrameSentAt: 0,
   ws: null,
   timer: null,
@@ -2313,8 +2715,17 @@ const chatVoice = {
   pcm16kLen: 0,
   vadMs: 0,
   unitSeq: 0,
-  inFlightUnit: false,
+  inFlightCount: 0,
+  inFlightSince: 0,
   pendingForceListen: false,
+  suppressActive: false,
+  suppressTargetInputId: '',
+  suppressPendingCommits: 0,
+  suppressDeadline: 0,
+  interruptedUntil: 0,
+  interruptedTimer: null,
+  camExplicitDefault: false,
+  micSwapGen: 0,
   modelFamily: '',
   activeBotBubble: null,
   activeTurnRecord: null,
@@ -2323,7 +2734,24 @@ const chatVoice = {
   pendingPhotoFrameB64: '',
   photoSeq: 0,
   voiceSessionGen: 0,
-  camSessionGen: 0
+  camSessionGen: 0,
+  screenSessionGen: 0,
+  overlayCollapsed: false,
+  overlayPreviewOpen: false,
+  overlayCaption: '',
+  overlayCaptionAt: 0,
+  overlayPreviewTimer: null,
+  overlaySyncAt: 0,
+  lastOverlaySizeKey: '',
+  lastPreviewDataUrl: '',
+  previewFrameSeq: 0,
+  lastSentPreviewSeq: -1,
+  tauriOverlayVisible: false,
+  overlayDragInit: false,
+  quickStatusMsg: '',
+  quickStatusErr: false,
+  lastEqLevel: 0,
+  pipWin: null
 };
 
 function loadState() {
@@ -2372,7 +2800,8 @@ function toggleExpertMode() {
 }
 
 function toggleSidebar() {
-  const sb = document.getElementById('sidebar');
+  con)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(st sb = document.getElementById('sidebar');
   const openBtn = document.getElementById('openSbBtn');
   sb.classList.toggle('collapsed');
   openBtn.style.display = sb.classList.contains('collapsed') ? 'inline-flex' : 'none';
@@ -2381,6 +2810,7 @@ function toggleSidebar() {
 function showView(name) {
   activeView = name;
   setCvPopoverOpen(false);
+  setQuickPicker('');
   clearCvNotice();
   ['home','models','monitor','tasks'].forEach(v => {
     const el = document.getElementById('view-' + v);
@@ -2480,8 +2910,7 @@ const CODE_LANG_MAP = Object.assign(Object.create(null), {
   css: 'css', scss: 'css', less: 'css',
   js: 'js', javascript: 'js', jsx: 'js', ts: 'js', typescript: 'js', tsx: 'js', mjs: 'js',
   json: 'json', jsonc: 'json',
-  c: 'cpp', h: 'cpp', cpp: 'cpp', cxx: 'cpp', cc: 'cpp',)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( hpp: 'cpp', cu: 'cpp', cuda: 'cpp', cuh: 'cpp',
+  c: 'cpp', h: 'cpp', cpp: 'cpp', cxx: 'cpp', cc: 'cpp', hpp: 'cpp', cu: 'cpp', cuda: 'cpp', cuh: 'cpp',
   rs: 'cpp', rust: 'cpp', go: 'cpp', java: 'cpp', cs: 'cpp',
   sh: 'sh', bash: 'sh', zsh: 'sh', shell: 'sh', ps1: 'sh', powershell: 'sh', yaml: 'sh', yml: 'sh', sql: 'sh'
 });
@@ -2702,7 +3131,8 @@ function highlightHtmlTag(tagSrc) {
 function highlightHtmlCode(src) {
   const n = src.length;
   const lowerSrc = src.toLowerCase();
-  const openComment = '<' + '!--';
+  const openComment = '<' + '!--)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(';
   const closeComment = '--' + '>';
   const closeScript = '<' + '/script>';
   const closeStyle = '<' + '/style>';
@@ -2826,8 +3256,7 @@ function highlightGenericCode(src, family) {
         if (src[j] === '\\' && j + 1 < n) j += 2;
         else j++;
       }
-      out += tokSp)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(an('tok-str', src.slice(i, j));
+      out += tokSpan('tok-str', src.slice(i, j));
       i = j;
       continue;
     }
@@ -3025,7 +3454,8 @@ function renderLatexMathHtml(rawTex, isDisplay) {
         if (text[p] === o) d++;
         else if (text[p] === c) d--;
         if (d > 0) p++;
-      }
+      })FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(
       const res = text.slice(st, p);
       if (p < len && text[p] === c) p++;
       return res;
@@ -3136,8 +3566,7 @@ function renderLatexMathHtml(rawTex, isDisplay) {
             continue;
           }
           const beginTok = '\\begin{' + env + '}';
-          const endTok = '\\end)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW({' + env + '}';
+          const endTok = '\\end{' + env + '}';
           const isEscapedTok = (idx) => {
             let bs = 0;
             for (let q = idx - 1; q >= 0 && text[q] === '\\'; q--) bs++;
@@ -3323,7 +3752,8 @@ function renderLatexMathHtml(rawTex, isDisplay) {
           continue;
         }
 
-        if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits' ||
+        if (cmd === 'displaystyle' || cmd === 'textstyle' || )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits' ||
             cmd === 'big' || cmd === 'Big' || cmd === 'bigg' || cmd === 'Bigg' || cmd === 'bigl' || cmd === 'bigr' || cmd === 'Bigl' || cmd === 'Bigr') {
           continue;
         }
@@ -3442,8 +3872,7 @@ function renderInlineMarkdown(text) {
       let ticks = 1;
       while (i + ticks < n && s[i + ticks] === '`') ticks++;
       const delim = s.slice(i, i + ticks);
- )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(     const end = s.indexOf(delim, i + ticks);
+      const end = s.indexOf(delim, i + ticks);
       if (end !== -1) {
         const code = s.slice(i + ticks, end).trim();
         out += '<code class="md-code-inline">' + escapeHtml(code) + '</code>';
@@ -3674,7 +4103,8 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         i++;
       }
       blocks.push('<div class="math-block">' + renderLatexMathHtml(mathLines.join('\n'), true) + '</div>');
-      if (trailingAfter) blocks.push('<p class="md-p">' + renderInlineMarkdown(trailingAfter) + '</p>');
+      if (trailingAfter) blocks.push('<p class="md-p">' + renderInlineMarkdown(tra)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ilingAfter) + '</p>');
       continue;
     }
 
@@ -3800,8 +4230,7 @@ function setBotBubbleContent(el, rawText, isStreaming = false) {
 
 function appendBotBubbleChunk(el, chunk) {
   if (!el) return '';
-  const nextRaw = (el.dataset.rawText !== undefined ? el.dataset.rawText : (el.textContent || '')) + Strin)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(g(chunk || '');
+  const nextRaw = (el.dataset.rawText !== undefined ? el.dataset.rawText : (el.textContent || '')) + String(chunk || '');
   setBotBubbleContent(el, nextRaw, true);
   return nextRaw;
 }
@@ -4012,7 +4441,8 @@ function pollMediaJob(session, record, card, isVideo, mdl) {
         if (activeJobTimers.get(jobId) === timer) activeJobTimers.delete(jobId);
         record.error = isVideo
           ? 'Lost connection to local engine while rendering video.'
-          : 'Lost connection to local engine while rendering.';
+          : 'Lost)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( connection to local engine while rendering.';
         saveSessions();
         if (card.isConnected) {
           const errEl = document.createElement('div');
@@ -4106,8 +4536,7 @@ function openSession(id) {
           ? `H3 Video · ${(elapsed / 1000).toFixed(1)}s`
           : 'H3 Video';
         const dl = document.createElement('a');
-        dl.href = fullUrl;)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(
+        dl.href = fullUrl;
         dl.download = 'felsic-video.mp4';
         dl.style.cssText = 'color:var(--cyan);text-decoration:none';
         dl.textContent = i18n('save_mp4');
@@ -4305,6 +4734,7 @@ function positionCvPopover() {
 
 function setCvPopoverOpen(open, returnFocus = false) {
   cvPopoverOpen = !!open;
+  if (cvPopoverOpen && cvQuickMode) setQuickPicker('');
   const drawer = document.getElementById('cvDrawer');
   if (drawer) drawer.classList.toggle('hidden', !cvPopoverOpen);
   ['liveCfgBtn', 'cvCfgBtn'].forEach(id => {
@@ -4317,6 +4747,8 @@ function setCvPopoverOpen(open, returnFocus = false) {
   if (cvPopoverOpen) {
     positionCvPopover();
     refreshCvMediaDevices();
+    const firstCtrl = drawer ? drawer.querySelector('select, input, button') : null;
+    if (firstCtrl) firstCtrl.focus();
   } else {
     showCvPopStatus('');
     if (returnFocus) {
@@ -4324,6 +4756,302 @@ function setCvPopoverOpen(open, returnFocus = false) {
       if (target) target.focus();
     }
   }
+}
+
+function positionQuickPicker() {
+  const pop = document.getElementById('cvQuickPop');
+  if (!pop || !cvQuickMode) return;
+  const triggerId = cvQuickMode === 'cam' ? 'cvCamMenuBtn' : 'cvMicMenuBtn';
+  const trigger = document.ge)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(tElementById(triggerId);
+  if (!trigger) return;
+  const tRect = trigger.getBoundingClientRect();
+  const topbar = document.querySelector('header.topbar');
+  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 48) + 8;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 820;
+  const popW = Math.min(286, Math.max(220, vw - 24));
+  const leftPx = Math.max(12, Math.min(vw - popW - 12, Math.round(tRect.right - popW)));
+  pop.style.width = popW + 'px';
+  pop.style.left = leftPx + 'px';
+  pop.style.right = 'auto';
+  const availAbove = Math.floor(tRect.top - 8 - topLimit);
+  if (availAbove >= 140) {
+    pop.style.top = 'auto';
+    pop.style.bottom = Math.max(12, Math.round(vh - tRect.top + 8)) + 'px';
+    pop.style.maxHeight = Math.min(320, availAbove) + 'px';
+  } else {
+    pop.style.bottom = 'auto';
+    pop.style.top = Math.round(topLimit) + 'px';
+    pop.style.maxHeight = Math.min(320, Math.max(140, Math.floor(vh - topLimit - 16))) + 'px';
+  }
+}
+
+function renderQuickPicker(restoreFocusKey = '') {
+  const body = document.getElementById('cvQuickBody');
+  const titleEl = document.getElementById('cvQuickTitle');
+  if (!body || !cvQuickMode) return;
+  const activeKey = restoreFocusKey || (document.activeElement && body.contains(document.activeElement)
+    ? (document.activeElement.dataset.focusKey || '')
+    : '');
+  body.innerHTML = '';
+
+  const devs = Array.isArray(chatVoice.mediaDevices) ? chatVoice.mediaDevices : [];
+
+  if (cvQuickMode === 'cam') {
+    if (titleEl) titleEl.textContent = i18n('voice_camera');
+    const cams = devs.filter(d => d.kind === 'videoinput');
+    const camSel = document.getElementById('cvCamSel');
+    const activeCamId = camSel ? camSel.value : '';
+
+    const group = document.createElement('div');
+    group.className = 'cv-quick-group';
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', i18n('voice_camera'));
+    body.appendChild(group);
+
+    const addCamRow = (id, label, canStar) => {
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.alignItems = 'center';
+      wrap.style.gap = '4px';
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      const isSelected = activeCamId === id;
+      const isDef = canStar && !!id && chatVoice.defaultCam === id;
+      row.className = 'cv-dev-row' + (isSelected ? ' selected' : '');
+      row.dataset.focusKey = 'cam:' + id;
+      row.setAttribute('role', 'radio');
+      row.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+
+      const radio = document.createElement('span');
+      radio.className = 'cv-dev-radio';
+      const name = document.createElement('span');
+      name.className = 'cv-dev-name';
+      name.textContent = label;
+      row.appendChild(radio);
+      row.appendChild(name);
+      if (isDef) {
+        const badge = document.createElement('span');
+        badge.className = 'cv-dev-badge';
+        badge.textContent = i18n('voice_cam_default');
+        row.appendChild(badge);
+      }
+      row.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        chatVoice.camExplicitDefault = (id === '');
+        if (camSel) camSel.value = id;
+        saveCvPrefs();
+        setQuickPicker('', true);
+        startWebcam();
+      });
+      wrap.appendChild(row);
+
+      if (canStar && id) {
+        const star = document.createElement('button');
+        star.type = 'button';
+        star.className = 'cv-star-btn' + (isDef ? ' is-def' : '');
+        star.dataset.focusKey = 'star:' + id;
+        star.textContent = isDef ? '\u2605' : '\u2606';
+        star.setAttribute('aria-pressed', isDef ? 'true' : 'false');
+        star.title = i18n('voice_cam_set_default') + ': ' + label;
+        star.setAttribute('aria-label', i18n('voice_cam_set_default') + ': ' + label);
+        star.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          chatVoice.defaultCam = (chatVoice.defaultCam === id) ? '' : id;
+          if (chatVoice.defaultCam && !chatVoice.camActive && camSel) {
+            chatVoice.camExplicitDefault = false;
+            camSel.value = chatVoice.defaultCam;
+          }
+          saveCvPrefs();
+          if (camSel) {
+            Array.from(camSel.options).forEach(opt => {
+              if (!opt.value) return;
+              const base = opt.textContent.replace(/ \u2605$/, '');
+              opt.textContent = (chatVoice.defaultCam && opt.value === chatVoice.defaultCam) ? (base + ' \u2605') : base;
+            });
+          }
+          renderQuickPicker('star:' + id);
+        });
+        wrap.appendChild(star);
+      }
+      group.appendChild(wrap);
+    };
+
+    addCamRow('', i18n('voice_sys_cam'), false);
+    if (cams.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'cv-quick-empty';
+      empty.textContent = i18n('voice_cam_none');
+      body.appendChild(empty);
+    } else {
+      cams.forEach((d, idx) => {
+        addCamRow(d.deviceId, d.label || (i18n('voice_camera') + ' ' + (idx + 1)), true);
+      });
+    }
+    if (activeKey) {
+      const el = Array.from(body.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
+      if (el) el.focus();
+    }
+    return;
+  }
+
+  // Audio quick picker (Microphone + Headset + 1-click Test)
+  if (titleEl) titleEl.textContent = i18n('voice_audio_picker_title');
+  const micSel = document.getElementById('cvMicSel');
+  const spkSel = document.getElementById('cvSpkSel');
+  const activeMic = micSel ? micSel.value : '';
+  const activeSpk = spkSel ? spkSel.value : '';
+  const mics = devs.filter(d => d.kind === 'audioinput');
+  const spks = devs.filter(d => d.kind === 'audiooutput');
+
+  const secM = document.createElement('div');
+  secM.className = 'cv-quick-sec';
+  secM.textContent = i18n('voice_mic');
+  body.appendChild(secM);
+
+  const micGroup = document.createElement('div');
+  micGroup.className = 'cv-quick-group';
+  micGroup.setAttribute('role', 'radiogroup');
+  micGroup.setAttribute('aria-label', i18n('voice_mic'));
+  body.appendChild(micGroup);
+
+  const addAudioRow = (container, prefix, listVal, id, label, onPick) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    const sel = listVal === id;
+    row.className = 'cv-dev-row' + (sel ? ' selected' : '');
+    row.dataset.focusKey = prefix + ':' + id;
+    row.setAttribute('role', 'radio');
+    row.setAttribute('aria-checked', sel ? 'true' : 'false');
+    const radio = document.createElement('span');
+    radio.className = 'cv-dev-radio';
+    const name = document.createElement('span');
+    name.className = 'cv-dev-name';
+    name.textContent = label;
+    row.appendChild(radio);
+    row.appendChild(name);
+    row.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onPick(id, prefix + ':' + id);
+    });
+    container.appendChild(row);
+  };
+
+  addAudioRow(micGroup, 'mic', activeMic, '', i18n('voice_sys_mic'), (id, fk) => {
+    if (micSel) micSel.value = id;
+    saveCvPrefs();
+    renderQuickPicker(fk);
+    if (chatVoice.active) hotSwapMicStream();
+  });
+  mics.forEach((d, idx) => {
+    addAudioRow(micGroup, 'mic', activeMic, d.deviceId, d.label || (i18n('voice_mic') + ' ' + (idx + 1)), (id, fk) => {
+      if (micSel) micSel.value = id;
+      saveCvPrefs();
+      renderQuickPicker(fk);
+      if (chatVoice.active) hotSwapMicStream();
+    });
+  });
+
+  const secS = document.createElement('div');
+  secS.className = 'cv-quick-sec';
+  secS.textContent = i18n('voice_headset');
+  body.appendChild(secS);
+
+  const spkGroup = document.createElement('div');
+  spkGroup.className = 'cv-quick-group';
+  spkGroup.setAttribute('role', 'radiogroup');
+  spkGroup.setAttribute('aria-label', i18n('voice_headset'));
+  body.appendChild(spkGroup);
+
+  addAudioRow(spkGroup, 'spk', activeSpk, '', i18n('voice_sys_headset'), (id, fk) => {
+    if (spkSel) spkSel.value = id;
+    onCvSpkChange();
+    renderQuickPicker(fk);
+  });
+  spks.forEach((d, idx) => {
+    addAudioRow(spkGroup, 'spk', activeSpk, d.deviceId, d.label || (i18n('voice_headset') + ' ' + (idx + 1)), (id, fk) => {
+      if (spkSel) spkSel.value = id;
+      onCvSpkChange();
+      renderQuickPicker(fk);
+    });
+  });
+
+  if (chatVoice.quickStatusMsg) {
+    const stEl = document.createElement('div');
+    stEl.className = 'cv-quick-status' + (chatVoice.quickStatusErr ? ' err' : '');
+    stEl.setAttribute('role', 'status');
+    stEl.textContent = chatVoice.quickStatusMsg;
+    body.appendChild(stEl);
+  }
+
+  const foot = document.createElement('div');
+  foot.className = 'cv-quick-foot';
+  const testBtn = document.createElement('button');
+  testBtn.type = 'button';
+  testBtn.className = 'cv-btn';
+  testBtn.dataset.focusKey = 'audio:test';
+  testBtn.textContent = i18n('voice_test');
+  testBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    testCvHeadset();
+  });
+  foot.appendChild(testBtn);
+  body.appendChild(foot);
+
+  if (activeKey) {
+    const el = Array.from(body.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
+    if (el) el.focus();
+  }
+}
+
+function setQuickPicker(mode, returnFocus = false) {
+  const prev = cvQuickMode;
+  cvQuickMode = (mode === 'cam' || mode === 'audio') ? mode : '';
+  if (cvQuickMode && cvPopoverOpen) setCvPopoverOpen(false);
+  if (!cvQuickMode) {
+    chatVoice.quickStatusMsg = '';
+    chatVoice.quickStatusErr = false;
+  }
+  const pop = document.getElementById('cvQuickPop');
+  if (pop) pop.classList.toggle('hidden', !cvQuickMode);
+  const micMenu = document.getElementById('cvMicMenuBtn');
+  const camMenu = document.getElementById('cvCamMenuBtn');
+  if (micMenu) {
+    micMenu.setAttribute('aria-expanded', cvQuickMode === 'audio' ? 'true' : 'false');
+    micMenu.classList.toggle('open', cvQuickMode === 'audio');
+  }
+  if (camMenu) {
+    camMenu.setAttribute('aria-expanded', cvQuickMode === 'cam' ? 'true' : 'false');
+    camMenu.classList.toggle('open', cvQuickMode === 'cam');
+  }
+  if (cvQuickMode) {
+    renderQuickPicker();
+    positionQuickPicker();
+    refreshCvMediaDevices();
+    const first = pop ? pop.querySelector('.cv-dev-row.selected, .cv-dev-row, button') : null;
+    if (first) first.focus();
+  } else if (returnFocus && prev) {
+    const tgt = document.getElementById(prev === 'cam' ? 'cvCamMenuBtn' : 'cvMicMenuBtn');
+    if (tgt) tgt.focus();
+  }
+}
+
+function toggleQuickPicker(mode) {
+  if (cvQuickMode === mode) setQuickPicker('');
+  else setQuickPicker(mode);
+}
+
+function getLiveStatusText() {
+  if (!chatVoice.ready) return i18n('voice_connecting');
+  if (chatVoice.aiSpeaking) return i18n('voice_speaking');
+  if (chatVoice.interruptedUntil > Date.now()) return i18n('voice_interrupted');
+  if (chatVoice.micMuted) return i18n('voice_muted');
+  if (chatVoice.screenActive && chatVoice.camActive) return i18n('voice_listening_screen_cam');
+  if (chatVoice.screenActive) return i18n('voice_listening_screen');
+  if (chatVoice.camActive) return i18n('voice_listening_cam');
+  return i18n('voice_listening');
 }
 
 function syncLiveChrome() {
@@ -4336,6 +5064,7 @@ function syncLiveChrome() {
     voiceBar.classList.toggle('live', live);
     voiceBar.classList.toggle('speaking', live && chatVoice.aiSpeaking);
     voiceBar.classList.toggle('muted', live && chatVoice.micMuted);
+    voiceBar.classList.toggle('sharing', live && chatVoice.screenActive);
   }
   const compTop = document.getElementById('composerTop');
   if (compTop) compTop.classList.toggle('hidden', live);
@@ -4343,12 +5072,17 @@ function syncLiveChrome() {
   if (splitBtn) splitBtn.classList.toggle('hidden', live);
 
   const intBtn = document.getElementById('cvInterruptBtn');
-  if (intBtn) intBtn.classList.toggle('hidden', !(live && chatVoice.aiSpeaking));
+  if (intBtn) {
+    intBtn.classList.toggle('speaking', live && chatVoice.aiSpeakin)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(g);
+    intBtn.classList.toggle('idle', !(live && chatVoice.aiSpeaking));
+  }
 
+  const micSplit = document.getElementById('cvMicSplit');
   const muteBtn = document.getElementById('cvMuteBtn');
   if (muteBtn) {
     const muted = chatVoice.micMuted;
-    muteBtn.classList.toggle('muted-on', muted);
+    if (micSplit) micSplit.classList.toggle('muted-on', muted);
     muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
     const lbl = i18n(muted ? 'voice_unmute' : 'voice_mute');
     muteBtn.title = lbl;
@@ -4359,13 +5093,27 @@ function syncLiveChrome() {
     if (icoOff) icoOff.classList.toggle('hidden', !muted);
   }
 
+  const camSplit = document.getElementById('cvCamSplit');
   const camBtn = document.getElementById('cvCamBtn');
   if (camBtn) {
-    camBtn.classList.toggle('cam-on', chatVoice.camActive);
+    if (camSplit) camSplit.classList.toggle('cam-on', chatVoice.camActive);
     camBtn.setAttribute('aria-pressed', chatVoice.camActive ? 'true' : 'false');
     const lbl = i18n(chatVoice.camActive ? 'voice_webcam_stop' : 'voice_webcam');
     camBtn.title = lbl;
     camBtn.setAttribute('aria-label', lbl);
+    const icoOn = camBtn.querySelector('.ico-cam');
+    const icoOff = camBtn.querySelector('.ico-cam-off');
+    if (icoOn) icoOn.classList.toggle('hidden', !chatVoice.camActive);
+    if (icoOff) icoOff.classList.toggle('hidden', chatVoice.camActive);
+  }
+
+  const screenBtn = document.getElementById('cvScreenBtn');
+  if (screenBtn) {
+    screenBtn.classList.toggle('screen-on', chatVoice.screenActive);
+    screenBtn.setAttribute('aria-pressed', chatVoice.screenActive ? 'true' : 'false');
+    const sLbl = i18n(chatVoice.screenActive ? 'voice_screen_stop' : 'voice_screen_share');
+    screenBtn.title = sLbl;
+    screenBtn.setAttribute('aria-label', sLbl);
   }
 
   const camPrevBtn = document.getElementById('cvCamPreviewBtn');
@@ -4374,12 +5122,21 @@ function syncLiveChrome() {
     camPrevBtn.textContent = i18n(chatVoice.camActive ? 'voice_cam_hide' : 'voice_preview');
   }
 
+  const hasVisual = chatVoice.camActive || chatVoice.screenActive;
   const camDock = document.getElementById('cvCamDock');
+  const camFrame = camDock ? camDock.querySelector('.cv-cam-frame') : null;
+  const scrVid = document.getElementById('cvScreenPreview');
+  const camVid = document.getElementById('cvVideoPreview');
   if (camDock) {
-    camDock.classList.toggle('hidden', !isChat || !chatVoice.camActive);
-    camDock.classList.toggle('streaming', live && chatVoice.camActive);
+    camDock.classList.toggle('hidden', !isChat || !hasVisual);
+    camDock.classList.toggle('streaming', live && hasVisual);
   }
-  setTxt('cvCamStatus', live && chatVoice.camActive ? 'voice_cam_live_badge' : 'voice_cam_badge');
+  if (camFrame) camFrame.classList.toggle('has-both', chatVoice.screenActive && chatVoice.camActive);
+  if (scrVid) scrVid.classList.toggle('hidden', !chatVoice.screenActive);
+  if (camVid) camVid.classList.toggle('hidden', !chatVoice.camActive);
+  if (chatVoice.screenActive && chatVoice.camActive) setTxt('cvCamStatus', 'voice_screen_cam_badge');
+  else if (chatVoice.screenActive) setTxt('cvCamStatus', 'voice_screen_badge');
+  else setTxt('cvCamStatus', live && chatVoice.camActive ? 'voice_cam_live_badge' : 'voice_cam_badge');
 
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
@@ -4395,19 +5152,13 @@ function syncLiveChrome() {
 
   const stateLbl = document.getElementById('cvStateLabel');
   if (stateLbl && live) {
-    if (!chatVoice.ready) {
-      stateLbl.textContent = i18n('voice_connecting');
-    } else if (chatVoice.aiSpeaking) {
-      stateLbl.textContent = i18n('voice_speaking');
-    } else if (chatVoice.micMuted) {
-      stateLbl.textContent = i18n('voice_muted');
-    } else {
-      stateLbl.textContent = chatVoice.camActive ? i18n('voice_listening_cam') : i18n('voice_listening');
-    }
+    stateLbl.textContent = getLiveStatusText();
   }
   updateModelSub();
   updateModelChip();
   if (cvPopoverOpen) positionCvPopover();
+  if (cvQuickMode) positionQuickPicker();
+  syncScreenOverlay(true);
 }
 
 function applyImageModelDefaults() {
@@ -4433,8 +5184,7 @@ function launchLiveOneClick() {
 function setTaskMode(m, opts = {}) {
   const applyDefaults = typeof opts === 'boolean' ? opts : (opts.applyDefaults !== false);
   const keepPopover = typeof opts === 'object' && !!opts.keepPopover;
-  const is)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(Img = m === 'image';
+  const isImg = m === 'image';
   const isVid = m === 'video';
   const isChat = !isImg && !isVid;
   taskMode = isImg ? 'image' : (isVid ? 'video' : 'chat');
@@ -4479,10 +5229,12 @@ function setTaskMode(m, opts = {}) {
   if (attachBtn) attachBtn.classList.toggle('hidden', !isChat);
   if (!isChat) {
     if (!keepPopover) setCvPopoverOpen(false);
+    setQuickPicker('');
     clearCvNotice();
     clearPendingImage();
     if (chatVoice.active) stopChatVoice('switch');
-    if (chatVoice.camActive) stopWebcam();
+    stopWebcam(true);
+    stopScreenShare(true);
   } else if (!keepPopover) {
     setCvPopoverOpen(false);
   }
@@ -4522,9 +5274,7 @@ function updateModelChip() {
     chip.textContent = modelState.h3Video ? i18n('st_ready') : i18n('st_setup');
     chip.className = 'status-chip ' + (modelState.h3Video ? 'ready' : 'off');
   } else if (chatVoice.active) {
-    chip.textContent = chatVoice.aiSpeaking
-      ? i18n('voice_speaking')
-      : (chatVoice.micMuted ? i18n('voice_muted') : (chatVoice.camActive ? i18n('voice_listening_cam') : i18n('live_btn')));
+    chip.textContent = getLiveStatusText();
     chip.className = 'status-chip ready';
   } else if (isMiniCpmSelected()) {
     const isOff = miniCpmWsStatus === 'offline';
@@ -4607,7 +5357,8 @@ async function runImageTurn(session, turnEl, prompt) {
   session.turns.push(record);
   saveSessions();
 
-  const card = document.createElement('div');
+  const card = )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(document.createElement('div');
   card.className = 'media-card';
   card.innerHTML = buildLoadingCardHtml(i18n('creating_img'), 4);
   turnEl.appendChild(card);
@@ -4747,8 +5498,7 @@ async function runMiniCpmTurnBasedChat(session, record, b, text, attached, prior
   const sysByLang = {
     fr: 'Tu es Felsic Assistant. Réponds de manière claire, précise et concise dans la langue de l’utilisateur (par défaut en français).',
     es: 'Eres Felsic Assistant. Responde de forma clara, precisa y concisa en el idioma del usuario (por defecto en español).',
-    en: )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW('You are Felsic Assistant. Reply clearly, accurately, and concisely in the user’s language (defaulting to English).'
+    en: 'You are Felsic Assistant. Reply clearly, accurately, and concisely in the user’s language (defaulting to English).'
   };
   const messages = [{ role: 'system', content: sysByLang[currentLang] || sysByLang.en }];
   (priorTurns || []).slice(-8).forEach(t => {
@@ -4949,7 +5699,8 @@ async function runChatTurn(session, turnEl, text) {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify(payload)
     });
-    if (isLocalStrata && !isSlashMediaCmd && r.ok && modelToSend !== 'agnes-3.1-flash' && !modelState.strata) {
+    if (isLocalStrata && !isSlashMediaCmd && r.ok && modelToSend !== 'agnes-3.1-flash' && !modelS)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(tate.strata) {
       modelState.strata = true;
       updateModelSub();
       updateModelChip();
@@ -5060,8 +5811,7 @@ async function runChatTurn(session, turnEl, text) {
       b.style.color = '';
       delete b.dataset.rawText;
       b.textContent = friendly;
-     )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( record.error = friendly;
+      record.error = friendly;
     } else {
       b.style.color = '';
       let reply = txt;
@@ -5252,7 +6002,8 @@ async function refreshModels() {
     refreshStrataModels();
 
     const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
-    const strataState = strataAdapter.state || (modelState.strata ? 'connected' : 'not_installed');
+    const strataState = strataAdapter.state || (modelState.strata ? 'connec)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ted' : 'not_installed');
     const rawInstallUrl = strataAdapter.install_url || 'https://github.com/cobra91/Strata-DualGPU/releases';
     const installUrl = (typeof rawInstallUrl === 'string' && rawInstallUrl.startsWith('https://'))
       ? rawInstallUrl
@@ -5312,8 +6063,7 @@ async function refreshModels() {
           <span class="badge ${ok ? 'completed' : ''}">${escapeHtml(pillLabel)}</span>
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(info.desc)}</div>
-        ${actionH)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(tml}
+        ${actionHtml}
       </div>`;
     }).join('');
     const connectBtn = document.getElementById('strataConnectBtn');
@@ -5496,7 +6246,8 @@ async function refreshCatalog() {
         ${actions}
       </div>`;
     }).join('');
-    grid.querySelectorAll('button[data-cat-dl]').forEach(btn => {
+    grid.querySelectorAll('button[data-cat)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(-dl]').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.catDl;
         const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
@@ -5600,8 +6351,7 @@ async function downloadCatalogModel(id, btn, msg) {
         failCount += 1;
         if (failCount >= MAX_FAILS) {
           if (barWrap) barWrap.remove();
-          if (msg) ms)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(g.textContent = i18n('cat_download_err');
+          if (msg) msg.textContent = i18n('cat_download_err');
           if (btn) btn.disabled = false;
           return;
         }
@@ -5834,12 +6584,15 @@ function saveCvPrefs() {
   try {
     const micSel = document.getElementById('cvMicSel');
     const spkSel = document.getElementById('cvSpkSel');
-    const camSel = document.getElementById('cvCamSel');
+    const )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(camSel = document.getElementById('cvCamSel');
     const langSel = document.getElementById('cvLangSel');
     localStorage.setItem(CV_STORAGE_KEY, JSON.stringify({
       mic: micSel ? micSel.value : '',
       spk: spkSel ? spkSel.value : '',
       cam: camSel ? camSel.value : '',
+      camExplicitDefault: !!chatVoice.camExplicitDefault,
+      defaultCam: chatVoice.defaultCam || '',
       lang: langSel ? langSel.value : 'fr'
     }));
   } catch (e) {}
@@ -5849,6 +6602,7 @@ async function refreshCvMediaDevices() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
   try {
     const devs = await navigator.mediaDevices.enumerateDevices();
+    chatVoice.mediaDevices = Array.isArray(devs) ? devs : [];
     const micSel = document.getElementById('cvMicSel');
     const spkSel = document.getElementById('cvSpkSel');
     const camSel = document.getElementById('cvCamSel');
@@ -5856,9 +6610,18 @@ async function refreshCvMediaDevices() {
     if (!micSel || !spkSel) return;
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(CV_STORAGE_KEY) || '{}'); } catch (e) {}
+    if (typeof saved.defaultCam === 'string' && !chatVoice.defaultCam) {
+      chatVoice.defaultCam = saved.defaultCam;
+    }
+    if (saved.camExplicitDefault === true && !camSel.value) {
+      chatVoice.camExplicitDefault = true;
+    }
     const prevM = micSel.value || saved.mic || '';
     const prevS = spkSel.value || saved.spk || '';
-    const prevC = (camSel && camSel.value) || saved.cam || '';
+    const hasCamValue = !!(camSel && camSel.value);
+    const prevC = chatVoice.camExplicitDefault
+      ? ''
+      : (hasCamValue ? camSel.value : (saved.cam || chatVoice.defaultCam || ''));
     if (langSel) langSel.value = saved.lang || (['fr', 'en', 'es'].includes(currentLang) ? currentLang : 'en');
     micSel.innerHTML = '';
     spkSel.innerHTML = '';
@@ -5877,41 +6640,165 @@ async function refreshCvMediaDevices() {
       defCam.textContent = i18n('voice_sys_cam');
       camSel.appendChild(defCam);
     }
-    for (const d of devs) {
+    let idxM = 0;
+    let idxS = 0;
+    let idxC = 0;
+    for (const d of chatVoice.mediaDevices) {
       const opt = document.createElement('option');
       opt.value = d.deviceId;
-      opt.textContent = d.label || (d.kind + ' ' + d.deviceId.slice(0, 6));
-      if (d.kind === 'audioinput') micSel.appendChild(opt);
-      else if (d.kind === 'audiooutput') spkSel.appendChild(opt);
-      else if (d.kind === 'videoinput' && camSel) camSel.appendChild(opt);
+      if (d.kind === 'audioinput') {
+        idxM++;
+        opt.textContent = d.label || (i18n('voice_mic') + ' ' + idxM);
+        micSel.appendChild(opt);
+      } else if (d.kind === 'audiooutput') {
+        idxS++;
+        opt.textContent = d.label || (i18n('voice_headset') + ' ' + idxS);
+        spkSel.appendChild(opt);
+      } else if (d.kind === 'videoinput' && camSel) {
+        idxC++;
+        const baseLbl = d.label || (i18n('voice_camera') + ' ' + idxC);
+        opt.textContent = (chatVoice.defaultCam && d.deviceId === chatVoice.defaultCam)
+          ? (baseLbl + ' \u2605')
+          : baseLbl;
+        camSel.appendChild(opt);
+      }
     }
     if (prevM) micSel.value = prevM;
     if (prevS) spkSel.value = prevS;
-    if (camSel && prevC) camSel.value = prevC;
+    if (camSel) camSel.value = prevC;
+    if (cvQuickMode) {
+      renderQuickPicker();
+      positionQuickPicker();
+    }
   } catch (e) {}
 }
 
-function captureWebcamFrameDataUrl(maxW = 640, quality = 0.72) {
-  const video = document.getElementById('cvVideoPreview');
-  const canvas = document.getElementById('cvCanvas');
-  if (!chatVoice.camActive || !video || !canvas || video.readyState < 2 || !video.videoWidth) return '';
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  const scale = vw > maxW ? (maxW / vw) : 1;
+function drawVideoContain(ctx, video, dx, dy, dw, dh) {
+  const vw = video.videoWidth || 1;
+  const vh = video.videoHeight || 1;
+  const scale = Math.min(dw / vw, dh / vh);
   const w = Math.max(1, Math.round(vw * scale));
   const h = Math.max(1, Math.round(vh * scale));
+  const x = dx + Math.round((dw - w) * 0.5);
+  const y = dy + Math.round((dh - h) * 0.5);
+  ctx.drawImage(video, x, y, w, h);
+}
+
+function drawVideoCoverRounded(ctx, video, x, y, w, h, r) {
+  const vw = video.videoWidth || 1;
+  const vh = video.videoHeight || 1;
+  const scale = Math.max(w / vw, h / vh);
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = Math.max(0, (vw - sw) * 0.5);
+  const sy = Math.max(0, (vh - sh) * 0.5);
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.clip();
+  ctx.drawImage(video, sx, sy, sw, sh, x, y, w, h);
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function captureCompositeVisualFrameDataUrl(maxW = 768, maxH = 432, quality = 0.72) {
+  const scr = document.getElementById('cvScreenPreview');
+  const cam = document.getElementById('cvVideoPreview');
+  const canvas = document.getElementById('cvCanvas');
+  if (!canvas) return '';
+  const hasScr = !!(chatVoice.screenActive && scr && scr.readyState >= 2 && scr.videoWidth > 0);
+  const hasCam = !!(chatVoice.camActive && cam && cam.readyState >= 2 && cam.videoWidth > 0);
+  if (!hasScr && !hasCam) return '';
+
+  // Single fixed-resolution 16:9 canvas keeps MiniCPM-o 5.5 video_frames[] resolution constant across screen/cam/PiP switches
+  const w = Math.max(16, Math.round(maxW));
+  const h = Math.max(16, Math.round(maxH));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
   }
-  canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0c0e11';
+  ctx.fillRect(0, 0, w, h);
+
+  if (hasScr) {
+    drawVideoContain(ctx, scr, 0, 0, w, h);
+    if (hasCam) {
+      const pipW = Math.round(w * 0.22);
+      const pipH = Math.round(pipW * 9 / 16);
+      const margin = Math.max(8, Math.round(w * 0.015));
+      drawVideoCoverRounded(ctx, cam, w - pipW - margin, h - pipH - margin, pipW, pipH, 8);
+    }
+  } else {
+    drawVideoContain(ctx, cam, 0, 0, w, h);
+  }
   return canvas.toDataURL('image/jpeg', quality);
+}
+
+function captureWebcamFrameDataUrl(maxW = 768, quality = 0.72) {
+  return captureCompositeVisualFrameDataUrl(maxW, Math.round(maxW * 9 / 16), quality);
 }
 
 function stripDataUrlBase64(dataUrl) {
   if (typeof dataUrl !== 'string') return '';
   const idx = dataUrl.indexOf(';base64,');
   return idx >= 0 ? dataUrl.slice(idx + 8) : dataUrl;
+}
+
+function maybeSendClearFrameIfNoVisual() {
+  if (chatVoice.camActive || chatVoice.screenActive) return;
+  if (chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
+      chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    try {
+      const silence = cvFloat32ToB64(new Float32Array(1600));
+      chatVoice.ws.send(JSON.stringify({
+        type: 'input.append',
+        input: { input_id: 'cv_clear_' + (++chatVoice.unitSeq), sample_rate: 16000, audio: silence, clear_frame: true }
+      }));
+    } catch (e) {}
+  }
+}
+
+async function acquireCamStream(camId) {
+  const base = { width: { ideal: 640 }, height: { ideal: 360 } };
+  if (camId) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: { ...base, deviceId: { exact: camId } },
+        audio: false
+      });
+    } catch (err) {
+      if (err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+        return await navigator.mediaDevices.getUserMedia({ video: base, audio: false });
+      }
+      throw err;
+    }
+  }
+  return await navigator.mediaDevices.getUserMedia({ video: base, audio: false });
 }
 
 async function startWebcam() {
@@ -5924,40 +6811,44 @@ async function startWebcam() {
   stopWebcam(true);
   const gen = ++chatVoice.camSessionGen;
   const camSel = document.getElementById('cvCamSel');
-  const camId = camSel ? camSel.value : '';
+  const camId = chatVoice.camExplicitDefault ? '' : ((camSel && camSel.value) || chatVoice.defaultCam || '');
+  let stream = null;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        deviceId: camId ? { exact: camId } : undefined,
-        width: { ideal: 640 },
-        height: { ideal: 360 }
-      },
-      audio: false
-    });
+    stream = await acquireCamStream(camId);
     if (gen !== chatVoice.camSessionGen || taskMode !== 'chat') {
       try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
       return;
     }
     chatVoice.camStream = stream;
+    const vTrack = stream.getVideoTracks()[0];
+    if (vTrack) {
+      vTrack.addEventListener('ended', () => {
+        if (gen === chatVoice.camSessionGen) stopWebcam(false);
+      });
+    }
     const video = document.getElementById('cvVideoPreview');
     if (video) {
       video.srcObject = chatVoice.camStream;
       await video.play().catch(() => {});
     }
-    if (gen !== chatVoice.camSessionGen) {
-      stopWebcam(true);
+    if (gen !== chatVoice.camSessionGen || taskMode !== 'chat') {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      if (chatVoice.camStream === stream) chatVoice.camStream = null;
       return;
     }
     chatVoice.camActive = true;
     chatVoice.lastFrameSentAt = 0;
     await refreshCvMediaDevices();
+    if (gen !== chatVoice.camSessionGen || taskMode !== 'chat') return;
     updateWebcamUi();
     if (cvPopoverOpen && !chatVoice.active) showCvPopStatus(i18n('voice_cam_preview'));
   } catch (e) {
-    if (gen !== chatVoice.camSessionGen) r)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(eturn;
+    if (gen !== chatVoice.camSessionGen) {
+      if (stream) try { stream.getTracks().forEach(t => t.stop()); } catch (err) {}
+      return;
+    }
     const msg = 'Webcam error: ' + e.message;
-    stopWebcam(true);
+    stopWebcam(false);
     if (cvPopoverOpen) showCvPopStatus(msg, true);
     else showCvNotice(msg);
   }
@@ -5973,22 +6864,94 @@ function stopWebcam(silent = false) {
   if (video) video.srcObject = null;
   chatVoice.camActive = false;
   if (!silent) showCvPopStatus('');
-  if (!silent && chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
-      chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
-    try {
-      const silence = cvFloat32ToB64(new Float32Array(1600));
-      chatVoice.ws.send(JSON.stringify({
-        type: 'input.append',
-        input: { input_id: 'cv_clear_' + (++chatVoice.unitSeq), sample_rate: 16000, audio: silence, clear_frame: true }
-      }));
-    } catch (e) {}
-  }
+  if (!silent) maybeSendClearFrameIfNoVisual();
   updateWebcamUi();
 }
 
 function toggleWebcam() {
   if (chatVoice.camActive) stopWebcam();
   else startWebcam();
+}
+
+async function startScreenShare() {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+    showCvNotice(i18n('voice_screen_unavail'));
+    return;
+  }
+  clearCvNotice();
+  setQuickPicker('');
+  setCvPopoverOpen(false);
+  if (taskMode !== 'chat') setTaskMode('chat');
+
+  const gen = ++chatVoice.screenSessionGen;
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 5, max: 15 } },
+      audio: false
+    });
+    if (gen !== chatVoice.screenSessionGen || taskMode !== 'chat') {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      return;
+    }
+    if (chatVoice.screenStream) {
+      try { chatVoice.screenStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    }
+    chatVoice.screenStream = stream;
+    const vTrack = stream.getVideoTracks()[0];
+    if (vTrack) {
+      vTrack.addEventListener('ended', () => {
+        if (gen === chatVoice.screenSessionGen) stopScreenShare(false);
+      });
+    }
+    const scrVid = document.getElementById('cvScreenPreview');
+    if (scrVid) {
+      scrVid.srcObject = stream;
+      await scrVid.play().catch(() => {});
+    }
+    if (gen !== chatVoice.screenSessionGen || taskMode !== 'chat') {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      if (chatVoice.screenStream === stream) chatVoice.screenStream = null;
+      return;
+    }
+    chatVoice.screenActive = true;
+    chatVoice.lastFrameSentAt = 0;
+    if (!chatVoice.active) startChatVoice();
+    showScreenOverlay();
+    syncLiveChrome();
+  } catch (e) {
+    if (gen)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( !== chatVoice.screenSessionGen) {
+      if (stream) try { stream.getTracks().forEach(t => t.stop()); } catch (err) {}
+      return;
+    }
+    if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;
+    showCvNotice(i18n('voice_err_screen') + ' ' + (e && e.message ? e.message : String(e)));
+  }
+}
+
+function stopScreenShare(silent = false) {
+  chatVoice.screenSessionGen++;
+  if (chatVoice.screenStream) {
+    try { chatVoice.screenStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    chatVoice.screenStream = null;
+  }
+  const scrVid = document.getElementById('cvScreenPreview');
+  if (scrVid) scrVid.srcObject = null;
+  chatVoice.screenActive = false;
+  hideScreenOverlay();
+  if (!silent) maybeSendClearFrameIfNoVisual();
+  syncLiveChrome();
+}
+
+function toggleScreenShare() {
+  if (chatVoice.screenActive) stopScreenShare(false);
+  else startScreenShare();
+}
+
+function stopAllActiveVideoSources() {
+  if (chatVoice.screenActive) stopScreenShare(false);
+  if (chatVoice.camActive) stopWebcam(false);
 }
 
 function toggleWebcamPreviewFromPopover() {
@@ -6088,12 +7051,12 @@ function sendLiveDuplexTextAndPhoto(text, dataUrl) {
 }
 
 function snapWebcamPhoto() {
-  const dataUrl = captureWebcamFrameDataUrl(960, 0.82);
+  const dataUrl = captureCompositeVisualFrameDataUrl(960, 540, 0.85);
   if (!dataUrl) return;
   if (chatVoice.active && chatVoice.ready && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
     sendLiveDuplexTextAndPhoto('', dataUrl);
   } else {
-    pendingImage = { name: 'webcam-snap.jpg', type: 'image/jpeg', dataUrl };
+    pendingImage = { name: chatVoice.screenActive ? 'screen-snap.jpg' : 'webcam-snap.jpg', type: 'image/jpeg', dataUrl };
     renderAttachPreview();
   }
 }
@@ -6110,8 +7073,14 @@ async function ensureCvHeadset() {
   if (chatVoice.spkCtx.state === 'suspended') await chatVoice.spkCtx.resume();
   const spkSel = document.getElementById('cvSpkSel');
   const spkId = spkSel ? spkSel.value : '';
-  if (spkId && typeof chatVoice.spkCtx.setSinkId === 'function') {
-    try { await chatVoice.spkCtx.setSinkId(spkId); } catch (e) {}
+  if (typeof chatVoice.spkCtx.setSinkId === 'function') {
+    try {
+      await chatVoice.spkCtx.setSinkId(spkId || '');
+    } catch (e) {
+      if (spkId) {
+        try { await chatVoice.spkCtx.setSinkId(''); } catch (err) {}
+      }
+    }
   }
 }
 
@@ -6134,13 +7103,25 @@ async function testCvHeadset() {
     g.connect(chatVoice.spkGain);
     osc.start(now);
     osc.stop(now + 0.32);
-    showCvPopStatus(i18n('voice_chime_ok'));
+    const okMsg = i18n('voice_chime_ok');
+    showCvPopStatus(okMsg);
+    if (cvQuickMode === 'audio') {
+      chatVoice.quickStatusMsg = okMsg;
+      chatVoice.quickStatusErr = false;
+      renderQuickPicker('audio:test');
+    }
     if (chatVoice.active) {
       const lbl = document.getElementById('cvStateLabel');
-      if (lbl) lbl.textContent = i18n('voice_chime_ok');
+      if (lbl) lbl.textContent = okMsg;
     }
   } catch (e) {
-    showCvPopStatus('Audio error: ' + e.message, true);
+    const errMsg = 'Audio error: ' + e.message;
+    showCvPopStatus(errMsg, true);
+    if (cvQuickMode === 'audio') {
+      chatVoice.quickStatusMsg = errMsg;
+      chatVoice.quickStatusErr = true;
+      renderQuickPicker('audio:test');
+    }
   }
 }
 
@@ -6178,20 +7159,76 @@ function scheduleCvPcm(f32, sr = 24000) {
   src.start(startAt);
 }
 
-function interruptChatVoice() {
+function isBargeInSuppressed() {
+  if (!chatVoice.suppressActive) return false;
+  if (chatVoice.suppressDeadline > 0 && Date.now() > chatVoice.suppressDeadline) {
+    clearBargeInSuppression();
+    return false;
+  }
+  return true;
+}
+
+function clearBargeInSuppression() {
+  chatVoice.suppressActive = false;
+  chatVoice.suppressTargetInputId = '';
+  chatVoice.suppressPendingCommits = 0;
+  chatVoice.suppressDeadline = 0;
+}
+
+function interruptChatVoice(source = 'user') {
   flushCvAudio();
-  chatVoice.pendingForceListen = true;
   chatVoice.activeBotBubble = null;
   chatVoice.displayLocked = false;
-  if (chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
-      chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
-    try { chatVoice.ws.send(JSON.stringify({ type: 'input.interrupt', source: 'user' })); } catch (e) {}
+  chatVoice.vadMs = 0;
+  chatVoice.pcm16kQueue = [];
+  chatVoice.pcm16kLen = 0;
+  chatVoice.interruptedUntil = Date.now() + 1400;
+  if (chatVoice.interruptedTimer) clearTimeout(chatVoice.interruptedTimer);
+  chatVoice.interruptedTimer = setTimeout(() => {
+    chatVoice.interruptedTimer = null;
+    if (chatVoice.active) syncLiveChrome();
+  }, 1450);
+
+  const wsOpen = !!(chatVoice.active && chatVoice.ready && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN);
+  if (wsOpen) {
+    chatVoice.suppressActive = true;
+    chatVoice.suppressDeadline = Date.now() + 2500;
+    if (chatVoice.modelFamily === 'felsic-local-duplex') {
+      // Bridge handles input.interrupt immediately; do not queue a delayed duplicate force_listen
+      chatVoice.pendingForceListen = false;
+      chatVoice.suppressTargetInputId = '';
+      chatVoice.suppressPendingCommits = Math.max(1, chatVoice.inFlightCount + 1);
+      try { chatVoice.ws.send(JSON.stringify({ type: 'input.interrupt', source })); } catch (e) {}
+    } else {
+      // Official MiniCPM-o 5.5 barge-in: clear output buffer + send immediate force_listen unit bypassing timer gate
+      const forceInputId = 'cv_' + (++chatVoice.unitSeq);
+      chatVoice.pendingForceListen = false;
+      chatVoice.inFlightCount++;
+      chatVoice.inFlightSince = Date.now();
+      chatVoice.suppressTargetInputId = forceInputId;
+      chatVoice.suppressPendingCommits = chatVoice.inFlightCount;
+      try {
+        chatVoice.ws.send(JSON.stringify({ type: 'output_audio_buffer.clear' }));
+        chatVoice.ws.send(JSON.stringify({
+          type: 'input.append',
+          input: {
+            input_id: forceInputId,
+            sample_rate: 16000,
+            audio: cvFloat32ToB64(new Float32Array(1600)),
+            force_listen: true
+          }
+        }));
+      } catch (e) {}
+    }
+  } else {
+    chatVoice.pendingForceListen = true;
   }
-  const lbl = document.getElementById('cvStateLabel');
-  if (lbl) lbl.textContent = i18n('voice_interrupted');
+  setOverlayCaption(i18n('voice_interrupted'));
+  syncLiveChrome();
 }
 
 function toggleChatVoiceCfg() {
+  if (!cvPopoverOpen) setQuickPicker('');
   setCvPopoverOpen(!cvPopoverOpen);
 }
 
@@ -6230,6 +7267,69 @@ function toggleChatVoice() {
   else startChatVoice();
 }
 
+async function acquireMicStream(micId) {
+  const base = {
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true
+  };
+  if (micId) {
+    try {
+      return )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(await navigator.mediaDevices.getUserMedia({
+        audio: { ...base, deviceId: { exact: micId } }
+      });
+    } catch (err) {
+      if (err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+        return await navigator.mediaDevices.getUserMedia({ audio: base });
+      }
+      throw err;
+    }
+  }
+  return await navigator.mediaDevices.getUserMedia({ audio: base });
+}
+
+async function hotSwapMicStream() {
+  if (!chatVoice.active || !chatVoice.micCtx || !chatVoice.micNode) return;
+  const gen = chatVoice.voiceSessionGen;
+  const swapGen = ++chatVoice.micSwapGen;
+  const micSel = document.getElementById('cvMicSel');
+  const micId = micSel ? micSel.value : '';
+  let nextStream = null;
+  try {
+    nextStream = await acquireMicStream(micId);
+    if (gen !== chatVoice.voiceSessionGen || swapGen !== chatVoice.micSwapGen ||
+        !chatVoice.active || !chatVoice.micCtx || !chatVoice.micNode) {
+      try { nextStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      return;
+    }
+    const nextSource = chatVoice.micCtx.createMediaStreamSource(nextStream);
+    nextSource.connect(chatVoice.micNode);
+    try { if (chatVoice.micSource) chatVoice.micSource.disconnect(); } catch (e) {}
+    try { if (chatVoice.micStream) chatVoice.micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    chatVoice.micStream = nextStream;
+    chatVoice.micSource = nextSource;
+    await refreshCvMediaDevices();
+  } catch (e) {
+    if (nextStream && chatVoice.micStream !== nextStream) {
+      try { nextStream.getTracks().forEach(t => t.stop()); } catch (err) {}
+    }
+    if (gen === chatVoice.voiceSessionGen && swapGen === chatVoice.micSwapGen && chatVoice.active) {
+      showCvNotice(i18n('voice_err_mic_switch') + ' ' + (e && e.message ? e.message : String(e)));
+    }
+  }
+}
+
+function updateEqBars(eqEl, level) {
+  if (!eqEl) return;
+  const bars = eqEl.children;
+  const now = Date.now();
+  for (let i = 0; i < bars.length; i++) {
+    bars[i].style.height = Math.max(3, Math.round(3 + level * 11 * (0.5 + 0.5 * Math.sin(now * 0.012 + i)))) + 'px';
+  }
+}
+
 async function startChatVoice() {
   if (chatVoice.active) return;
   clearCvNotice();
@@ -6241,8 +7341,12 @@ async function startChatVoice() {
   chatVoice.ready = false;
   chatVoice.modelFamily = '';
   chatVoice.unitSeq = 0;
-  chatVoice.inFlightUnit = false;
+  chatVoice.inFlightCount = 0;
+  chatVoice.inFlightSince = 0;
   chatVoice.pendingForceListen = false;
+  clearBargeInSuppression();
+  chatVoice.interruptedUntil = 0;
+  if (chatVoice.interruptedTimer) { clearTimeout(chatVoice.interruptedTimer); chatVoice.interruptedTimer = null; }
   chatVoice.micMuted = false;
   chatVoice.aiSpeaking = false;
   chatVoice.activeBotBubble = null;
@@ -6250,67 +7354,65 @@ async function startChatVoice() {
   chatVoice.displayLocked = false;
   chatVoice.pendingPhotoForTranscript = '';
   chatVoice.pendingPhotoFrameB64 = '';
+  chatVoice.overlayCaption = '';
+  chatVoice.overlayCaptionAt = 0;
   chatVoice.photoSeq++;
   syncLiveChrome();
 
+  let localStream = null;
+  let localCtx = null;
   try {
     await ensureCvHeadset();
-    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) return;
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') return;
     const micSel = document.getElementById('cvMicSel');
     const micId = micSel ? micSel.value : '';
-    const micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        deviceId: micId ? { exact: micId } : undefined,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
-      }
-    });
-    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
-      try { micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    localStream = await acquireMicStream(micId);
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') {
+      try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
       return;
     }
-    chatVoice.micStream = micStream;
+    chatVoice.micStream = localStream;
     await refreshCvMediaDevices();
-    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
-      stopChatVoice('cancel', true);
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') {
+      try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      if (chatVoice.micStream === localStream) chatVoice.micStream = null;
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
-    chatVoice.micCtx = new AC();
-    if (chatVoice.micCtx.state === 'suspended') await chatVoice.micCtx.resume();
-    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
-      stopChatVoice('cancel', true);
+    localCtx = new AC();
+    if (localCtx.state === 'suspended') await localCtx.resume();
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') {
+      try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      try { if (localCtx.state !== 'closed') localCtx.close(); } catch (e) {}
+      if (chatVoice.micStream === localStream) chatVoice.micStream = null;
       return;
     }
+    chatVoice.micCtx = localCtx;
     chatVoice.micSource = chatVoice.micCtx.createMediaStreamSource(chatVoice.micStream);
-    chatVoice.micNode = chatVoice.micCtx.createScriptProcessor(4096, 1, 1);
+    chatVoice.micNode = chatVoice.micCtx.createScriptProcessor(2048, 1, 1);
     chatVoice.pcm16kQueue = [];
     chatVoice.pcm16kLen = 0;
     chatVoice.vadMs = 0;
     chatVoice.micNode.onaudioprocess = (ev) => {
-      if (!chatVoice.active) return;
+      if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || !chatVoice.micCtx) return;
+      const sr = chatVoice.micCtx.sampleRate || 48000;
       const ch = ev.inputBuffer.getChannelData(0);
       let s = 0;
       for (let i = 0; i < ch.length; i++) s += ch[i] * ch[i];
       const rms = Math.sqrt(s / Math.max(1, ch.length));
-      const eq = document.getElementById('cvEq');
-      if (eq) {
-        const bars = eq.children;
-        const n = chatVoice.micMuted ? 0 : Math.min(1, rms * 13);
-        for (let i = 0; i < bars.length; i++)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW() {
-          bars[i].style.height = Math.max(3, Math.round(3 + n * 11 * (0.5 + 0.5 * Math.sin(Date.now() * 0.012 + i)))) + 'px';
-        }
-      }
+      const level = chatVoice.micMuted ? 0 : Math.min(1, rms * 13);
+      chatVoice.lastEqLevel = level;
+      updateEqBars(document.getElementById('cvEq'), level);
+      updateEqBars(document.getElementById('ovEq'), level);
+      if (chatVoice.screenActive) syncScreenOverlay(false);
+
       if (!chatVoice.micMuted && chatVoice.aiSpeaking) {
-        const ms = (ch.length / chatVoice.micCtx.sampleRate) * 1000;
-        if (rms > 0.045) {
+        const ms = (ch.length / sr) * 1000;
+        if (rms > 0.042) {
           chatVoice.vadMs += ms;
-          if (chatVoice.vadMs >= 180) {
+          if (chatVoice.vadMs >= 150) {
             chatVoice.vadMs = 0;
-            interruptChatVoice();
+            interruptChatVoice('vad');
           }
         } else {
           chatVoice.vadMs = Math.max(0, chatVoice.vadMs - ms * 0.5);
@@ -6318,10 +7420,15 @@ async function startChatVoice() {
       } else {
         chatVoice.vadMs = 0;
       }
-      if (!chatVoice.micMuted) {
-        const r16 = cvResample16k(ch, chatVoice.micCtx.sampleRate);
+      if (!chatVoice.micMuted && chatVoice.ready) {
+        const r16 = cvResample16k(ch, sr);
         chatVoice.pcm16kQueue.push(r16);
         chatVoice.pcm16kLen += r16.length;
+        // Cap buffered mic audio at 2.0s (32000 samples @ 16kHz) so slow turns never introduce permanent lag
+        while (chatVoice.pcm16kLen > 32000 && chatVoice.pcm16kQueue.length > 1) {
+          const dropped = chatVoice.pcm16kQueue.shift();
+          chatVoice.pcm16kLen -= dropped.length;
+        }
       }
     };
     const zero = chatVoice.micCtx.createGain();
@@ -6330,7 +7437,11 @@ async function startChatVoice() {
     chatVoice.micNode.connect(zero);
     zero.connect(chatVoice.micCtx.destination);
   } catch (e) {
-    if (gen !== chatVoice.voiceSessionGen) return;
+    if (gen !== chatVoice.voiceSessionGen) {
+      if (localStream) try { localStream.getTracks().forEach(t => t.stop()); } catch (err) {}
+      if (localCtx && localCtx.state !== 'closed') try { localCtx.close(); } catch (err) {}
+      return;
+    }
     stopChatVoice('mic_err', true);
     showCvNotice('Mic error: ' + e.message);
     return;
@@ -6352,9 +7463,9 @@ async function startChatVoice() {
     }
     const bridgeCfg = getCvBridgeCfg();
     const sysPrompts = {
-      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in French (français), NEVER in Chinese or English. Stay silent when the user has not spoken or asked a question yet.',
-      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in Spanish (español), NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet.',
-      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in English, NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet.'
+      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in French (français), NEVER in Chinese or English. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
+      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in Spanish (español), NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
+      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in English, NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.'
     };
     ws.send(JSON.stringify({
       type: 'session.init',
@@ -6378,22 +7489,32 @@ async function startChatVoice() {
     if (t === 'session.created') {
       chatVoice.ready = true;
       chatVoice.modelFamily = ev.model_family || 'minicpm-o';
+      chatVoice.pcm16kQueue = [];
+      chatVoice.pcm16kLen = 0;
       syncLiveChrome();
       const stepMs = chatVoice.modelFamily === 'felsic-local-duplex' ? 500 : 1000;
       if (chatVoice.timer) clearInterval(chatVoice.timer);
       chatVoice.timer = setInterval(() => {
-        if (!chatVoice.active || !chatVoice.ready || chatVoice.inFlightUnit || !chatVoice.ws || chatVoice.ws.readyState !== WebSocket.OPEN) return;
+        if (!chatVoice.active || !chatVoice.ready || !chatVoice.ws || chatVoice.ws.readyState !== WebSocket.OPEN) return;
+        if (chatVoice.inFlightCount > 0) {
+          if (chatVoice.inFlightSince > 0 && (Date.now() - chatVoice.inFlightSince) > 7000) {
+            chatVoice.inFlightCount = 0;
+            chatVoice.inFlightSince = 0;
+          } else {
+            return;
+          }
+        }
         const pcm = cvPop16k(chatVoice.modelFamily === 'felsic-local-duplex' ? 8000 : 16000);
         const inp = { input_id: 'cv_' + (++chatVoice.unitSeq), sample_rate: 16000, audio: cvFloat32ToB64(pcm) };
         if (chatVoice.pendingPhotoFrameB64) {
           inp.video_frames = [chatVoice.pendingPhotoFrameB64];
           inp.max_slice_nums = 4;
           chatVoice.pendingPhotoFrameB64 = '';
-        } else if (chatVoice.camActive && (Date.now() - chatVoice.lastFrameSentAt) >= 950) {
-          const frameUrl = captureWebcamFrameDataUrl(640, 0.72);
+        } else if ((chatVoice.screenActive || chatVoice.camActive) && (Date.now() - chatVoice.lastFrameSentAt) >= 950) {
+          const frameUrl = captureCompositeVisualFrameDataUrl(768, 432, 0.72);
           if (frameUrl) {
             inp.video_frames = [stripDataUrlBase64(frameUrl)];
-            inp.max_slice_nums = 2;
+            inp.max_slice_nums = chatVoice.screenActive ? 4 : 2;
             chatVoice.lastFrameSentAt = Date.now();
           }
         }
@@ -6401,19 +7522,25 @@ async function startChatVoice() {
           inp.force_listen = true;
           chatVoice.pendingForceListen = false;
         }
-        chatVoice.inFlightUnit = true;
+        chatVoice.inFlightCount++;
+        chatVoice.inFlightSince = Date.now();
         chatVoice.ws.send(JSON.stringify({ type: 'input.append', input: inp }));
       }, stepMs);
     } else if (t === 'response.user.transcript' && ev.text) {
+      clearBargeInSuppression();
       chatVoice.activeBotBubble = null;
       chatVoice.displayLocked = false;
       const attachedUrl = chatVoice.pendingPhotoForTranscript || '';
       chatVoice.pendingPhotoForTranscript = '';
       appendVoiceBubble('user', ev.text, attachedUrl);
+      setOverlayCaption(ev.text);
     } else if (t === 'response.chat.display' && ev.text) {
+      if (isBargeInSuppressed()) return;
       chatVoice.activeBotBubble = appendVoiceBubble('bot', ev.text);
       chatVoice.displayLocked = true;
+      setOverlayCaption(ev.text);
     } else if (t === 'response.spoken.delta') {
+      if (isBargeInSuppressed()) return;
       if (ev.audio) scheduleCvPcm(cvB64ToFloat32(ev.audio), ev.sample_rate || 24000);
       if (!chatVoice.displayLocked && Array.isArray(ev.steps)) {
         let chunk = '';
@@ -6421,16 +7548,27 @@ async function startChatVoice() {
         if (chunk) {
           if (!chatVoice.activeBotBubble) chatVoice.activeBotBubble = appendVoiceBubble('bot', chunk);
           else {
-            chatVoice.activeBotBubble.textContent += chunk;
+            chatVoice.activeBotBubble)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(.textContent += chunk;
             if (chatVoice.activeTurnRecord) {
               chatVoice.activeTurnRecord.reply = chatVoice.activeBotBubble.textContent;
               saveSessions();
             }
             document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
           }
+          setOverlayCaption(chatVoice.activeBotBubble.textContent);
         }
       }
     } else if (t === 'response.output.delta') {
+      if (ev.kind === 'listen') {
+        chatVoice.activeBotBubble = null;
+        chatVoice.displayLocked = false;
+        if (chatVoice.suppressActive && chatVoice.suppressPendingCommits <= 1) {
+          clearBargeInSuppression();
+        }
+        return;
+      }
+      if (isBargeInSuppressed()) return;
       if (ev.kind === 'audio' && ev.audio) scheduleCvPcm(cvB64ToFloat32(ev.audio), 24000);
       else if (ev.kind === 'text' && ev.text && !chatVoice.displayLocked) {
         if (!chatVoice.activeBotBubble) chatVoice.activeBotBubble = appendVoiceBubble('bot', ev.text);
@@ -6442,17 +7580,37 @@ async function startChatVoice() {
           }
           document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
         }
-      } else if (ev.kind === 'listen') {
-        chatVoice.inFlightUnit = false;
-        chatVoice.activeBotBubble = null;
-        chatVoice.displayLocked = false;
+        setOverlayCaption(chatVoice.activeBotBubble.textContent);
       }
     } else if (t === 'response.spoken.end') {
-      if (chatVoice.modelFamily === 'felsic-local-duplex' && ev.reason === 'listen') flushCvAudio();
+      if (chatVoice.modelFamily === 'felsic-local-duplex') {
+        clearBargeInSuppression();
+        if (ev.reason === 'listen') flushCvAudio();
+      }
       chatVoice.activeBotBubble = null;
       chatVoice.displayLocked = false;
     } else if (t === 'response.unit.committed' || t === 'response.done') {
-      chatVoice.inFlightUnit = false;
+      chatVoice.inFlightCount = Math.max(0, chatVoice.inFlightCount - 1);
+      if (chatVoice.inFlightCount === 0) chatVoice.inFlightSince = 0;
+      if (chatVoice.suppressActive) {
+        if (ev.input_id && chatVoice.suppressTargetInputId) {
+          if (ev.input_id === chatVoice.suppressTargetInputId) {
+            clearBargeInSuppression();
+          } else {
+            chatVoice.suppressPendingCommits = Math.max(1, chatVoice.suppressPendingCommits - 1);
+          }
+        } else if (chatVoice.suppressPendingCommits > 1) {
+          chatVoice.suppressPendingCommits--;
+        } else {
+          clearBargeInSuppression();
+        }
+      }
+    } else if (t === 'error' || t === 'response.error') {
+      chatVoice.inFlightCount = Math.max(0, chatVoice.inFlightCount - 1);
+      if (chatVoice.inFlightCount === 0) chatVoice.inFlightSince = 0;
+      clearBargeInSuppression();
+      const errTxt = (ev.error && (ev.error.message || ev.error)) || ev.message || 'Duplex error';
+      showCvNotice(String(errTxt));
     } else if (t === 'session.closed') {
       stopChatVoice('closed', true);
     }
@@ -6471,7 +7629,9 @@ async function startChatVoice() {
 
 function stopChatVoice(reason = 'user', skipClose = false) {
   chatVoice.voiceSessionGen++;
+  chatVoice.micSwapGen++;
   if (chatVoice.timer) { clearInterval(chatVoice.timer); chatVoice.timer = null; }
+  if (chatVoice.interruptedTimer) { clearTimeout(chatVoice.interruptedTimer); chatVoice.interruptedTimer = null; }
   if (!skipClose && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
     try { chatVoice.ws.send(JSON.stringify({ type: 'session.close' })); } catch (e) {}
   }
@@ -6480,25 +7640,571 @@ function stopChatVoice(reason = 'user', skipClose = false) {
   chatVoice.ready = false;
   chatVoice.modelFamily = '';
   chatVoice.micMuted = false;
-  chatVoice.inFlightUnit = false;
+  chatVoice.inFlightCount = 0;
+  chatVoice.inFlightSince = 0;
   chatVoice.pendingForceListen = false;
+  chatVoice.interruptedUntil = 0;
+  clearBargeInSuppression();
   chatVoice.displayLocked = false;
   chatVoice.pendingPhotoForTranscript = '';
   chatVoice.pendingPhotoFrameB64 = '';
+  chatVoice.overlayCaption = '';
+  chatVoice.overlayCaptionAt = 0;
   chatVoice.photoSeq++;
+  setQuickPicker('');
   flushCvAudio();
-  try { if (chatVoice.micNode) chatVoice.micNode.disconnect(); } catch (e) {}
+  try {
+    if (chatVoice.micNode) {
+      chatVoice.micNode.onaudioprocess = null;
+      chatVoice.micNode.disconnect();
+    }
+  } catch (e) {}
   try { if (chatVoice.micSource) chatVoice.micSource.disconnect(); } catch (e) {}
   try { if (chatVoice.micStream) chatVoice.micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
   try { if (chatVoice.micCtx && chatVoice.micCtx.state !== 'closed') chatVoice.micCtx.close(); } catch (e) {}
   chatVoice.micNode = chatVoice.micSource = chatVoice.micStream = chatVoice.micCtx = null;
+  if (chatVoice.camActive) stopWebcam(true);
+  if (chatVoice.screenActive) stopScreenShare(true);
+  else hideScreenOverlay();
   syncLiveChrome();
+}
+
+/* --- 3-Tier Floating Screen-Share Overlay Bar (Tauri v2 Window / Document PiP / Draggable Top Bar) --- */
+function isTauriRuntime() {
+  return !!(window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function');
+}
+
+function isStandaloneOverlay() {
+  try {
+    return new URLSearchParams(window.location.search).get('overlay') === '1';
+  } catch (e) {
+    return false;
+  }
+}
+
+function setOverlayCaption(rawText) {
+  const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  chatVoice.overlayCaption = clean.length > 140 ? ('\u2026' + clean.slice(-138)) : clean;
+  chatVoice.overlayCaptionAt = Date.now();
+  if (chatVoice.screenActive) syncScreenOverlay(true);
+}
+
+function getOverlayBarEl() {
+  return document.getElementById('screenOverlayBar')
+    || (chatVoice.pipWin && !chatVoice.pipWin.closed
+      ? chatVoice.pipWin.document.getElementById('screenOverlayBar')
+      : null);
+}
+
+function clampOverlayPosition() {
+  const bar = document.getElementById('screenOverlayBar');
+  if (!bar || bar.classList.contains('hidden') || !bar.classList.contains('dragged')) return;
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 820;
+  const w = bar.offsetWidth || 420;
+  const h = bar.offsetHeight || 44;
+  const curL = parseInt(bar.style.left, 10);
+  const curT = parseInt(bar.style.top, 10);
+  const x = Math.max(8, Math.min(Math.max(8, vw - w - 8), Number.isFinite(curL) ? curL : 8));
+  const y = Math.max(8, Math.min(Math.max(8, vh - h - 8), Number.isFinite(curT) ? curT : 12));
+  bar.style.left = x + 'px';
+  bar.style.top = y + 'px';
+}
+
+function buildOverlayStatePayload(forcePreview = false) {
+  const now = Date.now();
+  const capAge = chatVoice.overlayCaptionAt > 0 ? (now - chatVoice.overlayCaptionAt) : 0;
+  const showCap = !!(chatVoice.overlayCaption && capAge < 12000);
+  const st = {
+    active: !!chatVoice.active,
+    ready: !!chatVoice.ready,
+    speaking: !!chatVoice.aiSpeaking,
+    muted: !!chatVoice.micMuted,
+    camActive: !!chatVoice.camActive,
+    screenActive: !!chatVoice.screenActive,
+    statusText: getLiveStatusText(),
+    caption: showCap ? chatVoice.overlayCaption : '',
+    captionFaded: showCap && capAge > 4500,
+    collapsed: !!chatVoice.overlayCollapsed,
+    previewOpen: !!chatVoice.overlayPreviewOpen,
+    eqLevel: chatVoice.lastEqLevel || 0,
+    lang: currentLang,
+    canPopout: !isTauriRuntime() && !!(window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === 'function')
+  };
+  if (chatVoice.overlayPreviewOpen) {
+    if (forcePreview || chatVoice.previewFrameSeq !== chatVoice.lastSentPreviewSeq) {
+      st.previewUrl = chatVoice.lastPreviewDataUrl || '';
+      chatVoice.lastSentPreviewSeq = chatVoice.previewFrameSeq;
+    }
+  } else {
+    st.previewUrl = '';
+  }
+  return st;
+}
+
+function calcOverlayWindowSize(st) {
+  if (st.collapsed) return { w: 264, h: 52 };
+  if (st.previewOpen) return { w: 640, h: st.caption ? 260 : 224 };
+  if (st.caption) return { w: 640, h: 96 };
+  return { w: 640, h: 54 };
+}
+
+function renderOverlayDom(st, doc = document) {
+  const bar = doc.getElementById('screenOverlayBar');
+  if (!bar) return;
+  bar.classList.toggle('speaking', !!st.speaking);
+  bar.classList.toggle('muted', !!st.muted);
+  bar.classList.toggle('collapsed', !!st.collapsed);
+  bar.setAttribute('aria-label', i18n('voice_overlay_region'));
+
+  const stLbl = doc.getElementById('ovStateLabel');
+  if (stLbl) stLbl.textContent = st.statusText || i18n('voice_listening_screen');
+
+  const muteBtn = doc.getElementById('ovMuteBtn');
+  if (muteBtn) {
+    muteBtn.classList.toggle('muted-on', !!st.muted);
+    muteBtn.setAttribute('aria-pressed', st.muted ? 'true' : 'false');
+    const lbl = i18n(st.muted ? 'voice_unmute' : 'voice_mute');
+    muteBtn.title = lbl;
+    muteBtn.setAttribute('aria-label', lbl);
+    const icoOn = muteBtn.querySelector('.ico-mic');
+    const icoOff = muteBtn.querySelector('.ico-mic-off');
+    if (icoOn) icoOn.classList.toggle('hidden', !!st.muted);
+    if (icoOff) icoOff.classList.toggle('hidden', !st.muted);
+  }
+
+  const camBtn = doc.getElementById('ovCamBtn');
+  if (camBtn) {
+    camBtn.classList.toggle('cam-on', !!st.camActive);
+    camBtn.setAttribute('aria-pressed', st.camActive ? 'true' : 'false');
+    const lbl = i18n(st.camActive ? 'voice_webcam_stop' : 'voice_webcam');
+    camBtn.title = lbl;
+    camBtn.setAttribute('aria-label', lbl);
+    const icoOn = camBtn.querySelector('.ico-cam');
+    const icoOff = camBtn.querySelector('.ico-cam-off');
+    if (icoOn) icoOn.classList.toggle('hidden', !st.camActive);
+    if (icoOff) icoOff.classList.toggle('hidden', !!st.camActive);
+  }
+
+  const intBtn = doc.getElementById('ovInterruptBtn');
+  if (intBtn) {
+    intBtn.classList.toggle('speaking', !!st.speaking);
+    intBtn.classList.toggle('idle', !st.speaking);
+    intBtn.title = i18n('voice_interrupt_title');
+    intBtn.setAttribute('aria-label', i18n('voice_interrupt'));
+  }
+
+  const prevBtn = doc.getElementById('ovPreviewBtn');
+  if (prevBtn) {
+    prevBtn.classList.toggle('preview-on', !!st.previewOpen);
+    prevBtn.setAttribute('aria-pressed', st.previewOpen ? 'true' : 'false');
+    prevBtn.title = i18n('voice_overlay_show_preview');
+    prevBtn.setAttribute('aria-label', i18n('voice_overlay_show_preview'));
+  }
+
+  const popBtn = doc.getElementById('ovPopoutBtn');
+  if (popBtn) {
+    popBtn.classList.toggle('hidden', !st.canPopout || isStandaloneOverlay() || doc !== document);
+    popBtn.title = i18n('voice_overlay_popout');
+    popBtn.setAttribute('aria-label', i18n('voice_overlay_popout'));
+  }
+
+  const colBtn = doc.getElementById('ovCollapseBtn');
+  if (colBtn) {
+    colBtn.textContent = st.collapsed ? '\u25BE' : '\u25B4';
+    colBtn.setAttribute('aria-expanded', st.collapsed ? 'false' : 'true');
+    const cLbl = i18n(st.collapsed ? 'voice_overlay_expand' : 'voice_overlay_collapse');
+    colBtn.title = cLbl;
+    colBtn.setAttribute('aria-label', cLbl);
+  }
+
+  const stopBtn = doc.getElementById('ovStopShareBtn');
+  if (stopBtn) stopBtn.title = i18n('voice_screen_stop');
+  const stopTxt = doc.getElementById('ovStopShareTxt');
+  if (stopTxt) stopTxt.textContent = i18n('voice_screen_stop');
+  const endBtn = doc.getElementById('ovEndBtn');
+  if (endBtn) endBtn.title = i18n('voice_end_call');
+  const endTxt = doc.getElementById('ovEndTxt');
+  if (endTxt) endTxt.textContent = i18n('voice_stop');
+  const prevTitle = doc.getElementById('ovPreviewTitle');
+  if (prevTitle) prevTitle.textContent = i18n('voice_overlay_model_sees');
+  const prevCloseBtn = doc.getElementById('ovPreviewCloseBtn');
+  if (prevCloseBtn) {
+    prevCloseBtn.title = i18n('voice_cam_hide');
+    prevCloseBtn.setAttribute('aria-label', i18n('voice_cam_hide'));
+  }
+  const openBtn = doc.getElementById('ovOpenStudioBtn');
+  if (openBtn) {
+    const showOpenStudio = isStandaloneOverlay() || doc !== document;
+    openBt)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(n.classList.toggle('hidden', !showOpenStudio);
+    openBtn.title = i18n('voice_overlay_open_studio');
+    openBtn.setAttribute('aria-label', i18n('voice_overlay_open_studio'));
+  }
+
+  const capBox = doc.getElementById('ovCaption');
+  const capTxt = doc.getElementById('ovCaptionTxt');
+  if (capBox && capTxt) {
+    const hasCap = !!st.caption && !st.collapsed;
+    capBox.classList.toggle('hidden', !hasCap);
+    capBox.classList.toggle('faded', !!st.captionFaded);
+    if (hasCap) capTxt.textContent = st.caption;
+  }
+
+  const prevWrap = doc.getElementById('ovPreviewWrap');
+  const prevImg = doc.getElementById('ovPreviewImg');
+  if (prevWrap && prevImg) {
+    const showPrev = !!st.previewOpen && !st.collapsed;
+    prevWrap.classList.toggle('hidden', !showPrev);
+    prevImg.alt = i18n('voice_overlay_preview_alt');
+    if (showPrev && typeof st.previewUrl === 'string' && st.previewUrl.startsWith('data:image/') && prevImg.src !== st.previewUrl) {
+      prevImg.src = st.previewUrl;
+    }
+  }
+
+  updateEqBars(doc.getElementById('ovEq'), st.muted ? 0 : (st.eqLevel || 0));
+  if (doc === document) clampOverlayPosition();
+}
+
+function captureOverlayPreviewThumb() {
+  const thumb = captureCompositeVisualFrameDataUrl(384, 216, 0.65);
+  if (thumb) {
+    chatVoice.lastPreviewDataUrl = thumb;
+    chatVoice.previewFrameSeq++;
+  }
+}
+
+function startOverlayMaintenanceTimer() {
+  if (chatVoice.overlayPreviewTimer) clearInterval(chatVoice.overlayPreviewTimer);
+  chatVoice.overlayPreviewTimer = setInterval(() => {
+    if (!chatVoice.screenActive) return;
+    if (chatVoice.overlayPreviewOpen) captureOverlayPreviewThumb();
+    syncScreenOverlay(true);
+  }, 1100);
+}
+
+function showScreenOverlay() {
+  chatVoice.overlayCollapsed = false;
+  chatVoice.overlayPreviewOpen = false;
+  chatVoice.lastPreviewDataUrl = '';
+  chatVoice.previewFrameSeq = 0;
+  chatVoice.lastSentPreviewSeq = -1;
+  chatVoice.lastOverlaySizeKey = '';
+  startOverlayMaintenanceTimer();
+
+  const bar = getOverlayBarEl();
+  if (bar && bar.ownerDocument === document) {
+    bar.classList.remove('dragged');
+    bar.style.left = '';
+    bar.style.top = '';
+  }
+
+  const st = buildOverlayStatePayload(true);
+  const sz = calcOverlayWindowSize(st);
+
+  if (isTauriRuntime()) {
+    chatVoice.tauriOverlayVisible = true;
+    chatVoice.lastOverlaySizeKey = sz.w + 'x' + sz.h;
+    window.__TAURI__.core.invoke('duplex_overlay_show', {
+      stateJson: JSON.stringify(st),
+      width: sz.w,
+      height: sz.h
+    }).catch(() => {
+      chatVoice.tauriOverlayVisible = false;
+      const b = getOverlayBarEl();
+      if (b && chatVoice.screenActive) {
+        b.classList.remove('hidden');
+        renderOverlayDom(st, document);
+      }
+    });
+    return;
+  }
+
+  if (bar) {
+    bar.classList.remove('hidden');
+    renderOverlayDom(st, bar.ownerDocument || document);
+  }
+}
+
+function hideScreenOverlay() {
+  if (chatVoice.overlayPreviewTimer) {
+    clearInterval(chatVoice.overlayPreviewTimer);
+    chatVoice.overlayPreviewTimer = null;
+  }
+  chatVoice.overlayPreviewOpen = false;
+  chatVoice.overlayCollapsed = false;
+  chatVoice.lastPreviewDataUrl = '';
+  chatVoice.lastSentPreviewSeq = -1;
+  chatVoice.lastOverlaySizeKey = '';
+
+  const bar = getOverlayBarEl();
+  if (bar && bar.ownerDocument !== document) {
+    try { document.body.appendChild(bar); } catch (e) {}
+  }
+  if (chatVoice.pipWin && !chatVoice.pipWin.closed) {
+    try { chatVoice.pipWin.close(); } catch (e) {}
+  }
+  chatVoice.pipWin = null;
+  if (bar) bar.classList.add('hidden');
+
+  if (isTauriRuntime() && chatVoice.tauriOverlayVisible) {
+    chatVoice.tauriOverlayVisible = false;
+    window.__TAURI__.core.invoke('duplex_overlay_hide').catch(() => {});
+  }
+}
+
+function syncScreenOverlay(force = false, forcePreview = false) {
+  if (isStandaloneOverlay() || !chatVoice.screenActive) return;
+  const now = Date.now();
+  if (!force && (now - chatVoice.overlaySyncAt) < 160) return;
+  chatVoice.overlaySyncAt = now;
+
+  const st = buildOverlayStatePayload(forcePreview);
+  const sz = calcOverlayWindowSize(st);
+  if (isTauriRuntime() && chatVoice.tauriOverlayVisible) {
+    const sizeKey = sz.w + 'x' + sz.h;
+    const args = { stateJson: JSON.stringify(st) };
+    if (sizeKey !== chatVoice.lastOverlaySizeKey) {
+      chatVoice.lastOverlaySizeKey = sizeKey;
+      args.width = sz.w;
+      args.height = sz.h;
+    }
+    window.__TAURI__.core.invoke('duplex_overlay_sync', args).catch(() => {});
+    return;
+  }
+
+  if (chatVoice.pipWin && !chatVoice.pipWin.closed) {
+    const sizeKey = sz.w + 'x' + sz.h;
+    if (sizeKey !== chatVoice.lastOverlaySizeKey) {
+      chatVoice.lastOverlaySizeKey = sizeKey;
+      try {
+        if (typeof chatVoice.pipWin.resizeTo === 'function') {
+          chatVoice.pipWin.resizeTo(sz.w, Math.max(108, sz.h + 24));
+        }
+      } catch (e) {}
+    }
+    renderOverlayDom(st, chatVoice.pipWin.document);
+    return;
+  }
+
+  const bar = document.getElementById('screenOverlayBar');
+  if (bar && !bar.classList.contains('hidden')) {
+    renderOverlayDom(st, document);
+  }
+}
+
+function toggleOverlayPreview() {
+  chatVoice.overlayPreviewOpen = !chatVoice.overlayPreviewOpen;
+  if (chatVoice.overlayPreviewOpen) captureOverlayPreviewThumb();
+  syncScreenOverlay(true, true);
+}
+
+function toggleOverlayCollapse() {
+  chatVoice.overlayCollapsed = !chatVoice.overlayCollapsed;
+  syncScreenOverlay(true);
+}
+
+async function openOverlayPip() {
+  if (!window.documentPictureInPicture || typeof window.documentPictureInPicture.requestWindow !== 'function') return;
+  if (chatVoice.pipWin && !chatVoice.pipWin.closed) {
+    try { chatVoice.pipWin.focus(); } catch (e) {}
+    return;
+  }
+  const bar = getOverlayBarEl();
+  if (!bar) return;
+  try {
+    const st = buildOverlayStatePayload(true);
+    const sz = calcOverlayWindowSize(st);
+    const pipWin = await window.documentPictureInPicture.requestWindow({
+      width: sz.w,
+      height: Math.max(108, sz.h + 24)
+    });
+    if (!chatVoice.screenActive) {
+      try { pipWin.close(); } catch (e) {}
+      return;
+    }
+    document.querySelectorAll('link[rel="stylesheet"], style').forEach(node => {
+      pipWin.document.head.appendChild(node.cloneNode(true));
+    });
+    pipWin.document.body.classList.add('overlay-only');
+    bar.classList.remove('dragged');
+    bar.style.left = '';
+    bar.style.top = '';
+    pipWin.document.body.appendChild(bar);
+    bar.classList.remove('hidden');
+    chatVoice.pipWin = pipWin;
+    chatVoice.lastOverlaySizeKey = sz.w + 'x' + sz.h;
+    syncScreenOverlay(true, true);
+    pipWin.addEventListener('pagehide', () => {
+      chatVoice.pipWin = null;
+      if (bar.ownerDocument !== document) {
+        try { document.body.appendChild(bar); } catch (e) {}
+      }
+      if (chatVoice.screenActive) {
+        bar.classList.remove('hidden');
+        syncScreenOverlay(true, true);
+      } else {
+        bar.classList.add('hidden');
+      }
+    });
+  } catch (e) {}
+}
+
+function makeOverlayDraggable() {
+  if (chatVoice.overlayDragInit) return;
+  const bar = document.getElementById('screenOverlayBar');
+  const handle = document.getElementById('soDragHandle');
+  if (!bar || !handle) return;
+  chatVoice.overlayDragInit = true;
+
+  let dragging = false;
+  let offX = 0;
+  let offY = 0;
+
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || isStandaloneOverlay() || (chatVoice.pipWin && !chatVoice.pipWin.closed)) return;
+    const rect = bar.getBoundingClientRect();
+    dragging = true;
+    offX = e.clientX - rect.left;
+    offY = e.clientY - rect.top;
+    bar.classList.add('dragged');
+    bar.style.left = Math.round(rect.left) + 'px';
+    bar.style.top = Math.round(rect.top) + 'px';
+    try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+
+  handle.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 820;
+    const w = bar.offsetWidth || 420;
+    const h = bar.offsetHeight || 44;
+    const x = Math.max(8, Math.min(Math.max(8, vw - w - 8), Math.round(e.clientX - offX)));
+    const y = Math.max(8, Math.min(Math.max(8, vh - h - 8), Math.round(e.clientY - offY)));
+    bar.style.left = x + 'px';
+    bar.style.top = y + 'px';
+  });
+
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
+  };
+  handle.addEventListener('pointerup', endDrag);
+  handle.addEventListener('pointercancel', endDrag);
+}
+
+function dispatchOverlayAction(action) {
+  if (isStandaloneOverlay()) {
+    if (isTauriRuntime()) {
+      window.__TAURI__.core.invoke('duplex_overlay_action', { action }).catch(() => {});
+    }
+    return;
+  }
+  switch (action) {
+    case 'overlay_ready': syncScreenOverlay(true, true); break;
+    case 'overlay_closed':
+      chatVoice.tauriOverlayVisible = false;
+      if (chatVoice.screenActive) {
+        const bar = getOverlayBarEl();
+        if (bar) {
+          bar.classList.remove('hidden');
+          syncScreenOverlay(true, true);
+        }
+      }
+      break;
+    case 'mute': toggleChatMute(); break;
+    case 'cam': toggleWebcam(); break;
+    case 'interrupt': interruptChatVoice('user'); break;
+    case 'preview': toggleOverlayPreview(); break;
+    case 'popout': openOverlayPip(); break;
+    case 'stop_share': stopScreenShare(false); break;
+    case 'focus_studio': window.focus(); break;
+    case 'end': stopChatVoice('user'); break;
+    case 'collapse': toggleOverlayCollapse(); break;
+    default: break;
+  }
+}
+
+function bindOverlayButtons() {
+  const map = {
+    ovMuteBtn: 'mute',
+    ovCamBtn: 'cam',
+    ovInterruptBtn: 'interrupt',
+    ovPreviewBtn: 'preview',
+    ovPreviewCloseBtn: 'preview',
+    ovPopoutBtn: 'popout',
+    ovStopShareBtn: 'stop_share',
+    ovOpenStudioBtn: 'focus_studio',
+    ovEndBtn: 'end',
+    ovCollapseBtn: 'collapse'
+  };
+  Object.keys(map).forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', () => dispatchOverlayAction(map[id]));
+  });
+}
+
+function initStandaloneOverlayMode() {
+  document.body.classList.add('overlay-only');
+  let initLang = 'en';
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved && I18N[saved]) initLang = saved;
+    else {
+      const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+      if (I18N[nav]) initLang = nav;
+    }
+  } catch (e) {}
+  currentLang = initLang;
+  const bar = document.getElementById('screenOverlayBar');
+  if (bar) bar.classList.remove('hidden');
+  bindOverlayButtons();
+  renderOverlayDom({
+    active: true,
+    ready: true,
+    speaking: false,
+    muted: false,
+    camActive: false,
+    screenActive: true,
+    statusText: i18n('voice_listening_screen'),
+    caption: '',
+    captionFaded: false,
+    collapsed: false,
+    previewOpen: false,
+    previewUrl: '',
+    eqLevel: 0,
+    lang: currentLang,
+    canPopout: false
+  }, document);
+
+  const handle = document.getElementById('soDragHandle');
+  if (handle && isTauriRuntime() && window.__TAURI__.window && typeof window.__TAURI__.window.getCurrentWindow === 'function') {
+    handle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      Promise.resolve(window.__TAURI__.window.getCurrentWindow().startDragging()).catch(() => {});
+    });
+  }
+
+  if (isTauriRuntime() && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
+    window.__TAURI__.event.listen('duplex:state', (ev) => {
+      let st = null;
+      try { st = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : ev.payload; } catch (e) {}
+      if (!st) return;
+      if (st.lang && I18N[st.lang]) currentLang = st.lang;
+      renderOverlayDom(st, document);
+    }).then(() => {
+      window.__TAURI__.core.invoke('duplex_overlay_action', { action: 'overlay_ready' }).catch(() => {});
+    }).catch(() => {});
+  }
 }
 
 function syncCvEngineFromUrl() {
   const sel = document.getElementById('cvEngineSel');
   const wsIn = document.getElementById('cvWsUrl');
-  const u = ((wsIn && wsIn.value) || '').trim();
+  const u = ((wsIn )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(&& wsIn.value) || '').trim();
   if (!sel) return;
   const miniUrl = getMiniCpmWsUrl();
   if (!u || u === 'ws://127.0.0.1:8080/backend' || u === 'ws://localhost:8080/backend') sel.value = 'local';
@@ -6594,8 +8300,7 @@ async function connectMiniCpmO55() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: 'minicpm-o-5.5',
-          name:)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( 'MiniCPM-o 5.5',
+          name: 'MiniCPM-o 5.5',
           url: raw,
           role: 'primary',
           supports_vision: true,
@@ -6803,7 +8508,8 @@ function bindEvents() {
     if (el) el.addEventListener(ev, fn);
     else console.warn('[Felsic] bindEvents: missing element #' + id);
   };
-  on('brandHome', 'click', e => { e.preventDefault(); showView('home'); });
+  on('brandHome',)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( 'click', e => { e.preventDefault(); showView('home'); });
   on('closeSbBtn', 'click', toggleSidebar);
   on('openSbBtn', 'click', toggleSidebar);
   on('newSessionBtn', 'click', newSession);
@@ -6823,36 +8529,74 @@ function bindEvents() {
   on('cvCamPreviewBtn', 'click', toggleWebcamPreviewFromPopover);
   on('cvStartBtn', 'click', toggleChatVoice);
   on('cvMuteBtn', 'click', toggleChatMute);
-  on('cvInterruptBtn', 'click', interruptChatVoice);
+  on('cvMicMenuBtn', 'click', () => toggleQuickPicker('audio'));
+  on('cvInterruptBtn', 'click', () => interruptChatVoice('user'));
   on('cvCamBtn', 'click', toggleWebcam);
+  on('cvCamMenuBtn', 'click', () => toggleQuickPicker('cam'));
+  on('cvScreenBtn', 'click', toggleScreenShare);
+  on('cvQuickCloseBtn', 'click', () => setQuickPicker('', true));
   on('cvSnapBtn', 'click', snapWebcamPhoto);
-  on('cvStopCamBtn', 'click', () => stopWebcam());
+  on('cvStopCamBtn', 'click', stopAllActiveVideoSources);
   on('cvCfgBtn', 'click', toggleChatVoiceCfg);
   on('cvAdvDetails', 'toggle', () => { if (cvPopoverOpen) positionCvPopover(); });
-  window.addEventListener('resize', () => { if (cvPopoverOpen) positionCvPopover(); });
+  window.addEventListener('resize', () => {
+    if (cvPopoverOpen) positionCvPopover();
+    if (cvQuickMode) positionQuickPicker();
+    clampOverlayPosition();
+  });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && cvPopoverOpen) {
-      e.preventDefault();
-      setCvPopoverOpen(false, true);
+    if (e.key === 'Escape') {
+      if (cvQuickMode) {
+        e.preventDefault();
+        setQuickPicker('', true);
+      } else if (cvPopoverOpen) {
+        e.preventDefault();
+        setCvPopoverOpen(false, true);
+      }
     }
   });
   document.addEventListener('click', e => {
+    const t = e.target;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (cvQuickMode) {
+      const pop = document.getElementById('cvQuickPop');
+      const micMenu = document.getElementById('cvMicMenuBtn');
+      const camMenu = document.getElementById('cvCamMenuBtn');
+      const inPop = pop && (pop.contains(t) || path.includes(pop));
+      const inMic = micMenu && (micMenu.contains(t) || path.includes(micMenu));
+      const inCam = camMenu && (camMenu.contains(t) || path.includes(camMenu));
+      if (!inPop && !inMic && !inCam) setQuickPicker('');
+    }
     if (!cvPopoverOpen) return;
     const drawer = document.getElementById('cvDrawer');
     const cfgBtn = document.getElementById('cvCfgBtn');
     const liveCfgBtn = document.getElementById('liveCfgBtn');
-    const t = e.target;
-    if (drawer && drawer.contains(t)) return;
-    if (cfgBtn && cfgBtn.contains(t)) return;
-    if (liveCfgBtn && liveCfgBtn.contains(t)) return;
+    if (drawer && (drawer.contains(t) || path.includes(drawer))) return;
+    if (cfgBtn && (cfgBtn.contains(t) || path.includes(cfgBtn))) return;
+    if (liveCfgBtn && (liveCfgBtn.contains(t) || path.includes(liveCfgBtn))) return;
     setCvPopoverOpen(false);
   });
-  on('cvMicSel', 'change', saveCvPrefs);
+  on('cvMicSel', 'change', () => {
+    saveCvPrefs();
+    if (chatVoice.active) hotSwapMicStream();
+  });
   on('cvSpkSel', 'change', onCvSpkChange);
   on('cvCamSel', 'change', () => {
+    const camSel = document.getElementById('cvCamSel');
+    chatVoice.camExplicitDefault = !!(camSel && camSel.value === '');
     saveCvPrefs();
     if (chatVoice.camActive) startWebcam();
   });
+  bindOverlayButtons();
+  makeOverlayDraggable();
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+    navigator.mediaDevices.addEventListener('devicechange', () => refreshCvMediaDevices());
+  }
+  if (isTauriRuntime() && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
+    window.__TAURI__.event.listen('duplex:action', (ev) => {
+      if (typeof ev.payload === 'string') dispatchOverlayAction(ev.payload);
+    }).catch(() => {});
+  }
   on('cvTestSpkBtn', 'click', testCvHeadset);
   on('cvEngineSel', 'change', onCvEngineChange);
   on('cvWsUrl', 'change', async () => {
@@ -6875,8 +8619,7 @@ function bindEvents() {
       const next = btn.dataset.imgModel;
       if (next !== 'klein-9b' && next !== 'h3-image') return;
       selectedImageModel = next;
-      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( (e) {}
+      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
       applyImageModelDefaults();
       document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(b => {
         const act = b.dataset.imgModel === selectedImageModel;
@@ -7029,24 +8772,28 @@ function bindEvents() {
   });
 }
 
-bindEvents();
-loadState();
-let initLang = 'en';
-try {
-  const saved = localStorage.getItem(LANG_KEY);
-  if (saved && I18N[saved]) initLang = saved;
-  else {
-    const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
-    if (I18N[nav]) initLang = nav;
-  }
-} catch (e) {}
-applyLanguage(initLang);
-refreshGpus();
-refreshModels();
-refreshEndpoints();
-loadStudioDuplexUrl();
-refreshCvMediaDevices();
-setInterval(refreshGpus, 3000);
+if (isStandaloneOverlay()) {
+  initStandaloneOverlayMode();
+} else {
+  bindEvents();
+  loadState();
+  let initLang = 'en';
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved && I18N[saved]) initLang = saved;
+    else {
+      const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+      if (I18N[nav]) initLang = nav;
+    }
+  } catch (e) {}
+  applyLanguage(initLang);
+  refreshGpus();
+  refreshModels();
+  refreshEndpoints();
+  loadStudioDuplexUrl();
+  refreshCvMediaDevices();
+  setInterval(refreshGpus, 3000);
+}
 </script>
 </body>
 </html>
