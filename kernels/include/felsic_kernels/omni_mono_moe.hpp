@@ -31,6 +31,41 @@ bool launch_mono_moe_pull_zero_copy(const uint8_t* const* d_miss_src,
                                     uint32_t top_k,
                                     void* stream = nullptr) noexcept;
 
+// Fused 3-matrix (gate, up, down) route_split in ONE launch (96 threads = 3 warps).
+bool launch_mono_moe_route_split_3(const int32_t* d_topk_idx,
+                                   const uint8_t* const* d_res_g,
+                                   const uint8_t* const* d_res_u,
+                                   const uint8_t* const* d_res_d,
+                                   const uint8_t* d_host_g,
+                                   const uint8_t* d_host_u,
+                                   const uint8_t* d_host_d,
+                                   uint8_t* d_stage_g,
+                                   uint8_t* d_stage_u,
+                                   uint8_t* d_stage_d,
+                                   uint64_t bytes_g,
+                                   uint64_t bytes_u,
+                                   uint64_t bytes_d,
+                                   uint32_t num_experts,
+                                   uint32_t top_k,
+                                   const uint8_t** d_out_ptrs24,
+                                   const uint8_t** d_miss_src_g,
+                                   const uint8_t** d_miss_src_u,
+                                   const uint8_t** d_miss_src_d,
+                                   void* stream = nullptr) noexcept;
+
+// Fused 3-matrix (gate, up, down) vectorized uint4 zero-copy pull in ONE launch.
+bool launch_mono_moe_pull_zero_copy_3(const uint8_t* const* d_miss_src_g,
+                                      const uint8_t* const* d_miss_src_u,
+                                      const uint8_t* const* d_miss_src_d,
+                                      uint8_t* d_stage_g,
+                                      uint8_t* d_stage_u,
+                                      uint8_t* d_stage_d,
+                                      uint64_t bytes_g,
+                                      uint64_t bytes_u,
+                                      uint64_t bytes_d,
+                                      uint32_t top_k,
+                                      void* stream = nullptr) noexcept;
+
 #endif // FELSIC_KERNELS_CUDA
 
 } // namespace felsic::kernels

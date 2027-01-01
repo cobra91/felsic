@@ -1177,22 +1177,20 @@ struct Agnes31Runner::Impl {
                  ly.gate_exps.d_mapped && ly.up_exps.d_mapped && ly.down_exps.d_mapped &&
                  d_mono_ptrs && d_mono_stage[0] && d_mono_stage[1] && d_mono_stage[2] &&
                  d_mono_miss[0] && d_mono_miss[1] && d_mono_miss[2] && S.d_ffn_act_all) {
-        // 100% GPU-driven zero-sync mono-GPU path: zero D2H d_topk_idx, zero CPU LRU lookup!
-        felsic::kernels::launch_mono_moe_route_split(
-            S.d_topk_idx, ly.d_res_ptr[0], ly.gate_exps.d_mapped, d_mono_stage[0],
-            ly.gate_exps.expert_bytes, 256u, 8u, d_mono_ptrs, d_mono_miss[0], st);
-        felsic::kernels::launch_mono_moe_route_split(
-            S.d_topk_idx, ly.d_res_ptr[1], ly.up_exps.d_mapped, d_mono_stage[1],
-            ly.up_exps.expert_bytes, 256u, 8u, d_mono_ptrs + 8u, d_mono_miss[1], st);
-        felsic::kernels::launch_mono_moe_route_split(
-            S.d_topk_idx, ly.d_res_ptr[2], ly.down_exps.d_mapped, d_mono_stage[2],
-            ly.down_exps.expert_bytes, 256u, 8u, d_mono_ptrs + 16u, d_mono_miss[2], st);
-        felsic::kernels::launch_mono_moe_pull_zero_copy(
-            d_mono_miss[0], d_mono_stage[0], ly.gate_exps.expert_bytes, 8u, st);
-        felsic::kernels::launch_mono_moe_pull_zero_copy(
-            d_mono_miss[1], d_mono_stage[1], ly.up_exps.expert_bytes, 8u, st);
-        felsic::kernels::launch_mono_moe_pull_zero_copy(
-            d_mono_miss[2], d_mono_stage[2], ly.down_exps.expert_bytes, 8u, st);
+        // 100% GPU-driven zero-sync mono-GPU path: 1 fused route_split_3 + 1 fused pull_zero_copy_3 + 2 indirect MoE launches!
+        felsic::kernels::launch_mono_moe_route_split_3(
+            S.d_topk_idx,
+            ly.d_res_ptr[0], ly.d_res_ptr[1], ly.d_res_ptr[2],
+            ly.gate_exps.d_mapped, ly.up_exps.d_mapped, ly.down_exps.d_mapped,
+            d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
+            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+            256u, 8u, d_mono_ptrs,
+            d_mono_miss[0], d_mono_miss[1], d_mono_miss[2], st);
+        felsic::kernels::launch_mono_moe_pull_zero_copy_3(
+            d_mono_miss[0], d_mono_miss[1], d_mono_miss[2],
+            d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
+            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+            8u, st);
         launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
             ly.gate_exps.type, d_mono_ptrs,
             ly.up_exps.type, d_mono_ptrs + 8u,
