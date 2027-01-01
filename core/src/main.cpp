@@ -43,6 +43,7 @@ void print_help() {
       << "  --serve                Run unified local HTTP API + Felsic Studio Web UI\n"
       << "  --host <ip>            Bind address for --serve (default: 127.0.0.1)\n"
       << "  --port <port>          TCP port for --serve (default: 8090)\n"
+      << "  --api-token <token>    Bearer token for /v1/* (or FELSIC_API_TOKEN env var; required for non-loopback --host)\n"
       << "  --logo-path <path>     Path to felsic-logo.png for Studio UI\n"
       << "  --strata-url <url>     Running Strata OpenAI-compatible HTTP endpoint to proxy\n"
       << "  --strata-api-key <key> Optional Bearer token (or FELSIC_STRATA_API_KEY env var)\n"
@@ -89,6 +90,8 @@ int main(int argc, char** argv) {
       http_cfg.host = argv[++i];
     } else if (arg == "--port" && i + 1 < argc) {
       http_cfg.port = static_cast<uint16_t>(std::stoi(argv[++i]));
+    } else if (arg == "--api-token" && i + 1 < argc) {
+      http_cfg.api_token = argv[++i];
     } else if (arg == "--logo-path" && i + 1 < argc) {
       http_cfg.logo_path = argv[++i];
     } else if (arg == "--strata-url" && i + 1 < argc) {
@@ -140,6 +143,11 @@ int main(int argc, char** argv) {
   if (strata_cfg.api_key.empty()) {
     if (const char* env_key = std::getenv("FELSIC_STRATA_API_KEY")) {
       strata_cfg.api_key = env_key;
+    }
+  }
+  if (http_cfg.api_token.empty()) {
+    if (const char* env_tok = std::getenv("FELSIC_API_TOKEN")) {
+      http_cfg.api_token = env_tok;
     }
   }
 

@@ -19,6 +19,7 @@ struct HttpServerConfig {
   std::string host = "127.0.0.1";
   uint16_t port = 8090;
   std::string logo_path = "assets/felsic-logo.png";
+  std::string api_token; // Mandatory when host is non-loopback; protects all /v1/* endpoints.
 };
 
 class HttpServer {
@@ -44,7 +45,8 @@ private:
 
   HttpResponse handle_request(const std::string& method,
                               const std::string& path,
-                              const std::string& body);
+                              const std::string& body,
+                              const std::string& auth_header);
 
   DeviceManager& dm_;
   Scheduler& sched_;

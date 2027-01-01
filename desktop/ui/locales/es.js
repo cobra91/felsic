@@ -105,5 +105,10 @@ window.FELSIC_LOCALES.es = {
     cat_import: 'Importar…',
     cat_import_prompt: 'Ruta completa del archivo local .gguf o .safetensors:',
     cat_import_done: '¡Importado!',
-    cat_import_err: 'Error de importación'
+    cat_import_err: 'Error de importación',
+    auth_title: 'Acceso remoto',
+    auth_desc: 'Introduce tu token de acceso de Felsic para conectar.',
+    auth_placeholder: 'Token de acceso',
+    auth_connect: 'Conectar',
+    auth_invalid: 'Token de acceso no válido.'
 };

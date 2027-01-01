@@ -117,12 +117,55 @@ bool read_binary_file(const std::string& path, std::string& out) {
   return true;
 }
 
+std::string parse_header_value(const std::string& headers, const std::string& name_lower) {
+  size_t line_start = 0;
+  while (line_start < headers.size()) {
+    size_t line_end = headers.find("\r\n", line_start);
+    if (line_end == std::string::npos) line_end = headers.size();
+    const std::string line = headers.substr(line_start, line_end - line_start);
+    const size_t colon = line.find(':');
+    if (colon != std::string::npos && to_lower(line.substr(0, colon)) == name_lower) {
+      size_t s = colon + 1;
+      while (s < line.size() && (line[s] == ' ' || line[s] == '\t')) ++s;
+      size_t e = line.size();
+      while (e > s && (line[e - 1] == ' ' || line[e - 1] == '\t')) --e;
+      return line.substr(s, e - s);
+    }
+    line_start = line_end + 2;
+  }
+  return "";
+}
+
+bool constant_time_equal(const std::string& a, const std::string& b) noexcept {
+  if (a.size() != b.size()) return false;
+  unsigned char diff = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+  }
+  return diff == 0;
+}
+
+bool is_loopback_host(const std::string& host) noexcept {
+  return host == "127.0.0.1" || host == "localhost" || host == "::1";
+}
+
+bool check_bearer_auth(const std::string& expected_token, const std::string& auth_header) {
+  if (expected_token.empty()) return true;
+  if (auth_header.size() < 8) return false;
+  static constexpr const char kPrefix[] = "bearer ";
+  for (size_t i = 0; i < 7; ++i) {
+    if (std::tolower(static_cast<unsigned char>(auth_header[i])) != kPrefix[i]) return false;
+  }
+  return constant_time_equal(auth_header.substr(7), expected_token);
+}
+
 std::string status_text_for(int code) {
   switch (code) {
     case 200: return "OK";
     case 202: return "Accepted";
     case 204: return "No Content";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 404: return "Not Found";
     case 409: return "Conflict";
     case 502: return "Bad Gateway";
@@ -154,13 +197,23 @@ void HttpServer::stop() {
 
 HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
                                                     const std::string& path,
-                                                    const std::string& body) {
+                                                    const std::string& body,
+                                                    const std::string& auth_header) {
   if (method == "OPTIONS") {
     return {204, "No Content", "text/plain", ""};
   }
 
   if (method == "GET" && (path == "/" || path == "/index.html")) {
     return {200, "OK", "text/html; charset=utf-8", ui::kStudioHtml};
+  }
+
+  if (method == "GET" && path == "/manifest.json") {
+    static constexpr const char* kManifest =
+        "{\"name\":\"Felsic Studio\",\"short_name\":\"Felsic\","
+        "\"start_url\":\"/\",\"display\":\"standalone\","
+        "\"background_color\":\"#0c0e11\",\"theme_color\":\"#0c0e11\","
+        "\"icons\":[{\"src\":\"/assets/felsic-logo.png\",\"sizes\":\"512x512\",\"type\":\"image/png\"}]}";
+    return {200, "OK", "application/manifest+json", kManifest};
   }
 
   if (method == "GET" && path == "/assets/felsic-logo.png") {
@@ -174,8 +227,14 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   if (method == "GET" && path == "/health") {
     std::ostringstream os;
     os << "{\"status\":\"ok\",\"version\":\"" << FELSIC_VERSION
-       << "\",\"attribution\":\"" << kAttributionHeader << "\"}";
+       << "\",\"auth_required\":" << (cfg_.api_token.empty() ? "false" : "true")
+       << ",\"attribution\":\"" << kAttributionHeader << "\"}";
     return {200, "OK", "application/json", os.str()};
+  }
+
+  // Protect all /v1/* endpoints when api_token is configured.
+  if (path.rfind("/v1/", 0) == 0 && !check_bearer_auth(cfg_.api_token, auth_header)) {
+    return {401, "Unauthorized", "application/json", "{\"error\":\"unauthorized\"}"};
   }
 
   if (method == "GET" && path == "/v1/system/gpus") {
@@ -521,6 +580,11 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 }
 
 bool HttpServer::run() {
+  if (!is_loopback_host(cfg_.host) && cfg_.api_token.empty()) {
+    std::cerr << "Refusing to bind non-loopback host '" << cfg_.host
+              << "' without --api-token (or FELSIC_API_TOKEN env var).\n";
+    return false;
+  }
 #ifdef _WIN32
   WSADATA wsa{};
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -632,7 +696,8 @@ bool HttpServer::run() {
         const size_t qpos = full_path.find('?');
         const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
 
-        const HttpResponse resp = handle_request(method, path, body);
+        const std::string auth_header = parse_header_value(header_block, "authorization");
+        const HttpResponse resp = handle_request(method, path, body, auth_header);
         const std::string wire = build_http_response(resp.status, resp.status_text, resp.content_type, resp.body);
         send_all(cs, wire);
       }

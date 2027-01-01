@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="theme-color" content="#0c0e11" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="manifest.json" />
 <title>Felsic Studio</title>
 <link rel="stylesheet" href="styles.css" />
 </head>
@@ -170,6 +173,16 @@
       <span><strong>Felsic</strong> v0.1.0 &copy; 2026 cobra91 &middot; AGPL-3.0 + Sec. 7(b)</span>
       <span>Upstream LLM Engine: <strong>Strata</strong> (MIT) &copy; 2026 Niko1221</span>
     </footer>
+  </div>
+</div>
+
+<div class="auth-overlay hidden" id="authOverlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <div class="auth-card">
+    <h3 id="authTitle">Remote Access</h3>
+    <p id="authDesc">Enter your Felsic access token to connect.</p>
+    <input type="password" id="authTokenInput" autocomplete="off" placeholder="Access token" />
+    <div class="auth-err hidden" id="authErr" role="alert"></div>
+    <button type="button" class="pill-btn active" id="authSubmitBtn">Connect</button>
   </div>
 </div>
 

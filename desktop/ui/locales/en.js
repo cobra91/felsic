@@ -105,5 +105,10 @@ window.FELSIC_LOCALES.en = {
     cat_import: 'Import…',
     cat_import_prompt: 'Enter full path to local .gguf or .safetensors file:',
     cat_import_done: 'Imported!',
-    cat_import_err: 'Import failed'
+    cat_import_err: 'Import failed',
+    auth_title: 'Remote Access',
+    auth_desc: 'Enter your Felsic access token to connect.',
+    auth_placeholder: 'Access token',
+    auth_connect: 'Connect',
+    auth_invalid: 'Invalid access token.'
 };

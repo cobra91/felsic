@@ -105,5 +105,10 @@ window.FELSIC_LOCALES.fr = {
     cat_import: 'Importer…',
     cat_import_prompt: 'Chemin complet du fichier local .gguf ou .safetensors :',
     cat_import_done: 'Importé !',
-    cat_import_err: 'Échec de l’import'
+    cat_import_err: 'Échec de l’import',
+    auth_title: 'Accès à distance',
+    auth_desc: 'Saisissez votre jeton d’accès Felsic pour vous connecter.',
+    auth_placeholder: 'Jeton d’accès',
+    auth_connect: 'Connexion',
+    auth_invalid: 'Jeton d’accès invalide.'
 };

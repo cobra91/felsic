@@ -11,6 +11,9 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="theme-color" content="#0c0e11" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="manifest.json" />
 <title>Felsic Studio</title>
 <style>
 /* Copyright (c) 2026 cobra91.
@@ -179,6 +182,59 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   .pill.split { color: var(--amber); border-color: #5b4319; }
 
   .view { flex: 1; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+  @media (max-width: 768px) {
+    .sidebar {
+      position: fixed;
+      inset: 0 auto 0 0;
+      z-index: 60;
+      box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+    }
+    .topbar { padding: 0 12px; }
+    .center-stage { padding: 14px 12px 16px; }
+    .hero h1 { font-size: 24px; }
+    .composer { border-radius: 14px; }
+    .composer-bot { flex-wrap: wrap; }
+    .mode-pills { flex-wrap: wrap; }
+    .page { padding: 18px 14px 28px; }
+    .card-grid { grid-template-columns: 1fr; }
+    .media-card { max-width: 100%; }
+  }
+
+  .auth-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(12, 14, 17, 0.88);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .auth-card {
+    width: 100%;
+    max-width: 380px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .auth-card h3 { margin: 0; font-size: 16px; }
+  .auth-card p { margin: 0; font-size: 13px; color: var(--muted); }
+  .auth-card input {
+    background: #0d1016;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+  .auth-card input:focus { outline: 1px solid var(--cyan); border-color: var(--cyan); }
+  .auth-err { font-size: 12px; color: var(--red); }
+
   .hidden { display: none !important; }
 
   .center-stage {
@@ -576,6 +632,16 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   </div>
 </div>
 
+<div class="auth-overlay hidden" id="authOverlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <div class="auth-card">
+    <h3 id="authTitle">Remote Access</h3>
+    <p id="authDesc">Enter your Felsic access token to connect.</p>
+    <input type="password" id="authTokenInput" autocomplete="off" placeholder="Access token" />
+    <div class="auth-err hidden" id="authErr" role="alert"></div>
+    <button type="button" class="pill-btn active" id="authSubmitBtn">Connect</button>
+  </div>
+</div>
+
 <script>
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
@@ -684,7 +750,12 @@ window.FELSIC_LOCALES.en = {
     cat_import: 'Import…',
     cat_import_prompt: 'Enter full path to local .gguf or .safetensors file:',
     cat_import_done: 'Imported!',
-    cat_import_err: 'Import failed'
+    cat_import_err: 'Import failed',
+    auth_title: 'Remote Access',
+    auth_desc: 'Enter your Felsic access token to connect.',
+    auth_placeholder: 'Access token',
+    auth_connect: 'Connect',
+    auth_invalid: 'Invalid access token.'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -794,7 +865,12 @@ window.FELSIC_LOCALES.fr = {
     cat_import: 'Importer…',
     cat_import_prompt: 'Chemin complet du fichier local .gguf ou .safetensors :',
     cat_import_done: 'Importé !',
-    cat_import_err: 'Échec de l’import'
+    cat_import_err: 'Échec de l’import',
+    auth_title: 'Accès à distance',
+    auth_desc: 'Saisissez votre jeton d’accès Felsic pour vous connecter.',
+    auth_placeholder: 'Jeton d’accès',
+    auth_connect: 'Connexion',
+    auth_invalid: 'Jeton d’accès invalide.'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -904,16 +980,71 @@ window.FELSIC_LOCALES.es = {
     cat_import: 'Importar…',
     cat_import_prompt: 'Ruta completa del archivo local .gguf o .safetensors:',
     cat_import_done: '¡Importado!',
-    cat_import_err: 'Error de importación'
+    cat_import_err: 'Error de importación',
+    auth_title: 'Acceso remoto',
+    auth_desc: 'Introduce tu token de acceso de Felsic para conectar.',
+    auth_placeholder: 'Token de acceso',
+    auth_connect: 'Conectar',
+    auth_invalid: 'Token de acceso no válido.'
 };
 
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
 
-const API_BASE = (location.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) ? '' : 'http://127.0.0.1:8090';
+const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
+const TOKEN_KEY = 'felsic_studio_api_token_v1';
+let apiToken = '';
+try { apiToken = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) {}
+
+const _nativeFetch = window.fetch.bind(window);
+function showAuthOverlay(errMsg) {
+  const ov = document.getElementById('authOverlay');
+  if (!ov) return;
+  if (!ov.classList.contains('hidden') && !errMsg) return;
+  const errEl = document.getElementById('authErr');
+  if (errEl) {
+    if (errMsg) { errEl.textContent = errMsg; errEl.classList.remove('hidden'); }
+    else { errEl.classList.add('hidden'); }
+  }
+  ov.classList.remove('hidden');
+  const inp = document.getElementById('authTokenInput');
+  if (inp) inp.focus();
+}
+
+window.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+  const isApi = url.startsWith('/v1/') || (API_BASE && url.startsWith(API_BASE + '/v1/'));
+  const opts = init ? Object.assign({}, init) : {};
+  if (isApi && apiToken) {
+    const hdrs = new Headers(opts.headers || {});
+    if (!hdrs.has('Authorization')) hdrs.set('Authorization', 'Bearer ' + apiToken);
+    opts.headers = hdrs;
+  }
+  const resp = await _nativeFetch(input, opts);
+  if (isApi && resp.status === 401) {
+    showAuthOverlay(apiToken ? i18n('auth_invalid') : '');
+  }
+  return resp;
+};
+
+function applyMediaSrc(el, fullUrl) {
+  if (!el || !fullUrl) return;
+  if (!apiToken) {
+    el.src = fullUrl;
+    return;
+  }
+  const baseUrl = fullUrl.split('?')[0];
+  fetch(baseUrl).then(r => {
+    if (!r.ok) return null;
+    return r.blob();
+  }).then(blob => {
+    if (!blob || !el.isConnected) return;
+    el.src = URL.createObjectURL(blob);
+  }).catch(() => {});
+}
 
 const MAX_ATTACH_BYTES = 1 * 1024 * 1024;
 const ALLOWED_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -1076,6 +1207,11 @@ function applyLanguage(lang) {
     attachBtn.title = i18n('attach_img');
     attachBtn.setAttribute('aria-label', i18n('attach_img'));
   }
+  setTxt('authTitle', 'auth_title');
+  setTxt('authDesc', 'auth_desc');
+  setTxt('authSubmitBtn', 'auth_connect');
+  const authInp = document.getElementById('authTokenInput');
+  if (authInp) authInp.placeholder = i18n('auth_placeholder');
   if (pendingImage) renderAttachPreview();
   const sbLabel = document.querySelector('.sb-label');
   if (sbLabel) sbLabel.textContent = i18n('recent');
@@ -1277,7 +1413,6 @@ function renderMediaResultCard(card, fullUrl, isVideo, mdl, elapsedMs, gpuIndex)
   card.innerHTML = '';
   if (isVideo) {
     const vid = document.createElement('video');
-    vid.src = `${fullUrl}?t=${Date.now()}`;
     vid.controls = true;
     vid.autoplay = true;
     vid.loop = true;
@@ -1285,11 +1420,12 @@ function renderMediaResultCard(card, fullUrl, isVideo, mdl, elapsedMs, gpuIndex)
     vid.playsInline = true;
     vid.style.cssText = 'width:100%;max-height:512px;display:block;border-radius:10px';
     card.appendChild(vid);
+    applyMediaSrc(vid, `${fullUrl}?t=${Date.now()}`);
   } else {
     const img = document.createElement('img');
-    img.src = `${fullUrl}?t=${Date.now()}`;
     img.alt = 'Generated image';
     card.appendChild(img);
+    applyMediaSrc(img, `${fullUrl}?t=${Date.now()}`);
   }
   const metaRow = document.createElement('div');
   metaRow.className = 'media-meta';
@@ -1300,7 +1436,7 @@ function renderMediaResultCard(card, fullUrl, isVideo, mdl, elapsedMs, gpuIndex)
   dl.download = isVideo ? 'felsic-video.mp4' : 'felsic-image.png';
   dl.style.cssText = 'color:var(--cyan);text-decoration:none';
   dl.textContent = isVideo ? i18n('save_mp4') : i18n('save_png');
-  if (!isVideo) dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-image.png'); });
+  dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, isVideo ? 'felsic-video.mp4' : 'felsic-image.png'); });
   metaRow.appendChild(span);
   metaRow.appendChild(dl);
   card.appendChild(metaRow);
@@ -1452,7 +1588,6 @@ function openSession(id) {
         const card = document.createElement('div');
         card.className = 'media-card';
         const img = document.createElement('img');
-        img.src = fullUrl;
         img.alt = 'Generated image';
         const metaRow = document.createElement('div');
         metaRow.className = 'media-meta';
@@ -1473,6 +1608,7 @@ function openSession(id) {
         card.appendChild(img);
         card.appendChild(metaRow);
         el.appendChild(card);
+        applyMediaSrc(img, fullUrl);
         rendered = true;
       }
     } else if (t.kind === 'video' && t.output_url) {
@@ -1481,7 +1617,6 @@ function openSession(id) {
         const card = document.createElement('div');
         card.className = 'media-card';
         const vid = document.createElement('video');
-        vid.src = fullUrl;
         vid.controls = true;
         vid.loop = true;
         vid.muted = true;
@@ -1499,11 +1634,13 @@ function openSession(id) {
         dl.download = 'felsic-video.mp4';
         dl.style.cssText = 'color:var(--cyan);text-decoration:none';
         dl.textContent = i18n('save_mp4');
+        dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, 'felsic-video.mp4'); });
         metaRow.appendChild(labelSpan);
         metaRow.appendChild(dl);
         card.appendChild(vid);
         card.appendChild(metaRow);
         el.appendChild(card);
+        applyMediaSrc(vid, fullUrl);
         rendered = true;
       }
     } else if (t.kind === 'chat' && t.reply) {
@@ -2420,6 +2557,38 @@ function bindEvents() {
     img.addEventListener('error', () => { img.style.display = 'none'; });
     if (img.complete && img.naturalWidth === 0) img.style.display = 'none';
   });
+  const submitAuth = async () => {
+    const inp = document.getElementById('authTokenInput');
+    const tok = inp ? inp.value.trim() : '';
+    if (!tok) { showAuthOverlay(i18n('auth_invalid')); return; }
+    apiToken = tok;
+    try {
+      const r = await fetch(API_BASE + '/v1/models');
+      if (r.ok) {
+        try { localStorage.setItem(TOKEN_KEY, tok); } catch (e) {}
+        const ov = document.getElementById('authOverlay');
+        if (ov) ov.classList.add('hidden');
+        refreshGpus();
+        refreshModels();
+      } else {
+        apiToken = '';
+        showAuthOverlay(i18n('auth_invalid'));
+      }
+    } catch (e) {
+      apiToken = '';
+      showAuthOverlay(i18n('auth_invalid'));
+    }
+  };
+  on('authSubmitBtn', 'click', submitAuth);
+  on('authTokenInput', 'keydown', e => { if (e.key === 'Enter') submitAuth(); });
+  if (window.innerWidth <= 768) {
+    const sb = document.getElementById('sidebar');
+    const ob = document.getElementById('openSbBtn');
+    if (sb && !sb.classList.contains('collapsed')) {
+      sb.classList.add('collapsed');
+      if (ob) ob.style.display = 'inline-flex';
+    }
+  }
 }
 
 bindEvents();
