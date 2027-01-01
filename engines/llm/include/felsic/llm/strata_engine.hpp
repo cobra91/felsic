@@ -24,6 +24,18 @@ struct StrataPackInfo {
   bool has_tokenizer = false;
 };
 
+struct StrataInstallProfile {
+  std::string id;           // e.g. qwen4-35b-a3b-gsq-rco-q4_k_s
+  std::string shape_title;  // e.g. Qwen Qwen4-35B-A3B
+  std::string arch;         // e.g. qwen4exp_q4_lite
+  std::string engine_ref;   // e.g. component:strata-q4-lite (never exposes absolute paths)
+  int port = 8080;
+  bool has_vision = false;
+  bool has_mtp = false;
+  bool has_dflash = false;
+  std::string config_path;  // Local path for server-side launch only (omitted from public JSON)
+};
+
 struct StrataSessionInfo {
   bool loaded = false;
   std::string pack_dir;
@@ -60,6 +72,13 @@ public:
   // Scans common local directories (D:\StrataModels\packs, ~/.strata/packs, packs/)
   // for prepared Strata packs containing index.txt + dense.bin.
   static std::vector<StrataPackInfo> discover_packs();
+
+  // Scans %LOCALAPPDATA%\Strata\install (Windows) or ~/.local/share/Strata/install
+  // / ~/.strata/install (Linux) for Strata model profile JSON configs.
+  static std::vector<StrataInstallProfile> discover_install_profiles();
+
+  // Safe public JSON summary of discovered Strata profiles (no absolute paths leaked).
+  static std::string profiles_json();
 
   // Sets the primary CUDA ordinal for Strata before initializing a session.
   // Safe to call concurrently; call before creating any Strata context.

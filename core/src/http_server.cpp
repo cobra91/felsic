@@ -5,6 +5,7 @@
 #include "felsic/http_server.hpp"
 
 #include "felsic/json_utils.hpp"
+#include "felsic/llm/strata_engine.hpp"
 #include "felsic/studio_ui.hpp"
 
 #include <algorithm>
@@ -222,6 +223,10 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       return {503, "Service Unavailable", "application/json", strata_.status_json()};
     }
     return {404, "Not Found", "application/json", strata_.status_json()};
+  }
+
+  if (method == "GET" && path == "/v1/strata/profiles") {
+    return {200, "OK", "application/json", llm::StrataInProcessEngine::profiles_json()};
   }
 
   if (method == "GET" && path == "/v1/strata/models") {

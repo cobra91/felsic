@@ -6,6 +6,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <sstream>
 #include <unordered_set>
@@ -178,6 +179,187 @@ std::vector<StrataPackInfo> StrataInProcessEngine::discover_packs() {
     }
   }
   return found;
+}
+
+namespace {
+
+std::string json_escape_local(const std::string& input) {
+  std::string out;
+  out.reserve(input.size() + 8);
+  for (unsigned char c : input) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20u) {
+          static constexpr char kHex[] = "0123456789abcdef";
+          out += "\\u00";
+          out.push_back(kHex[(c >> 4) & 0xF]);
+          out.push_back(kHex[c & 0xF]);
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+std::string json_get_string_local(const std::string& body, const std::string& key) {
+  const std::string needle = "\"" + key + "\"";
+  size_t pos = body.find(needle);
+  while (pos != std::string::npos) {
+    size_t after = pos + needle.size();
+    while (after < body.size() && (body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n')) {
+      ++after;
+    }
+    if (after < body.size() && body[after] == ':') {
+      ++after;
+      while (after < body.size() && (body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n')) {
+        ++after;
+      }
+      if (after >= body.size() || body[after] != '"') return "";
+      std::string out;
+      for (size_t i = after + 1; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '\\' && i + 1 < body.size()) {
+          const char n = body[++i];
+          switch (n) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            default: out.push_back(n); break;
+          }
+        } else if (c == '"') {
+          return out;
+        } else {
+          out.push_back(c);
+        }
+      }
+      return "";
+    }
+    pos = body.find(needle, after);
+  }
+  return "";
+}
+
+int json_get_int_local(const std::string& body, const std::string& key, int fallback) {
+  const std::string needle = "\"" + key + "\"";
+  const size_t pos = body.find(needle);
+  if (pos == std::string::npos) return fallback;
+  size_t after = pos + needle.size();
+  while (after < body.size() && (body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n')) {
+    ++after;
+  }
+  if (after >= body.size() || body[after] != ':') return fallback;
+  ++after;
+  while (after < body.size() && (body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n')) {
+    ++after;
+  }
+  if (after >= body.size()) return fallback;
+  char* end = nullptr;
+  const long v = std::strtol(body.c_str() + after, &end, 10);
+  if (end == body.c_str() + after) return fallback;
+  return static_cast<int>(v);
+}
+
+} // namespace
+
+std::vector<StrataInstallProfile> StrataInProcessEngine::discover_install_profiles() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+#ifdef _WIN32
+  if (const char* local_app = std::getenv("LOCALAPPDATA"); local_app && *local_app != '\0') {
+    roots.emplace_back(fs::path(local_app) / "Strata" / "install");
+  }
+#else
+  if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+    roots.emplace_back(fs::path(home) / ".local" / "share" / "Strata" / "install");
+    roots.emplace_back(fs::path(home) / ".strata" / "install");
+  }
+#endif
+
+  std::vector<StrataInstallProfile> found;
+  std::unordered_set<std::string> seen;
+  constexpr uint64_t kMaxConfigBytes = 256ULL * 1024ULL;
+
+  for (const auto& root : roots) {
+    std::error_code ec;
+    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) continue;
+    for (fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+      const auto& entry = *it;
+      std::error_code iec;
+      if (!entry.is_regular_file(iec) || iec) continue;
+      const fs::path p = entry.path();
+      if (p.extension() != ".json") continue;
+      const uint64_t fsz = fs::file_size(p, iec);
+      if (iec || fsz == 0 || fsz > kMaxConfigBytes) continue;
+
+      std::error_code cec;
+      const fs::path canon = fs::weakly_canonical(p, cec);
+      const std::string key = cec ? p.string() : canon.string();
+      if (!seen.insert(key).second) continue;
+
+      std::ifstream f(p, std::ios::binary);
+      if (!f.is_open()) continue;
+      std::string text(static_cast<size_t>(fsz), '\0');
+      f.read(text.data(), static_cast<std::streamsize>(fsz));
+      if (!f.good() && !f.eof()) continue;
+
+      const std::string model_name = json_get_string_local(text, "model_name");
+      if (model_name.empty()) continue;
+
+      StrataInstallProfile prof;
+      prof.id = model_name;
+      prof.shape_title = json_get_string_local(text, "shape_title");
+      if (prof.shape_title.empty()) prof.shape_title = model_name;
+      prof.arch = json_get_string_local(text, "arch");
+      const std::string exe = json_get_string_local(text, "exe");
+      if (exe.rfind("component:", 0) == 0) {
+        prof.engine_ref = exe;
+      } else if (!exe.empty()) {
+        prof.engine_ref = fs::path(exe).filename().string();
+      }
+      const int parsed_port = json_get_int_local(text, "port", 8080);
+      prof.port = (parsed_port > 0 && parsed_port <= 65535) ? parsed_port : 8080;
+      prof.has_vision = (text.find("\"vision\"") != std::string::npos);
+      prof.has_mtp = (text.find("\"qwen4_mtp\"") != std::string::npos || text.find("--mtp") != std::string::npos);
+      prof.has_dflash = (text.find("DFlash2") != std::string::npos || text.find("dflash") != std::string::npos);
+      prof.config_path = p.string();
+      found.push_back(std::move(prof));
+    }
+  }
+  return found;
+}
+
+std::string StrataInProcessEngine::profiles_json() {
+  const auto profiles = discover_install_profiles();
+  std::ostringstream os;
+  os << "{\"profiles\":[";
+  for (size_t i = 0; i < profiles.size(); ++i) {
+    const auto& p = profiles[i];
+    if (i > 0) os << ",";
+    os << "{\"id\":\"" << json_escape_local(p.id) << "\""
+       << ",\"shape_title\":\"" << json_escape_local(p.shape_title) << "\""
+       << ",\"arch\":\"" << json_escape_local(p.arch) << "\""
+       << ",\"engine\":\"" << json_escape_local(p.engine_ref) << "\""
+       << ",\"port\":" << p.port
+       << ",\"has_vision\":" << (p.has_vision ? "true" : "false")
+       << ",\"has_mtp\":" << (p.has_mtp ? "true" : "false")
+       << ",\"has_dflash\":" << (p.has_dflash ? "true" : "false")
+       << "}";
+  }
+  os << "]}";
+  return os.str();
 }
 
 bool StrataInProcessEngine::set_primary_device(int ordinal, std::string& error) {
