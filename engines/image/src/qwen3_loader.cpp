@@ -164,21 +164,21 @@ bool Qwen3TextEncoderLoader::load_gguf(const std::string& path, std::string& err
     } else if (vt == 4 || vt == 5) { // uint32 / int32
       uint32_t v = 0;
       if (!read_le(f, v)) { error = "truncated_kv_u32"; return false; }
-      if (key == "qwen3.block_count") cfg_.block_count = v;
-      else if (key == "qwen3.embedding_length") cfg_.embedding_length = v;
-      else if (key == "qwen3.feed_forward_length") cfg_.feed_forward_length = v;
-      else if (key == "qwen3.attention.head_count") cfg_.head_count = v;
-      else if (key == "qwen3.attention.head_count_kv") cfg_.head_count_kv = v;
-      else if (key == "qwen3.attention.key_length") cfg_.key_length = v;
-      else if (key == "qwen3.attention.value_length") cfg_.value_length = v;
+      if (key == "qwen3.block_count" || key == "qwen3vl.block_count") cfg_.block_count = v;
+      else if (key == "qwen3.embedding_length" || key == "qwen3vl.embedding_length") cfg_.embedding_length = v;
+      else if (key == "qwen3.feed_forward_length" || key == "qwen3vl.feed_forward_length") cfg_.feed_forward_length = v;
+      else if (key == "qwen3.attention.head_count" || key == "qwen3vl.attention.head_count") cfg_.head_count = v;
+      else if (key == "qwen3.attention.head_count_kv" || key == "qwen3vl.attention.head_count_kv") cfg_.head_count_kv = v;
+      else if (key == "qwen3.attention.key_length" || key == "qwen3vl.attention.key_length") cfg_.key_length = v;
+      else if (key == "qwen3.attention.value_length" || key == "qwen3vl.attention.value_length") cfg_.value_length = v;
       else if (key == "tokenizer.ggml.bos_token_id") cfg_.bos_token_id = v;
       else if (key == "tokenizer.ggml.eos_token_id") cfg_.eos_token_id = v;
       else if (key == "tokenizer.ggml.padding_token_id") cfg_.pad_token_id = v;
     } else if (vt == 6) { // float32
       float v = 0.0f;
       if (!read_le(f, v)) { error = "truncated_kv_f32"; return false; }
-      if (key == "qwen3.rope.freq_base") cfg_.rope_freq_base = v;
-      else if (key == "qwen3.attention.layer_norm_rms_epsilon") cfg_.rms_eps = v;
+      if (key == "qwen3.rope.freq_base" || key == "qwen3vl.rope.freq_base") cfg_.rope_freq_base = v;
+      else if (key == "qwen3.attention.layer_norm_rms_epsilon" || key == "qwen3vl.attention.layer_norm_rms_epsilon") cfg_.rms_eps = v;
     } else {
       const uint64_t sz = scalar_type_size(vt);
       if (sz == 0 || !skip_bytes(sz)) { error = "unsupported_kv_type"; return false; }

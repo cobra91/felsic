@@ -4,6 +4,7 @@
 
 #include "felsic/video/h3_config.hpp"
 #include "felsic/video/h3_postprocess.hpp"
+#include "felsic/video/h3_qwen3vl_runner.hpp"
 #include "felsic/video/h3_vae.hpp"
 #include "felsic/video/h3_vae_decoder.hpp"
 
@@ -244,6 +245,44 @@ int main() {
       }
       std::cout << "[PASS] h3_loader_test local H3 Video DiT audited (arch=" << a.architecture
                 << " tensors=" << a.tensor_count << " blocks=" << a.block_count << ")\n";
+    }
+  }
+  if (const char* env_te = std::getenv("FELSIC_H3_TE_PATH")) {
+    if (env_te[0] != '\0' && std::filesystem::exists(env_te, ec) && !ec) {
+      felsic::image::Qwen3TextEncoderLoader te_loader;
+      std::string terr;
+      if (!te_loader.load_gguf(env_te, terr)) {
+        std::cerr << "FAIL Qwen3-VL-32B load_gguf: " << terr << "\n";
+        return 1;
+      }
+      const auto ids = te_loader.encode("A cozy cabin in snowy mountains at sunset.");
+      if (ids.empty()) {
+        std::cerr << "FAIL Qwen3-VL-32B encode returned empty token list\n";
+        return 1;
+      }
+      std::cout << "[PASS] h3_qwen3vl loaded (blocks=" << te_loader.config().block_count
+                << " emb=" << te_loader.config().embedding_length
+                << " tokens=" << ids.size() << ")\n";
+#ifdef FELSIC_KERNELS_CUDA
+      std::vector<float> hidden;
+      felsic::video::H3Qwen3VlRunner runner(te_loader);
+      if (!runner.encode_conditioning_f32(ids, hidden, terr, 0) ||
+          hidden.size() != ids.size() * te_loader.config().embedding_length) {
+        std::cerr << "FAIL Qwen3-VL-32B GPU encode: " << terr << "\n";
+        return 1;
+      }
+      float max_abs = 0.0f;
+      for (float v : hidden) {
+        if (!std::isfinite(v)) {
+          std::cerr << "FAIL non-finite hidden state in Qwen3-VL-32B\n";
+          return 1;
+        }
+        const float a = std::fabs(v);
+        if (a > max_abs) max_abs = a;
+      }
+      std::cout << "[PASS] h3_qwen3vl 50-layer GPU encode (out=" << hidden.size()
+                << ", max_abs=" << max_abs << ")\n";
+#endif
     }
   }
   return 0;
