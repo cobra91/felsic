@@ -5,10 +5,12 @@
 #include "felsic_kernels/omni_full_attn.hpp"
 #include "felsic_kernels/omni_gdn.hpp"
 #include "felsic_kernels/omni_ops.hpp"
+#include "felsic_kernels/omni_qwen4_ops.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -31,8 +33,15 @@ namespace {
     }                                                                                       \
   } while (0)
 
+bool g_verify_only = false;
+
 template <typename Fn>
 float measure_median_ms(Fn&& fn, int warmup = 10, int iters = 100) {
+  if (g_verify_only) {
+    fn();
+    cudaDeviceSynchronize();
+    return 0.001f;
+  }
   for (int i = 0; i < warmup; ++i) fn();
   cudaDeviceSynchronize();
 
@@ -1186,6 +1195,248 @@ int run_on_device(int dev_idx) {
                 << max_unalign_err << " | " << (unalign_ok ? "PASS" : "FAIL") << "\n";
       if (!unalign_ok) return 1;
     }
+
+    // 10e. Qwen4 zero-stack RoPE + GQA decode parity (host pos + device d_pos, 16Q/2KV, D=256, R=64)
+    {
+      constexpr uint32_t kHq = 16u, kHkv = 2u, kD = 256u, kMaxSeq = 16u, kPos = 5u;
+      constexpr float kTheta = 10000000.0f, kEps = 1e-6f;
+      std::vector<float> h_qgate(kHq * 2u * kD), h_k(kHkv * kD), h_v(kHkv * kD);
+      std::vector<float> h_qn(kD), h_kn(kD);
+      std::vector<float> h_kc_init(kMaxSeq * kHkv * kD), h_vc_init(kMaxSeq * kHkv * kD);
+      for (auto& v : h_qgate) v = small_dist(rng);
+      for (auto& v : h_k) v = small_dist(rng);
+      for (auto& v : h_v) v = small_dist(rng);
+      for (auto& v : h_qn) v = 0.7f + small_dist(rng);
+      for (auto& v : h_kn) v = 0.7f + small_dist(rng);
+      for (auto& v : h_kc_init) v = small_dist(rng);
+      for (auto& v : h_vc_init) v = small_dist(rng);
+
+      // CPU FP64-accumulated golden oracle for qwen4_attn_step at pos=5
+      std::vector<float> h_kc_ref = h_kc_init, h_vc_ref = h_vc_init, h_out_ref(kHq * kD, 0.0f);
+      std::vector<double> invf(32);
+      for (uint32_t j = 0; j < 32u; ++j) {
+        invf[j] = std::pow(static_cast<double>(kTheta), -2.0 * static_cast<double>(j) / 64.0);
+      }
+      for (uint32_t kh = 0; kh < kHkv; ++kh) {
+        double ss = 0.0;
+        for (uint32_t d = 0; d < kD; ++d) ss += static_cast<double>(h_k[kh * kD + d]) * h_k[kh * kD + d];
+        const float inv = 1.0f / std::sqrt(static_cast<float>(ss / kD) + kEps);
+        std::vector<float> knorm(kD);
+        for (uint32_t d = 0; d < kD; ++d) knorm[d] = h_k[kh * kD + d] * inv * h_kn[d];
+        const size_t dst = static_cast<size_t>(kPos) * kHkv * kD + kh * kD;
+        for (uint32_t d = 0; d < kD; ++d) {
+          h_kc_ref[dst + d] = knorm[d];
+          h_vc_ref[dst + d] = h_v[kh * kD + d];
+        }
+        for (uint32_t i = 0; i < 32u; ++i) {
+          const double ang = static_cast<double>(kPos) * invf[i];
+          const float c = static_cast<float>(std::cos(ang)), s = static_cast<float>(std::sin(ang));
+          h_kc_ref[dst + i] = knorm[i] * c - knorm[i + 32u] * s;
+          h_kc_ref[dst + i + 32u] = knorm[i] * s + knorm[i + 32u] * c;
+        }
+      }
+      for (uint32_t qh = 0; qh < kHq; ++qh) {
+        const uint32_t kh = qh / 8u;
+        const float* hb = h_qgate.data() + static_cast<size_t>(qh) * 512u;
+        double ss = 0.0;
+        for (uint32_t d = 0; d < kD; ++d) ss += static_cast<double>(hb[d]) * hb[d];
+        const float inv = 1.0f / std::sqrt(static_cast<float>(ss / kD) + kEps);
+        std::vector<float> qn(kD), qr(kD);
+        for (uint32_t d = 0; d < kD; ++d) qn[d] = qr[d] = hb[d] * inv * h_qn[d];
+        for (uint32_t i = 0; i < 32u; ++i) {
+          const double ang = static_cast<double>(kPos) * invf[i];
+          const float c = static_cast<float>(std::cos(ang)), s = static_cast<float>(std::sin(ang));
+          qr[i] = qn[i] * c - qn[i + 32u] * s;
+          qr[i + 32u] = qn[i] * s + qn[i + 32u] * c;
+        }
+        std::vector<double> sc(kPos + 1u);
+        double max_s = -1e300;
+        for (uint32_t t = 0; t <= kPos; ++t) {
+          double dot = 0.0;
+          const size_t base = static_cast<size_t>(t) * 512u + kh * kD;
+          for (uint32_t d = 0; d < kD; ++d) dot += static_cast<double>(qr[d]) * h_kc_ref[base + d];
+          sc[t] = dot * 0.0625;
+          if (sc[t] > max_s) max_s = sc[t];
+        }
+        double sum_e = 0.0;
+        for (uint32_t t = 0; t <= kPos; ++t) { sc[t] = std::exp(sc[t] - max_s); sum_e += sc[t]; }
+        for (uint32_t d = 0; d < kD; ++d) {
+          double acc = 0.0;
+          for (uint32_t t = 0; t <= kPos; ++t) acc += (sc[t] / sum_e) * h_vc_ref[static_cast<size_t>(t) * 512u + kh * kD + d];
+          const float g = 1.0f / (1.0f + std::exp(-hb[kD + d]));
+          h_out_ref[qh * kD + d] = static_cast<float>(acc) * g;
+        }
+      }
+
+      float *dqg = nullptr, *dk = nullptr, *dv = nullptr, *dqn = nullptr, *dkn = nullptr;
+      float *dkc = nullptr, *dvc = nullptr, *dout = nullptr;
+      uint32_t* dpos = nullptr;
+      CUDA_CHECK(cudaMalloc(&dqg, h_qgate.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dk, h_k.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dv, h_v.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dqn, kD * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dkn, kD * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dkc, h_kc_init.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dvc, h_vc_init.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dout, h_out_ref.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dpos, sizeof(uint32_t)));
+      CUDA_CHECK(cudaMemcpy(dqg, h_qgate.data(), h_qgate.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dk, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dv, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dqn, h_qn.data(), kD * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dkn, h_kn.data(), kD * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dkc, h_kc_init.data(), h_kc_init.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dvc, h_vc_init.data(), h_vc_init.size() * sizeof(float), cudaMemcpyHostToDevice));
+      const uint32_t h_pos = kPos;
+      CUDA_CHECK(cudaMemcpy(dpos, &h_pos, sizeof(uint32_t), cudaMemcpyHostToDevice));
+
+      std::vector<float> h_out_host(kHq * kD), h_out_dpos(kHq * kD), h_kc_pos(kHkv * kD);
+      const int rc_h = felsic::kernels::launch_qwen4_attn_step_f32(
+          dqg, dk, dv, dqn, dkn, dkc, dvc, dout, kPos, kMaxSeq, kTheta, kEps);
+      CUDA_CHECK(cudaMemcpy(h_out_host.data(), dout, h_out_host.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      CUDA_CHECK(cudaMemcpy(h_kc_pos.data(), dkc + static_cast<size_t>(kPos) * kHkv * kD,
+                            h_kc_pos.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      CUDA_CHECK(cudaMemcpy(dkc, h_kc_init.data(), h_kc_init.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dvc, h_vc_init.data(), h_vc_init.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemset(dout, 0, h_out_ref.size() * sizeof(float)));
+      const int rc_d = felsic::kernels::launch_qwen4_attn_step_dpos_f32(
+          dqg, dk, dv, dqn, dkn, dkc, dvc, dout, dpos, kMaxSeq, kTheta, kEps);
+      CUDA_CHECK(cudaMemcpy(h_out_dpos.data(), dout, h_out_dpos.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+      std::vector<float> h_kc_pos_ref(
+          h_kc_ref.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(kPos) * kHkv * kD),
+          h_kc_ref.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(kPos + 1u) * kHkv * kD));
+      const float q4_err = (std::max)({max_abs_diff(h_out_host, h_out_ref),
+                                       max_abs_diff(h_out_dpos, h_out_ref),
+                                       max_abs_diff(h_kc_pos, h_kc_pos_ref)});
+      cudaFree(dqg); cudaFree(dk); cudaFree(dv); cudaFree(dqn); cudaFree(dkn);
+      cudaFree(dkc); cudaFree(dvc); cudaFree(dout); cudaFree(dpos);
+      std::cout << "  [Edge: Qwen4 Attn+dpos 0-stack] max_err=" << std::scientific << std::setprecision(2)
+                << q4_err << " | " << ((rc_h == 0 && rc_d == 0 && q4_err <= 1e-4f) ? "PASS" : "FAIL") << "\n";
+      if (rc_h != 0 || rc_d != 0 || q4_err > 1e-4f) return 1;
+    }
+
+    // 10f. Tiled Conv1D Prefill non-multiple-of-8 tail (T=19, C=259) + in-place alias fallback
+    {
+      constexpr uint32_t tT = 19u, tC = 259u, tK = 4u;
+      std::vector<float> tx(tT * tC), tst(tC * tK), tw(tC * tK), tb(tC), ty_ref(tT * tC), ty_gpu(tT * tC), tst_gpu(tC * tK);
+      for (auto& v : tx) v = small_dist(rng);
+      for (auto& v : tst) v = small_dist(rng);
+      for (auto& v : tw) v = small_dist(rng);
+      for (auto& v : tb) v = small_dist(rng);
+      std::vector<float> tst_ref = tst;
+      felsic::kernels::gdn_causal_conv1d_silu_prefill_ref_f32(
+          tx.data(), tst_ref.data(), tw.data(), tb.data(), ty_ref.data(), tT, tC, tK);
+      float *dtx = nullptr, *dtst = nullptr, *dtw = nullptr, *dtb = nullptr, *dty = nullptr;
+      CUDA_CHECK(cudaMalloc(&dtx, tx.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dtst, tst.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dtw, tw.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dtb, tb.size() * sizeof(float)));
+      CUDA_CHECK(cudaMalloc(&dty, ty_gpu.size() * sizeof(float)));
+      CUDA_CHECK(cudaMemcpy(dtx, tx.data(), tx.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dtst, tst.data(), tst.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dtw, tw.data(), tw.size() * sizeof(float), cudaMemcpyHostToDevice));
+      CUDA_CHECK(cudaMemcpy(dtb, tb.data(), tb.size() * sizeof(float), cudaMemcpyHostToDevice));
+      const int rc_t = felsic::kernels::launch_gdn_causal_conv1d_silu_prefill_f32(
+          dtx, dtst, dtw, dtb, dty, tT, tC, tK);
+      CUDA_CHECK(cudaMemcpy(ty_gpu.data(), dty, ty_gpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      CUDA_CHECK(cudaMemcpy(tst_gpu.data(), dtst, tst_gpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      float err_t = (std::max)(max_abs_diff(ty_gpu, ty_ref), max_abs_diff(tst_gpu, tst_ref));
+      // Also verify in-place d_x == d_y fallback!
+      CUDA_CHECK(cudaMemcpy(dtst, tst.data(), tst.size() * sizeof(float), cudaMemcpyHostToDevice));
+      const int rc_ip = felsic::kernels::launch_gdn_causal_conv1d_silu_prefill_f32(
+          dtx, dtst, dtw, dtb, dtx, tT, tC, tK);
+      CUDA_CHECK(cudaMemcpy(ty_gpu.data(), dtx, ty_gpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      CUDA_CHECK(cudaMemcpy(tst_gpu.data(), dtst, tst_gpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      err_t = (std::max)({err_t, max_abs_diff(ty_gpu, ty_ref), max_abs_diff(tst_gpu, tst_ref)});
+      cudaFree(dtx); cudaFree(dtst); cudaFree(dtw); cudaFree(dtb); cudaFree(dty);
+      std::cout << "  [Edge: Conv1D Tiled+Alias T=19] max_err=" << std::scientific << std::setprecision(2)
+                << err_t << " | " << ((rc_t == 0 && rc_ip == 0 && err_t <= 1e-5f) ? "PASS" : "FAIL") << "\n";
+      if (rc_t != 0 || rc_ip != 0 || err_t > 1e-5f) return 1;
+    }
+
+    // 10g. RMSNorm (<1> dim=512, <4> dim=3072 in-place, generic odd dim=131), SwiGLU unaligned +1f,
+    //      MoE top_k=40 (>32 non-SMEM), ties & all -inf guard
+    {
+      float edge_err = 0.0f;
+      bool edge_ok = true;
+      for (uint32_t rdim : {512u, 3072u, 131u}) {
+        const uint32_t rrows = 7u;
+        std::vector<float> rx(rrows * rdim), rw(rdim), rref(rrows * rdim), rgpu(rrows * rdim);
+        for (auto& v : rx) v = 2.5f + dist(rng);
+        for (auto& v : rw) v = 1.0f + small_dist(rng);
+        felsic::kernels::rmsnorm_ref_f32(rx.data(), rw.data(), rref.data(), rrows, rdim, 1e-6f);
+        float *drx = nullptr, *drw = nullptr;
+        CUDA_CHECK(cudaMalloc(&drx, rx.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&drw, rw.size() * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(drx, rx.data(), rx.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(drw, rw.data(), rw.size() * sizeof(float), cudaMemcpyHostToDevice));
+        // Test in-place (d_x == d_y) on all three RMSNorm paths!
+        const int rc_r = felsic::kernels::launch_rmsnorm_f32(drx, drw, drx, rrows, rdim, 1e-6f);
+        CUDA_CHECK(cudaMemcpy(rgpu.data(), drx, rgpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        cudaFree(drx); cudaFree(drw);
+        const float e = max_abs_diff(rgpu, rref);
+        edge_err = (std::max)(edge_err, e);
+        if (rc_r != 0 || e > 1e-5f) edge_ok = false;
+      }
+
+      // SwiGLU unaligned (+1 float) fallback
+      {
+        const uint64_t sn = 1031ULL;
+        std::vector<float> sg(sn + 1ULL), su(sn + 1ULL), sy_ref(sn), sy_gpu(sn);
+        for (auto& v : sg) v = dist(rng);
+        for (auto& v : su) v = dist(rng);
+        felsic::kernels::swiglu_ref_f32(sg.data() + 1, su.data() + 1, sy_ref.data(), sn);
+        float *dsg = nullptr, *dsu = nullptr, *dsy = nullptr;
+        CUDA_CHECK(cudaMalloc(&dsg, sg.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&dsu, su.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&dsy, (sn + 1ULL) * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(dsg, sg.data(), sg.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dsu, su.data(), su.size() * sizeof(float), cudaMemcpyHostToDevice));
+        const int rc_s = felsic::kernels::launch_swiglu_f32(dsg + 1, dsu + 1, dsy + 1, sn);
+        CUDA_CHECK(cudaMemcpy(sy_gpu.data(), dsy + 1, sn * sizeof(float), cudaMemcpyDeviceToHost));
+        cudaFree(dsg); cudaFree(dsu); cudaFree(dsy);
+        const float e = max_abs_diff(sy_gpu, sy_ref);
+        edge_err = (std::max)(edge_err, e);
+        if (rc_s != 0 || e > 1e-5f) edge_ok = false;
+      }
+
+      // MoE top_k=40 (>32), num_experts=64 (<256), ties, and all -inf safety
+      {
+        const uint32_t mT = 3u, mE = 64u, mK = 40u;
+        std::vector<float> mlg(mT * mE, 0.0f);
+        for (uint32_t e = 0; e < mE; ++e) mlg[e] = dist(rng);                      // tok 0: random
+        for (uint32_t e = 0; e < mE; ++e) mlg[mE + e] = (e % 3u == 0u) ? 2.0f : -1.0f; // tok 1: exact ties
+        for (uint32_t e = 0; e < mE; ++e) mlg[2u * mE + e] = -std::numeric_limits<float>::infinity(); // tok 2: all -inf
+        std::vector<int32_t> mi_ref(2u * mK), mi_gpu(mT * mK);
+        std::vector<float> mw_ref(2u * mK), mw_gpu(mT * mK);
+        felsic::kernels::moe_topk_softmax_ref_f32(mlg.data(), 2u, mE, mK, mi_ref.data(), mw_ref.data());
+        float *dmlg = nullptr, *dmw = nullptr;
+        int32_t* dmi = nullptr;
+        CUDA_CHECK(cudaMalloc(&dmlg, mlg.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&dmi, mi_gpu.size() * sizeof(int32_t)));
+        CUDA_CHECK(cudaMalloc(&dmw, mw_gpu.size() * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(dmlg, mlg.data(), mlg.size() * sizeof(float), cudaMemcpyHostToDevice));
+        const int rc_m = felsic::kernels::launch_moe_topk_softmax_f32(dmlg, mT, mE, mK, dmi, dmw);
+        CUDA_CHECK(cudaMemcpy(mi_gpu.data(), dmi, mi_gpu.size() * sizeof(int32_t), cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(mw_gpu.data(), dmw, mw_gpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        cudaFree(dmlg); cudaFree(dmi); cudaFree(dmw);
+        if (rc_m != 0) edge_ok = false;
+        for (uint32_t i = 0; i < 2u * mK; ++i) {
+          if (mi_gpu[i] != mi_ref[i]) edge_ok = false;
+          edge_err = (std::max)(edge_err, std::fabs(mw_gpu[i] - mw_ref[i]));
+        }
+        // tok 2 (all -inf): distinct valid indices [0..mK-1], non-negative finite weights (no -2.0f leak!)
+        for (uint32_t k = 0; k < mK; ++k) {
+          const int32_t idx = mi_gpu[2u * mK + k];
+          const float w = mw_gpu[2u * mK + k];
+          if (idx != static_cast<int32_t>(k) || !std::isfinite(w) || w < 0.0f) edge_ok = false;
+        }
+      }
+      std::cout << "  [Edge: RMS3K+SwiUnal+MoE40/Inf] max_err=" << std::scientific << std::setprecision(2)
+                << edge_err << " | " << ((edge_ok && edge_err <= 1e-5f) ? "PASS" : "FAIL") << "\n";
+      if (!edge_ok || edge_err > 1e-5f) return 1;
+    }
   }
 
   return 0;
@@ -1194,7 +1445,10 @@ int run_on_device(int dev_idx) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--verify-only") == 0) g_verify_only = true;
+  }
 #ifndef FELSIC_KERNELS_CUDA
   std::cout << "[SKIP] Built without FELSIC_ENABLE_CUDA.\n";
   return 0;
