@@ -2622,6 +2622,14 @@ function bindEvents() {
       if (ob) ob.style.display = 'inline-flex';
     }
   }
+  document.addEventListener('click', (e) => {
+    if (window.innerWidth > 768) return;
+    const sb = document.getElementById('sidebar');
+    if (!sb || sb.classList.contains('collapsed')) return;
+    const ob = document.getElementById('openSbBtn');
+    if (sb.contains(e.target) || (ob && ob.contains(e.target))) return;
+    toggleSidebar();
+  });
 }
 
 bindEvents();
