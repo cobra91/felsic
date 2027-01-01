@@ -829,12 +829,17 @@ struct Agnes31Runner::Impl {
       } else {
         launch_hc_norm_streams_f32(S.d_H, ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
       }
-      dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
-                    S.d_N, S.d_down_out, 260u, 8192u, st);
-      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
-      dispatch_gemv(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr,
-                    S.d_low, S.d_up_out, 8192u, 256u, st);
-      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      if (ly.hc_attn_down_inject.type == 8u && ly.hc_attn_up.type == 8u) {
+        launch_qwen4_hc_down_low_inject_q8_f32(ly.hc_attn_down_inject.d_ptr, S.d_N, S.d_low, S.d_inject, 256u, 4u, 8192u, st);
+        launch_qwen4_hc_up_mix_q8_f32(ly.hc_attn_up.d_ptr, S.d_low, S.d_N, S.d_x, 4u, 2048u, 256u, st);
+      } else {
+        dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
+                      S.d_N, S.d_down_out, 260u, 8192u, st);
+        launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+        dispatch_gemv(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr,
+                      S.d_low, S.d_up_out, 8192u, 256u, st);
+        launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      }
 
       if (ly.linear) {
         dispatch_gemv(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
@@ -863,12 +868,17 @@ struct Agnes31Runner::Impl {
       // Fused inject_add (attn output) + FFN per-stream RMSNorm (saves 1 launch & H round-trip)
       launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr,
                                         ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
-      dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
-                    S.d_N, S.d_down_out, 260u, 8192u, st);
-      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
-      dispatch_gemv(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr,
-                    S.d_low, S.d_up_out, 8192u, 256u, st);
-      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      if (ly.hc_ffn_down_inject.type == 8u && ly.hc_ffn_up.type == 8u) {
+        launch_qwen4_hc_down_low_inject_q8_f32(ly.hc_ffn_down_inject.d_ptr, S.d_N, S.d_low, S.d_inject, 256u, 4u, 8192u, st);
+        launch_qwen4_hc_up_mix_q8_f32(ly.hc_ffn_up.d_ptr, S.d_low, S.d_N, S.d_x, 4u, 2048u, 256u, st);
+      } else {
+        dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
+                      S.d_N, S.d_down_out, 260u, 8192u, st);
+        launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+        dispatch_gemv(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr,
+                      S.d_low, S.d_up_out, 8192u, 256u, st);
+        launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      }
 
       // Fused MoE front: router + shexp_gate_inp(sigmoid) + shexp_gate + shexp_up in ONE launch!
       if (ly.router.type == 0u && ly.shexp_gate_inp.type == 0u &&
@@ -937,12 +947,17 @@ struct Agnes31Runner::Impl {
       } else {
         launch_hc_norm_streams_f32(S.d_H, output_hc_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
       }
-      dispatch_gemv(output_hc_down.type, output_hc_down.d_ptr,
-                    S.d_N, S.d_down_out, 256u, 8192u, st);
-      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, nullptr, 256u, 4u, st);
-      dispatch_gemv(output_hc_up.type, output_hc_up.d_ptr,
-                    S.d_low, S.d_up_out, 8192u, 256u, st);
-      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      if (output_hc_down.type == 8u && output_hc_up.type == 8u) {
+        launch_qwen4_hc_down_low_inject_q8_f32(output_hc_down.d_ptr, S.d_N, S.d_low, nullptr, 256u, 4u, 8192u, st);
+        launch_qwen4_hc_up_mix_q8_f32(output_hc_up.d_ptr, S.d_low, S.d_N, S.d_x, 4u, 2048u, 256u, st);
+      } else {
+        dispatch_gemv(output_hc_down.type, output_hc_down.d_ptr,
+                      S.d_N, S.d_down_out, 256u, 8192u, st);
+        launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, nullptr, 256u, 4u, st);
+        dispatch_gemv(output_hc_up.type, output_hc_up.d_ptr,
+                      S.d_low, S.d_up_out, 8192u, 256u, st);
+        launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      }
       dispatch_gemv(output_weight.type, output_weight.d_ptr,
                     S.d_x, d_logits, output_weight.rows, output_weight.cols, st);
       launch_argmax_f32(d_logits, output_weight.rows, d_argmax, st, d_argmax_vals, d_argmax_idxs, 128u);
@@ -1158,12 +1173,17 @@ struct Agnes31Runner::Impl {
 
       // --- Attention HC read ---
       launch_hc_norm_streams_f32(S.d_H, ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
-      dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
-                    S.d_N, S.d_down_out, 260u, 8192u, st);
-      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
-      dispatch_gemv(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr,
-                    S.d_low, S.d_up_out, 8192u, 256u, st);
-      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      if (ly.hc_attn_down_inject.type == 8u && ly.hc_attn_up.type == 8u) {
+        launch_qwen4_hc_down_low_inject_q8_f32(ly.hc_attn_down_inject.d_ptr, S.d_N, S.d_low, S.d_inject, 256u, 4u, 8192u, st);
+        launch_qwen4_hc_up_mix_q8_f32(ly.hc_attn_up.d_ptr, S.d_low, S.d_N, S.d_x, 4u, 2048u, 256u, st);
+      } else {
+        dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
+                      S.d_N, S.d_down_out, 260u, 8192u, st);
+        launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+        dispatch_gemv(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr,
+                      S.d_low, S.d_up_out, 8192u, 256u, st);
+        launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      }
 
       // --- Attention / GDN block ---
       if (ly.linear) {
@@ -1193,12 +1213,17 @@ struct Agnes31Runner::Impl {
       // Inject attention output + FFN per-stream RMSNorm (fused!)
       launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr,
                                         ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
-      dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
-                    S.d_N, S.d_down_out, 260u, 8192u, st);
-      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
-      dispatch_gemv(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr,
-                    S.d_low, S.d_up_out, 8192u, 256u, st);
-      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      if (ly.hc_ffn_down_inject.type == 8u && ly.hc_ffn_up.type == 8u) {
+        launch_qwen4_hc_down_low_inject_q8_f32(ly.hc_ffn_down_inject.d_ptr, S.d_N, S.d_low, S.d_inject, 256u, 4u, 8192u, st);
+        launch_qwen4_hc_up_mix_q8_f32(ly.hc_ffn_up.d_ptr, S.d_low, S.d_N, S.d_x, 4u, 2048u, 256u, st);
+      } else {
+        dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
+                      S.d_N, S.d_down_out, 260u, 8192u, st);
+        launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+        dispatch_gemv(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr,
+                      S.d_low, S.d_up_out, 8192u, 256u, st);
+        launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
+      }
 
       // Fused MoE front + topk_softmax
       if (ly.router.type == 0u && ly.shexp_gate_inp.type == 0u &&

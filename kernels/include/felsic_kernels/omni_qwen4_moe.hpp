@@ -131,6 +131,26 @@ int launch_hc_inject_add_and_norm_f32(float* d_H,
                                       float eps = 1e-6f,
                                       void* stream = nullptr) noexcept;
 
+// Fused HC down projection (Q8_0, Q8_1 __dp4a) + SiLU low / 2*sigmoid inject epilogue.
+int launch_qwen4_hc_down_low_inject_q8_f32(const uint8_t* d_w_q8,
+                                           const float* d_N,
+                                           float* d_low,
+                                           float* d_inject,
+                                           uint32_t rank,
+                                           uint32_t streams,
+                                           uint32_t cols,
+                                           void* stream = nullptr) noexcept;
+
+// Fused HC up projection (Q8_0, Q8_1 __dp4a) + 4-stream sigmoid mix epilogue (eliminates up_out round-trip).
+int launch_qwen4_hc_up_mix_q8_f32(const uint8_t* d_w_q8,
+                                  const float* d_low,
+                                  const float* d_N,
+                                  float* d_x,
+                                  uint32_t streams,
+                                  uint32_t dim,
+                                  uint32_t rank,
+                                  void* stream = nullptr) noexcept;
+
 #endif
 
 } // namespace felsic::kernels

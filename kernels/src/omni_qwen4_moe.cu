@@ -1144,6 +1144,103 @@ int launch_qwen4_shexp_swiglu_down_f32(const uint8_t* d_shexp_down_q8,
   return static_cast<int>(cudaGetLastError());
 }
 
+// Fused HC down projection (Q8_0, Q8_1 __dp4a) + SiLU(0.25*v) low / 2*sigmoid(0.25*v) inject.
+template <int kWarpsPerBlock>
+__global__ void qwen4_hc_down_low_inject_q8_kernel(const uint8_t* __restrict__ w,
+                                                   const float* __restrict__ x,
+                                                   float* __restrict__ low,
+                                                   float* __restrict__ inject,
+                                                   uint32_t rank,
+                                                   uint32_t total_rows,
+                                                   uint32_t cols) {
+  extern __shared__ uint8_t s_raw[];
+  int8_t* s_xq = reinterpret_cast<int8_t*>(s_raw);
+  float* s_xs = reinterpret_cast<float*>(s_raw + ((cols + 15u) & ~15u));
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t ngroups = cols >> 5;
+
+  for (uint32_t g = warp; g < ngroups; g += kWarpsPerBlock) {
+    const float v = x[g * 32u + lane];
+    float amax = fabsf(v);
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, off));
+    }
+    const float d = amax / 127.0f;
+    const float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    s_xq[g * 32u + lane] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv_d))));
+    if (lane == 0) s_xs[g] = d;
+  }
+  __syncthreads();
+
+  const uint64_t rb = static_cast<uint64_t>(ngroups) * 34u;
+  const uint32_t r0 = blockIdx.x * (kWarpsPerBlock * 2u) + warp * 2u;
+#pragma unroll
+  for (uint32_t rr = 0; rr < 2u; ++rr) {
+    const uint32_t r = r0 + rr;
+    if (r >= total_rows) break;
+    const float v = dot_q8_0_row_q8_dp4a(w + static_cast<size_t>(r) * rb, s_xq, s_xs, cols, lane);
+    if (lane == 0) {
+      const float sv = v * 0.25f;
+      if (r < rank) {
+        low[r] = silu_d(sv);
+      } else if (inject != nullptr) {
+        inject[r - rank] = 2.0f / (1.0f + __expf(-sv));
+      }
+    }
+  }
+}
+
+// Fused HC up projection (Q8_0, Q8_1 __dp4a) + multi-stream sigmoid mix.
+// 1 warp computes all `streams` rows for one output dim d (reuses s_xq/s_xs across all streams!).
+template <int kWarpsPerBlock>
+__global__ void qwen4_hc_up_mix_q8_kernel(const uint8_t* __restrict__ w,
+                                          const float* __restrict__ low,
+                                          const float* __restrict__ N,
+                                          float* __restrict__ x,
+                                          uint32_t streams,
+                                          uint32_t dim,
+                                          uint32_t rank) {
+  extern __shared__ uint8_t s_raw[];
+  int8_t* s_xq = reinterpret_cast<int8_t*>(s_raw);
+  float* s_xs = reinterpret_cast<float*>(s_raw + ((rank + 15u) & ~15u));
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t ngroups = rank >> 5;
+
+  for (uint32_t g = warp; g < ngroups; g += kWarpsPerBlock) {
+    const float v = low[g * 32u + lane];
+    float amax = fabsf(v);
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, off));
+    }
+    const float d = amax / 127.0f;
+    const float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    s_xq[g * 32u + lane] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv_d))));
+    if (lane == 0) s_xs[g] = d;
+  }
+  __syncthreads();
+
+  const uint32_t d = blockIdx.x * kWarpsPerBlock + warp;
+  if (d >= dim) return;
+  const uint64_t rb = static_cast<uint64_t>(ngroups) * 34u;
+  float acc = 0.0f;
+  for (uint32_t s = 0; s < streams; ++s) {
+    const uint32_t row = s * dim + d;
+    const float v = dot_q8_0_row_q8_dp4a(w + static_cast<size_t>(row) * rb, s_xq, s_xs, rank, lane);
+    if (lane == 0) {
+      acc = fmaf(1.0f / (1.0f + __expf(-v)), N[row], acc);
+    }
+  }
+  if (lane == 0) {
+    x[d] = acc / static_cast<float>(streams);
+  }
+}
+
 int launch_hc_inject_add_and_norm_f32(float* d_H,
                                       const float* d_inject,
                                       const float* d_y,
@@ -1160,6 +1257,53 @@ int launch_hc_inject_add_and_norm_f32(float* d_H,
   }
   hc_inject_add_and_norm_kernel<<<streams, 256, 0, static_cast<cudaStream_t>(stream)>>>(
       d_H, d_inject, d_y, d_y2, d_y2_gate, d_norm_w, d_N, dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_hc_down_low_inject_q8_f32(const uint8_t* d_w_q8,
+                                           const float* d_N,
+                                           float* d_low,
+                                           float* d_inject,
+                                           uint32_t rank,
+                                           uint32_t streams,
+                                           uint32_t cols,
+                                           void* stream) noexcept {
+  if (!d_w_q8 || !d_N || !d_low || rank == 0 || cols == 0 || (cols % 32u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_w_q8) & 1u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t total_rows = rank + (d_inject ? streams : 0u);
+  const size_t smem = static_cast<size_t>((cols + 15u) & ~15u) +
+                      static_cast<size_t>(cols >> 5) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  constexpr int kWarps = 8;
+  const dim3 grid((total_rows + (kWarps * 2u) - 1u) / (kWarps * 2u));
+  const dim3 block(kWarps * 32u);
+  qwen4_hc_down_low_inject_q8_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      d_w_q8, d_N, d_low, d_inject, rank, total_rows, cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_hc_up_mix_q8_f32(const uint8_t* d_w_q8,
+                                  const float* d_low,
+                                  const float* d_N,
+                                  float* d_x,
+                                  uint32_t streams,
+                                  uint32_t dim,
+                                  uint32_t rank,
+                                  void* stream) noexcept {
+  if (!d_w_q8 || !d_low || !d_N || !d_x || streams == 0 || dim == 0 || rank == 0 ||
+      (rank % 32u) != 0 || (reinterpret_cast<uintptr_t>(d_w_q8) & 1u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const size_t smem = static_cast<size_t>((rank + 15u) & ~15u) +
+                      static_cast<size_t>(rank >> 5) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  constexpr int kWarps = 8;
+  const dim3 grid((dim + kWarps - 1u) / kWarps);
+  const dim3 block(kWarps * 32u);
+  qwen4_hc_up_mix_q8_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      d_w_q8, d_low, d_N, d_x, streams, dim, rank);
   return static_cast<int>(cudaGetLastError());
 }
 
