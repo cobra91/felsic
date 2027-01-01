@@ -65,24 +65,26 @@ __device__ __forceinline__ float dot_quant_row_smem(uint32_t ggml_type,
                                                     uint32_t lane) {
   float acc = 0.0f;
 
-  if (ggml_type == 8u) { // Q8_0 (32 weights / 34 B)
+  if (ggml_type == 8u) { // Q8_0 (32 weights / 34 B) — 2-byte aligned uint32 loads + __funnelshift_r!
     const uint32_t bpr = cols >> 5;
     const float4* x4 = reinterpret_cast<const float4*>(s_x);
     for (uint32_t b = lane; b < bpr; b += 32u) {
       const uint8_t* blk = row_ptr + static_cast<size_t>(b) * 34u;
-      uint16_t d_bits = 0;
-      d_bits = static_cast<uint16_t>(blk[0] | (static_cast<uint16_t>(blk[1]) << 8));
+      const uint16_t d_bits = *reinterpret_cast<const uint16_t*>(blk);
       const float s = fp16_to_f32_d(d_bits);
       const float back = -32896.0f * s;
-      const uint8_t* qs = blk + 2;
+      const uint32_t odd = reinterpret_cast<uintptr_t>(blk + 2) & 2u;
+      const uint32_t* p32 = reinterpret_cast<const uint32_t*>(blk + 2 - odd);
       float bacc = 0.0f;
 #pragma unroll
       for (int j = 0; j < 8; ++j) {
-        const uint8_t* qp = qs + j * 4;
-        const uint32_t q = static_cast<uint32_t>(qp[0]) |
-                           (static_cast<uint32_t>(qp[1]) << 8) |
-                           (static_cast<uint32_t>(qp[2]) << 16) |
-                           (static_cast<uint32_t>(qp[3]) << 24);
+        const uint32_t lo = p32[j];
+        const uint32_t hi = odd
+            ? ((j < 7 || b + 1u < bpr)
+                   ? p32[j + 1]
+                   : static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(blk + 32)))
+            : 0u;
+        const uint32_t q = odd ? __funnelshift_r(lo, hi, 16) : lo;
         bacc += q8_0_dot4_d(q, s, back, x4[b * 8u + j]);
       }
       acc += bacc;
@@ -267,7 +269,7 @@ __global__ void qwen4_grouped_moe_down_sum_kernel(uint32_t down_type,
   }
 }
 
-// Fast SMEM-cached Q8_0 GEMV (8 warps / block, 1 row / warp, x cached in SMEM, branchless __byte_perm decode).
+// Fast SMEM-cached Q8_0 GEMV (8 warps / block, 2 rows / warp = 16 rows / block, x in SMEM).
 template <int kWarpsPerBlock>
 __global__ void q8_0_gemv_fast_kernel(const uint8_t* __restrict__ w,
                                       const float* __restrict__ x,
@@ -288,11 +290,124 @@ __global__ void q8_0_gemv_fast_kernel(const uint8_t* __restrict__ w,
   }
   __syncthreads();
 
+  const uint64_t rb = static_cast<uint64_t>(cols >> 5) * 34u;
+  const uint32_t r0 = blockIdx.x * (kWarpsPerBlock * 2u) + warp * 2u;
+  if (r0 < rows) {
+    const float v0 = dot_quant_row_smem(8u, w + static_cast<size_t>(r0) * rb, s_x, cols, lane);
+    if (lane == 0) y[r0] = v0;
+  }
+  const uint32_t r1 = r0 + 1u;
+  if (r1 < rows) {
+    const float v1 = dot_quant_row_smem(8u, w + static_cast<size_t>(r1) * rb, s_x, cols, lane);
+    if (lane == 0) y[r1] = v1;
+  }
+}
+
+// Fast SMEM-cached BF16 GEMV (uint4 8-weight coalesced loads, branchless bit-shift decode).
+template <int kWarpsPerBlock>
+__global__ void bf16_gemv_fast_kernel(const uint16_t* __restrict__ w,
+                                      const float* __restrict__ x,
+                                      float* __restrict__ y,
+                                      uint32_t rows,
+                                      uint32_t cols) {
+  extern __shared__ float s_x[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t nthreads = kWarpsPerBlock * 32u;
+
+  const uint32_t c4 = cols >> 2;
+  const float4* x4 = reinterpret_cast<const float4*>(x);
+  float4* sx4 = reinterpret_cast<float4*>(s_x);
+  for (uint32_t i = tid; i < c4; i += nthreads) {
+    sx4[i] = x4[i];
+  }
+  __syncthreads();
+
   const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
   if (row >= rows) return;
-  const uint64_t rb = static_cast<uint64_t>(cols >> 5) * 34u;
-  const float v = dot_quant_row_smem(8u, w + static_cast<size_t>(row) * rb, s_x, cols, lane);
-  if (lane == 0) y[row] = v;
+
+  const uint4* w4 = reinterpret_cast<const uint4*>(w + static_cast<size_t>(row) * cols);
+  const uint32_t n8 = cols >> 3;
+  float acc = 0.0f;
+  for (uint32_t i = lane; i < n8; i += 32u) {
+    const uint4 v = w4[i];
+    const float4 a = sx4[i * 2u];
+    const float4 b = sx4[i * 2u + 1u];
+    acc = fmaf(__uint_as_float(v.x << 16), a.x, acc);
+    acc = fmaf(__uint_as_float(v.x & 0xFFFF0000u), a.y, acc);
+    acc = fmaf(__uint_as_float(v.y << 16), a.z, acc);
+    acc = fmaf(__uint_as_float(v.y & 0xFFFF0000u), a.w, acc);
+    acc = fmaf(__uint_as_float(v.z << 16), b.x, acc);
+    acc = fmaf(__uint_as_float(v.z & 0xFFFF0000u), b.y, acc);
+    acc = fmaf(__uint_as_float(v.w << 16), b.z, acc);
+    acc = fmaf(__uint_as_float(v.w & 0xFFFF0000u), b.w, acc);
+  }
+  acc = warp_sum_d(acc);
+  if (lane == 0) y[row] = acc;
+}
+
+// Fast SMEM-cached Q6_K GEMV (warp per row, x in SMEM — accelerates LM head [248320 x 2048]!).
+template <int kWarpsPerBlock>
+__global__ void q6k_gemv_fast_kernel(const BlockQ6K* __restrict__ w,
+                                     const float* __restrict__ x,
+                                     float* __restrict__ y,
+                                     uint32_t rows,
+                                     uint32_t cols) {
+  extern __shared__ float s_x[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t nthreads = kWarpsPerBlock * 32u;
+
+  const uint32_t c4 = cols >> 2;
+  const float4* x4 = reinterpret_cast<const float4*>(x);
+  float4* sx4 = reinterpret_cast<float4*>(s_x);
+  for (uint32_t i = tid; i < c4; i += nthreads) {
+    sx4[i] = x4[i];
+  }
+  __syncthreads();
+
+  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
+  if (row >= rows) return;
+
+  const uint32_t bpr = cols >> 8;
+  const BlockQ6K* row_ptr = w + static_cast<size_t>(row) * bpr;
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < bpr; ++b) {
+    const BlockQ6K* blk = row_ptr + b;
+    const float d = fp16_to_f32_d(blk->d);
+    const float* xb = s_x + b * 256u;
+    const uint32_t l = lane; // 0..31 (8 weights per lane: 2 halves * 4 offsets)
+    const uint32_t is = l >> 4; // 0 or 1
+    const uint8_t ql0 = blk->ql[l];
+    const uint8_t ql1 = blk->ql[l + 32u];
+    const uint8_t qh0 = blk->qh[l];
+    const int8_t q1 = static_cast<int8_t>((ql0 & 0x0Fu) | (((qh0 >> 0) & 3u) << 4)) - 32;
+    const int8_t q2 = static_cast<int8_t>((ql1 & 0x0Fu) | (((qh0 >> 2) & 3u) << 4)) - 32;
+    const int8_t q3 = static_cast<int8_t>((ql0 >> 4)    | (((qh0 >> 4) & 3u) << 4)) - 32;
+    const int8_t q4 = static_cast<int8_t>((ql1 >> 4)    | (((qh0 >> 6) & 3u) << 4)) - 32;
+    float bacc = 0.0f;
+    bacc = fmaf(static_cast<float>(blk->scales[is + 0]) * static_cast<float>(q1), xb[l + 0u], bacc);
+    bacc = fmaf(static_cast<float>(blk->scales[is + 2]) * static_cast<float>(q2), xb[l + 32u], bacc);
+    bacc = fmaf(static_cast<float>(blk->scales[is + 4]) * static_cast<float>(q3), xb[l + 64u], bacc);
+    bacc = fmaf(static_cast<float>(blk->scales[is + 6]) * static_cast<float>(q4), xb[l + 96u], bacc);
+
+    const uint8_t ql2 = blk->ql[l + 64u];
+    const uint8_t ql3 = blk->ql[l + 96u];
+    const uint8_t qh1 = blk->qh[l + 32u];
+    const int8_t q5 = static_cast<int8_t>((ql2 & 0x0Fu) | (((qh1 >> 0) & 3u) << 4)) - 32;
+    const int8_t q6 = static_cast<int8_t>((ql3 & 0x0Fu) | (((qh1 >> 2) & 3u) << 4)) - 32;
+    const int8_t q7 = static_cast<int8_t>((ql2 >> 4)    | (((qh1 >> 4) & 3u) << 4)) - 32;
+    const int8_t q8 = static_cast<int8_t>((ql3 >> 4)    | (((qh1 >> 6) & 3u) << 4)) - 32;
+    bacc = fmaf(static_cast<float>(blk->scales[is + 8])  * static_cast<float>(q5), xb[l + 128u], bacc);
+    bacc = fmaf(static_cast<float>(blk->scales[is + 10]) * static_cast<float>(q6), xb[l + 160u], bacc);
+    bacc = fmaf(static_cast<float>(blk->scales[is + 12]) * static_cast<float>(q7), xb[l + 192u], bacc);
+    bacc = fmaf(static_cast<float>(blk->scales[is + 14]) * static_cast<float>(q8), xb[l + 224u], bacc);
+    acc += d * bacc;
+  }
+  acc = warp_sum_d(acc);
+  if (lane == 0) y[row] = acc;
 }
 
 uint64_t moe_row_bytes(uint32_t ggml_type, uint32_t cols) noexcept {
@@ -377,7 +492,30 @@ int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               uint32_t rows,
                               uint32_t cols,
                               void* stream) noexcept {
-  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % 32u) != 0) {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % 32u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_x) & 15u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_w) & 1u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const size_t smem = static_cast<size_t>(cols) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  constexpr int kWarps = 8;
+  const dim3 grid((rows + (kWarps * 2u) - 1u) / (kWarps * 2u));
+  const dim3 block(kWarps * 32u);
+  q8_0_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      d_w, d_x, d_y, rows, cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_bf16_gemv_fast_f32(const uint8_t* d_w,
+                              const float* d_x,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t cols,
+                              void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols & 7u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_w) & 15u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_x) & 15u) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
   const size_t smem = static_cast<size_t>(cols) * sizeof(float);
@@ -385,8 +523,29 @@ int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
   constexpr int kWarps = 8;
   const dim3 grid((rows + kWarps - 1u) / kWarps);
   const dim3 block(kWarps * 32u);
-  q8_0_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
-      d_w, d_x, d_y, rows, cols);
+  bf16_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      reinterpret_cast<const uint16_t*>(d_w), d_x, d_y, rows, cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_q6k_gemv_fast_f32(const uint8_t* d_w,
+                             const float* d_x,
+                             float* d_y,
+                             uint32_t rows,
+                             uint32_t cols,
+                             void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % 256u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_x) & 15u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_w) & 1u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const size_t smem = static_cast<size_t>(cols) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  constexpr int kWarps = 8;
+  const dim3 grid((rows + kWarps - 1u) / kWarps);
+  const dim3 block(kWarps * 32u);
+  q6k_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      reinterpret_cast<const BlockQ6K*>(d_w), d_x, d_y, rows, cols);
   return static_cast<int>(cudaGetLastError());
 }
 

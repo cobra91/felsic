@@ -32,6 +32,8 @@ struct Agnes31GenerateResult {
   double prefill_ms = 0.0;
   double decode_ms = 0.0;
   double tokens_per_sec = 0.0;
+  double gpu0_ms_per_tok = 0.0;
+  double gpu1_ms_per_tok = 0.0;
   uint64_t expert_cache_hits = 0;
   uint64_t expert_cache_misses = 0;
 };
@@ -53,7 +55,8 @@ public:
             uint64_t expert_cache_bytes,
             uint32_t max_seq_len,
             std::string& error,
-            int second_device_index = -1);
+            int second_device_index = -1,
+            uint32_t split_layer = 32);
 
   void unload() noexcept;
   bool is_loaded() const noexcept { return loaded_.load(std::memory_order_acquire); }

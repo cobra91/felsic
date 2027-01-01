@@ -73,6 +73,33 @@ int launch_qwen4_attn_step_f32(const float* d_q_gate,
                                float rms_eps = 1e-6f,
                                void* stream = nullptr) noexcept;
 
+// Device-pointer position variants (CUDA Graph-capturable: zero re-capture per token!).
+int launch_qwen4_attn_step_dpos_f32(const float* d_q_gate,
+                                    const float* d_k,
+                                    const float* d_v,
+                                    const float* d_q_norm,
+                                    const float* d_k_norm,
+                                    float* d_k_cache,
+                                    float* d_v_cache,
+                                    float* d_out,
+                                    const uint32_t* d_pos,
+                                    uint32_t max_seq,
+                                    float rope_freq_base = 10000000.0f,
+                                    float rms_eps = 1e-6f,
+                                    void* stream = nullptr) noexcept;
+
+int launch_ple_mix_dpos_f32(float* d_H,
+                            const float* d_ple_key,
+                            const float* d_ple_val,
+                            const float* d_norm_key,
+                            const float* d_norm_query,
+                            const float* d_norm_conv,
+                            const float* d_conv_w,
+                            float* d_b_hist,
+                            const uint32_t* d_pos,
+                            float rms_eps = 1e-6f,
+                            void* stream = nullptr) noexcept;
+
 // Exact PLE N-gram fusion at blk.1:
 //   d_ple_key [8192], d_ple_val [2048], d_H [8192] (updated in-place),
 //   d_norm_key [8192], d_norm_query [8192], d_norm_conv [8192], d_conv_w [8192, 4] (t-9, t-6, t-3, t),

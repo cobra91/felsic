@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
   double cache_gb = 6.0;
   int device = 0;
   int device2 = -1;
+  uint32_t split_layer = 32;
 
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
@@ -34,6 +35,7 @@ int main(int argc, char** argv) {
     else if (a == "--cache-gb" && i + 1 < argc) cache_gb = std::strtod(argv[++i], nullptr);
     else if (a == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (a == "--device2" && i + 1 < argc) device2 = std::atoi(argv[++i]);
+    else if (a == "--split-layer" && i + 1 < argc) split_layer = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
   }
 
   felsic::omni::Agnes31Runner runner;
@@ -41,7 +43,7 @@ int main(int argc, char** argv) {
   const auto tl0 = std::chrono::steady_clock::now();
   const double safe_gb = (std::isfinite(cache_gb) && cache_gb > 0.0) ? std::min(cache_gb, 1024.0) : 0.0;
   const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
-  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2)) {
+  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer)) {
     std::cerr << "[FAIL] load: " << err << "\n";
     return 1;
   }
@@ -73,6 +75,8 @@ int main(int argc, char** argv) {
             << "  prefill_ms=" << res.prefill_ms
             << "  decode_ms=" << res.decode_ms
             << "  tok/s=" << res.tokens_per_sec
+            << "  gpu0_ms/tok=" << res.gpu0_ms_per_tok
+            << "  gpu1_ms/tok=" << res.gpu1_ms_per_tok
             << "  cache_hit=" << res.expert_cache_hits
             << "  cache_miss=" << res.expert_cache_misses << "\n";
   return 0;

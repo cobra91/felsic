@@ -426,6 +426,170 @@ __global__ void sigmoid_scalar_kernel(float* __restrict__ x) {
   }
 }
 
+__global__ void qwen4_kv_prep_dpos_kernel(const float* __restrict__ k_in,
+                                          const float* __restrict__ v_in,
+                                          const float* __restrict__ k_norm,
+                                          float* __restrict__ k_cache,
+                                          float* __restrict__ v_cache,
+                                          const uint32_t* __restrict__ d_pos,
+                                          uint32_t max_seq,
+                                          float rope_freq_base,
+                                          float rms_eps) {
+  constexpr uint32_t kHeadDim = 256;
+  constexpr uint32_t kRotaryHalf = 32;
+  const uint32_t pos = *d_pos;
+  if (pos >= max_seq) return;
+  __shared__ float smem[32];
+  __shared__ float s_k[kHeadDim];
+  const uint32_t kh = blockIdx.x;
+  const uint32_t tid = threadIdx.x;
+  const float kv = k_in[kh * kHeadDim + tid];
+  const float inv = rsqrtf(block_sum(kv * kv, smem) / static_cast<float>(kHeadDim) + rms_eps);
+  s_k[tid] = kv * inv * k_norm[tid];
+  __syncthreads();
+  float out_k = s_k[tid];
+  if (tid < kRotaryHalf) {
+    const float freq = powf(rope_freq_base, -static_cast<float>(2u * tid) / static_cast<float>(2u * kRotaryHalf));
+    const float ang = static_cast<float>(pos) * freq;
+    const float c = cosf(ang), sn = sinf(ang);
+    out_k = s_k[tid] * c - s_k[tid + kRotaryHalf] * sn;
+  } else if (tid < 2u * kRotaryHalf) {
+    const uint32_t i = tid - kRotaryHalf;
+    const float freq = powf(rope_freq_base, -static_cast<float>(2u * i) / static_cast<float>(2u * kRotaryHalf));
+    const float ang = static_cast<float>(pos) * freq;
+    const float c = cosf(ang), sn = sinf(ang);
+    out_k = s_k[i] * sn + s_k[tid] * c;
+  }
+  const size_t dst = static_cast<size_t>(pos) * 512u + kh * kHeadDim + tid;
+  k_cache[dst] = out_k;
+  v_cache[dst] = v_in[kh * kHeadDim + tid];
+}
+
+__global__ void qwen4_attn_decode_dpos_kernel(const float* __restrict__ q_gate,
+                                              const float* __restrict__ q_norm,
+                                              const float* __restrict__ k_cache,
+                                              const float* __restrict__ v_cache,
+                                              float* __restrict__ out,
+                                              const uint32_t* __restrict__ d_pos,
+                                              uint32_t max_seq,
+                                              float rope_freq_base,
+                                              float rms_eps) {
+  constexpr uint32_t kHeadDim = 256;
+  constexpr uint32_t kRotaryHalf = 32;
+  constexpr float kAttnScale = 0.0625f;
+  const uint32_t pos = *d_pos;
+  if (pos >= max_seq) return;
+  __shared__ float smem[32];
+  __shared__ float s_q[kHeadDim];
+  __shared__ float s_score;
+  const uint32_t qh = blockIdx.x;
+  const uint32_t kh = qh / 8u;
+  const uint32_t tid = threadIdx.x;
+  const float* head_base = q_gate + static_cast<size_t>(qh) * 512u;
+  const float q_raw = head_base[tid];
+  const float q_inv = rsqrtf(block_sum(q_raw * q_raw, smem) / static_cast<float>(kHeadDim) + rms_eps);
+  s_q[tid] = q_raw * q_inv * q_norm[tid];
+  __syncthreads();
+  float q_rot = s_q[tid];
+  if (tid < kRotaryHalf) {
+    const float freq = powf(rope_freq_base, -static_cast<float>(2u * tid) / static_cast<float>(2u * kRotaryHalf));
+    const float ang = static_cast<float>(pos) * freq;
+    const float c = cosf(ang), sn = sinf(ang);
+    q_rot = s_q[tid] * c - s_q[tid + kRotaryHalf] * sn;
+  } else if (tid < 2u * kRotaryHalf) {
+    const uint32_t i = tid - kRotaryHalf;
+    const float freq = powf(rope_freq_base, -static_cast<float>(2u * i) / static_cast<float>(2u * kRotaryHalf));
+    const float ang = static_cast<float>(pos) * freq;
+    const float c = cosf(ang), sn = sinf(ang);
+    q_rot = s_q[i] * sn + s_q[tid] * c;
+  }
+  float m = -1e30f;
+  float l = 0.0f;
+  float acc = 0.0f;
+  const uint32_t seq_len = pos + 1u;
+  for (uint32_t t = 0; t < seq_len; ++t) {
+    const size_t base = static_cast<size_t>(t) * 512u + kh * kHeadDim;
+    const float dot = block_sum(q_rot * k_cache[base + tid], smem) * kAttnScale;
+    if (tid == 0) s_score = dot;
+    __syncthreads();
+    const float sc = s_score;
+    const float m_new = fmaxf(m, sc);
+    const float alpha = expf(m - m_new);
+    const float p = expf(sc - m_new);
+    acc = acc * alpha + p * v_cache[base + tid];
+    l = l * alpha + p;
+    m = m_new;
+  }
+  const float gate = sigmoid_f(head_base[kHeadDim + tid]);
+  out[qh * kHeadDim + tid] = (acc / fmaxf(l, 1e-12f)) * gate;
+}
+
+__global__ void ple_mix_dpos_kernel(float* __restrict__ H,
+                                    const float* __restrict__ ple_key,
+                                    const float* __restrict__ ple_val,
+                                    const float* __restrict__ norm_key,
+                                    const float* __restrict__ norm_query,
+                                    const float* __restrict__ norm_conv,
+                                    const float* __restrict__ conv_w,
+                                    float* __restrict__ b_hist,
+                                    const uint32_t* __restrict__ d_pos,
+                                    float rms_eps) {
+  constexpr uint32_t kDim = 2048;
+  constexpr uint32_t kWide = 8192;
+  constexpr uint32_t kRing = 10;
+  constexpr float kInvSqrtD = 0.02209708691207961f;
+  const uint32_t pos = *d_pos;
+  __shared__ float smem[32];
+  const uint32_t s = blockIdx.x;
+  const uint32_t off = s * kDim;
+  float p_ss = 0.0f, h_ss = 0.0f;
+  for (uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
+    const float pv = ple_key[off + d];
+    const float hv = H[off + d];
+    p_ss += pv * pv;
+    h_ss += hv * hv;
+  }
+  const float p_inv = rsqrtf(block_sum(p_ss, smem) / static_cast<float>(kDim) + rms_eps);
+  const float h_inv = rsqrtf(block_sum(h_ss, smem) / static_cast<float>(kDim) + rms_eps);
+  float dot_kq = 0.0f;
+  for (uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
+    const float K = ple_key[off + d] * p_inv * norm_key[off + d];
+    const float Q = H[off + d] * h_inv * norm_query[off + d];
+    dot_kq += K * Q;
+  }
+  const float g = block_sum(dot_kq, smem) * kInvSqrtD;
+  const float sg = (g >= 0.0f ? 1.0f : -1.0f) * sqrtf(fmaxf(fabsf(g), 1e-6f));
+  const float a = sigmoid_f(sg);
+  float a_ss = 0.0f;
+  for (uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
+    const float av = a * ple_val[d];
+    a_ss += av * av;
+  }
+  const float a_inv = rsqrtf(block_sum(a_ss, smem) / static_cast<float>(kDim) + rms_eps);
+  const uint32_t cur_slot = pos % kRing;
+  for (uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
+    const float av = a * ple_val[d];
+    b_hist[cur_slot * kWide + off + d] = av * a_inv * norm_conv[off + d];
+  }
+  __syncthreads();
+  const float b0_ok = (pos >= 9u) ? 1.0f : 0.0f;
+  const float b1_ok = (pos >= 6u) ? 1.0f : 0.0f;
+  const float b2_ok = (pos >= 3u) ? 1.0f : 0.0f;
+  const uint32_t s0 = (pos >= 9u) ? ((pos - 9u) % kRing) : 0u;
+  const uint32_t s1 = (pos >= 6u) ? ((pos - 6u) % kRing) : 0u;
+  const uint32_t s2 = (pos >= 3u) ? ((pos - 3u) % kRing) : 0u;
+  for (uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
+    const uint32_t idx = off + d;
+    const float* w = conv_w + static_cast<size_t>(idx) * 4u;
+    const float conv_val =
+        w[0] * (b0_ok * b_hist[s0 * kWide + idx]) +
+        w[1] * (b1_ok * b_hist[s1 * kWide + idx]) +
+        w[2] * (b2_ok * b_hist[s2 * kWide + idx]) +
+        w[3] * b_hist[cur_slot * kWide + idx];
+    H[idx] += (a * ple_val[d]) + silu_f(conv_val);
+  }
+}
+
 } // namespace
 
 int launch_hc_norm_streams_f32(const float* d_H, const float* d_w, float* d_N,
@@ -535,6 +699,48 @@ int launch_ple_mix_f32(float* d_H,
   }
   ple_mix_kernel<<<4, 256, 0, static_cast<cudaStream_t>(stream)>>>(
       d_H, d_ple_key, d_ple_val, d_norm_key, d_norm_query, d_norm_conv, d_conv_w, d_b_hist, pos, rms_eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_attn_step_dpos_f32(const float* d_q_gate,
+                                    const float* d_k,
+                                    const float* d_v,
+                                    const float* d_q_norm,
+                                    const float* d_k_norm,
+                                    float* d_k_cache,
+                                    float* d_v_cache,
+                                    float* d_out,
+                                    const uint32_t* d_pos,
+                                    uint32_t max_seq,
+                                    float rope_freq_base,
+                                    float rms_eps,
+                                    void* stream) noexcept {
+  if (!d_q_gate || !d_k || !d_v || !d_q_norm || !d_k_norm || !d_k_cache || !d_v_cache || !d_out || !d_pos) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  cudaStream_t s = static_cast<cudaStream_t>(stream);
+  qwen4_kv_prep_dpos_kernel<<<2, 256, 0, s>>>(d_k, d_v, d_k_norm, d_k_cache, d_v_cache, d_pos, max_seq, rope_freq_base, rms_eps);
+  qwen4_attn_decode_dpos_kernel<<<16, 256, 0, s>>>(d_q_gate, d_q_norm, d_k_cache, d_v_cache, d_out, d_pos, max_seq, rope_freq_base, rms_eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_ple_mix_dpos_f32(float* d_H,
+                            const float* d_ple_key,
+                            const float* d_ple_val,
+                            const float* d_norm_key,
+                            const float* d_norm_query,
+                            const float* d_norm_conv,
+                            const float* d_conv_w,
+                            float* d_b_hist,
+                            const uint32_t* d_pos,
+                            float rms_eps,
+                            void* stream) noexcept {
+  if (!d_H || !d_ple_key || !d_ple_val || !d_norm_key || !d_norm_query ||
+      !d_norm_conv || !d_conv_w || !d_b_hist || !d_pos) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  ple_mix_dpos_kernel<<<4, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_H, d_ple_key, d_ple_val, d_norm_key, d_norm_query, d_norm_conv, d_conv_w, d_b_hist, d_pos, rms_eps);
   return static_cast<int>(cudaGetLastError());
 }
 

@@ -46,13 +46,28 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
                                           void* stream = nullptr) noexcept;
 
 // Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
-// Processes 4 rows per warp (reuses x from SMEM across all warps in a block).
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               const float* d_x,
                               float* d_y,
                               uint32_t rows,
                               uint32_t cols,
                               void* stream = nullptr) noexcept;
+
+// Fast SMEM-cached BF16 GEMV (uint4 8-weight coalesced loads, branchless bit-shift decode).
+int launch_bf16_gemv_fast_f32(const uint8_t* d_w,
+                              const float* d_x,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t cols,
+                              void* stream = nullptr) noexcept;
+
+// Fast SMEM-cached Q6_K GEMV (for output.weight LM head [248320 x 2048]).
+int launch_q6k_gemv_fast_f32(const uint8_t* d_w,
+                             const float* d_x,
+                             float* d_y,
+                             uint32_t rows,
+                             uint32_t cols,
+                             void* stream = nullptr) noexcept;
 
 #endif
 
