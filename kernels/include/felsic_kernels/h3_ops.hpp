@@ -9,6 +9,15 @@
 
 namespace felsic::kernels {
 
+// Exact GGML IQ2_XXS superblock wire layout (66 bytes per 256 weights, little-endian).
+#pragma pack(push, 1)
+struct BlockIQ2XXS {
+  uint16_t d;           // 2 (IEEE 754 binary16 superblock scale)
+  uint16_t qs[kQkK / 8];// 64 (8 groups x 4 uint16: aux0=4 grid idx, aux1=4x7-bit signs + 4-bit scale)
+};
+#pragma pack(pop)
+static_assert(sizeof(BlockIQ2XXS) == 66, "BlockIQ2XXS must be 66 bytes");
+
 // Exact GGML Q2_K superblock wire layout (84 bytes per 256 weights, little-endian).
 #pragma pack(push, 1)
 struct BlockQ2K {
@@ -93,6 +102,15 @@ void h3_bf16_gemm_ref_f32(const uint16_t* w_bf16,
                           uint32_t m_tokens,
                           uint32_t n_rows,
                           uint32_t k_cols) noexcept;
+
+// Batched IQ2_XXS GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockIQ2XXS, y [m_tokens, n_rows].
+// Requires k_cols % 256 == 0.
+void h3_iq2xxs_gemm_ref_f32(const BlockIQ2XXS* w,
+                            const float* x,
+                            float* y,
+                            uint32_t m_tokens,
+                            uint32_t n_rows,
+                            uint32_t k_cols) noexcept;
 
 // Batched Q2_K GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockQ2K, y [m_tokens, n_rows].
 // Requires k_cols % 256 == 0.
@@ -187,6 +205,14 @@ int launch_h3_bf16_gemm_f32(const uint16_t* d_w_bf16,
                             uint32_t n_rows,
                             uint32_t k_cols,
                             void* stream = nullptr) noexcept;
+
+int launch_h3_iq2xxs_gemm_f32(const BlockIQ2XXS* d_w,
+                              const float* d_x,
+                              float* d_y,
+                              uint32_t m_tokens,
+                              uint32_t n_rows,
+                              uint32_t k_cols,
+                              void* stream = nullptr) noexcept;
 
 int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
                            const float* d_x,
