@@ -3,33 +3,72 @@
 # SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 # See LICENSE and NOTICE in the repository root.
 #
-# Bundles desktop/ui/{index.html,styles.css,locales/*.js,app.js} into core/include/felsic/studio_ui.hpp (UTF-8 no BOM).
-# Ensures the full license header and daemon-served /assets/felsic-logo.png path are preserved.
+# Bundles desktop/ui/{index.html,styles.css,locales/*.js,app.js} into core/include/felsic/studio_ui.hpp (UTF-8 no BOM, chunked <= 12 KiB for MSVC C2026).
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UI_DIR="${REPO_ROOT}/desktop/ui"
-SRC_PATH="${UI_DIR}/index.html"
-DST_PATH="${REPO_ROOT}/core/include/felsic/studio_ui.hpp"
+STUDIO_DST="${REPO_ROOT}/core/include/felsic/studio_ui.hpp"
 
-if [[ ! -f "${SRC_PATH}" ]]; then
-  echo "Source UI file not found: ${SRC_PATH}" >&2
+if [[ ! -f "${UI_DIR}/index.html" ]]; then
+  echo "Source UI file not found: ${UI_DIR}/index.html" >&2
   exit 1
 fi
 
-python3 - "${UI_DIR}" "${DST_PATH}" <<'PY'
+python3 - "${UI_DIR}" "${STUDIO_DST}" <<'PY'
 import sys
 from pathlib import Path
 
 ui_dir = Path(sys.argv[1])
-dst = Path(sys.argv[2])
+studio_dst = Path(sys.argv[2])
 
 def read_norm(rel: str) -> str:
     p = ui_dir / rel
     if not p.is_file():
         raise SystemExit(f"Required UI asset not found: {p}")
     return p.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+def emit_chunked_header(dst: Path, symbol: str, source_desc: str, content: str) -> None:
+    delim = "FELSIC_UI_RAW"
+    if f"){delim}\"" in content:
+        raise SystemExit(f"Delimiter ){delim}\" found inside {source_desc}")
+    # Chunk by UTF-8 byte budget <= 12000 bytes (MSVC C2026 limit is 16380 bytes per literal)
+    chunks = []
+    cur = []
+    cur_bytes = 0
+    for ch in content:
+        b = len(ch.encode("utf-8"))
+        if cur_bytes + b > 12000 and cur:
+            chunks.append("".join(cur))
+            cur = [ch]
+            cur_bytes = b
+        else:
+            cur.append(ch)
+            cur_bytes += b
+    if cur:
+        chunks.append("".join(cur))
+
+    lines = [
+        "// Copyright (c) 2026 cobra91.",
+        "// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception",
+        "// See LICENSE and NOTICE in the repository root.",
+        f"// Auto-synced from {source_desc} via tools/sync-ui.{{ps1,sh}} (UTF-8 no BOM, chunked <= 12 KiB for MSVC C2026).",
+        "",
+        "#pragma once",
+        "",
+        "#include <string>",
+        "",
+        "namespace felsic::ui {",
+        f"inline const std::string {symbol} =",
+    ]
+    for i, c in enumerate(chunks):
+        prefix = "    std::string(" if i == 0 else "  + std::string("
+        suffix = ");" if i == len(chunks) - 1 else ")"
+        lines.append(f'{prefix}R"{delim}({c}){delim}"{suffix}')
+    lines.append("} // namespace felsic::ui")
+    lines.append("")
+    dst.write_bytes("\n".join(lines).encode("utf-8"))
 
 html = read_norm("index.html")
 css = read_norm("styles.css")
@@ -61,18 +100,6 @@ if old_logo in html:
 elif new_logo not in html:
     raise SystemExit("Logo path pattern not found in index.html")
 
-header = (
-    "// Copyright (c) 2026 cobra91.\n"
-    "// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception\n"
-    "// See LICENSE and NOTICE in the repository root.\n"
-    "// Auto-synced from desktop/ui/* via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).\n"
-    "\n"
-    "#pragma once\n"
-    "\n"
-    "namespace felsic::ui {\n"
-    'inline constexpr const char* kStudioHtml = R"FELSIC_UI('
-)
-footer = ')FELSIC_UI";\n} // namespace felsic::ui\n'
-dst.write_bytes((header + html + footer).encode("utf-8"))
-print(f"[sync-ui] Bundled desktop/ui/* -> {dst} (UTF-8 no BOM, /assets/felsic-logo.png)")
+emit_chunked_header(studio_dst, "kStudioHtml", "desktop/ui/*", html)
+print(f"[sync-ui] Bundled desktop/ui/* -> {studio_dst} (UTF-8 no BOM, chunked <= 12 KiB)")
 PY

@@ -74,52 +74,176 @@
         <div class="stream hidden" id="stream"></div>
 
         <div class="composer-outer">
-          <div class="composer">
-            <div class="composer-top">
-              <div class="model-info">
-                <div class="model-badge" id="modelIcon">&#10022;</div>
-                <div>
-                  <div class="model-title" id="modelTitle">Klein 9B</div>
-                  <div class="seg-switch hidden" id="imageModelSwitch" role="group" aria-label="Image model">
-                    <button type="button" class="seg-btn active" data-img-model="klein-9b">Klein 9B</button>
-                    <button type="button" class="seg-btn" data-img-model="h3-image">H3 Image</button>
+          <div class="composer-anchor">
+            <!-- 1. Floating Audio & Camera Settings Popover (viewport-clamped, 0px layout shift) -->
+            <div class="cv-popover hidden" id="cvDrawer" role="dialog" aria-label="Audio &amp; Camera">
+              <div class="cv-pop-head">
+                <span id="cvPopTitle">Audio &amp; Camera</span>
+                <button type="button" class="cv-icon-btn sm" id="cvPopCloseBtn" title="Close" aria-label="Close">&times;</button>
+              </div>
+              <div class="cv-pop-body">
+                <div class="cv-field">
+                  <label for="cvMicSel" id="cvMicLbl">Microphone</label>
+                  <select id="cvMicSel"><option value="">System Default Mic</option></select>
+                </div>
+                <div class="cv-field">
+                  <label for="cvSpkSel" id="cvSpkLbl">Headset</label>
+                  <div class="cv-inline-row">
+                    <select id="cvSpkSel"><option value="">System Default Headset</option></select>
+                    <button type="button" class="cv-btn" id="cvTestSpkBtn">Test</button>
                   </div>
-                  <div class="model-sub" id="modelSub">Fast local image generation</div>
+                </div>
+                <div class="cv-field">
+                  <label for="cvCamSel" id="cvCamLbl">Webcam</label>
+                  <div class="cv-inline-row">
+                    <select id="cvCamSel"><option value="">System Default Webcam</option></select>
+                    <button type="button" class="cv-btn" id="cvCamPreviewBtn">Preview</button>
+                  </div>
+                </div>
+                <div class="cv-pop-status hidden" id="cvPopStatus" role="status" aria-live="polite"></div>
+                <details class="cv-adv" id="cvAdvDetails">
+                  <summary id="cvAdvSummary">Advanced</summary>
+                  <div class="cv-adv-stack">
+                    <div class="cv-field">
+                      <label for="cvEngineSel" id="cvEngineLbl">Duplex Engine</label>
+                      <select id="cvEngineSel">
+                        <option value="local">Local Voice Bridge (Whisper + Piper)</option>
+                        <option value="minicpm">MiniCPM-o 5.5 (Full-Duplex WS)</option>
+                        <option value="custom">Custom WS...</option>
+                      </select>
+                    </div>
+                    <div class="cv-field">
+                      <label for="cvLangSel" id="cvLangLbl">Voice Language</label>
+                      <select id="cvLangSel">
+                        <option value="fr">Français</option>
+                        <option value="en">English</option>
+                        <option value="es">Español</option>
+                      </select>
+                    </div>
+                    <div class="cv-field">
+                      <label for="cvWsUrl" id="cvWsLbl">Duplex WS URL</label>
+                      <input id="cvWsUrl" type="text" placeholder="ws://127.0.0.1:8080/backend" />
+                    </div>
+                    <div class="cv-field">
+                      <label for="cvHeavySel" id="cvHeavyLbl">Heavy Model Escalation</label>
+                      <select id="cvHeavySel"><option value="">None (Fast model only)</option></select>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <!-- 2. Transient Inline Notice -->
+            <div class="cv-notice hidden" id="cvNotice" role="alert">
+              <span id="cvNoticeText"></span>
+              <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">&times;</button>
+            </div>
+
+            <!-- 3. Floating Live Capsule (mounted ONLY when Live session is active, 8px above .composer) -->
+            <div class="live-capsule hidden" id="chatVoiceBar" role="region" aria-label="Live Duplex controls">
+              <div class="lc-left">
+                <span class="lc-dot" id="cvLiveDot" aria-hidden="true"></span>
+                <span class="cv-eq" id="cvEq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                <span class="cv-state" id="cvStateLabel">Listening</span>
+              </div>
+              <div class="lc-right">
+                <button type="button" class="cv-icon-btn" id="cvMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
+                  <svg class="ico-mic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                  <svg class="ico-mic-off hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                </button>
+                <button type="button" class="cv-btn interrupt hidden" id="cvInterruptBtn" title="Interrupt">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                  <span id="cvInterruptTxt">Interrupt</span>
+                </button>
+                <button type="button" class="cv-icon-btn" id="cvCamBtn" aria-pressed="false" title="Toggle webcam" aria-label="Toggle webcam">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                </button>
+                <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Audio &amp; Camera settings" aria-label="Audio &amp; Camera settings">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
+                </button>
+                <button type="button" class="cv-btn stop" id="cvStartBtn" title="Stop">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8"></rect></svg>
+                  <span id="cvStartTxt">Stop</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 4. Main Composer Card -->
+            <div class="composer">
+              <div class="composer-top" id="composerTop">
+                <div class="model-info">
+                  <div class="model-badge" id="modelIcon">&#10022;</div>
+                  <div class="model-meta">
+                    <div class="model-title" id="modelTitle">Klein 9B</div>
+                    <div class="seg-switch hidden" id="imageModelSwitch" role="group" aria-label="Image model">
+                      <button type="button" class="seg-btn active" data-img-model="klein-9b">Klein 9B</button>
+                      <button type="button" class="seg-btn" data-img-model="h3-image">H3 Image</button>
+                    </div>
+                    <div class="model-sub" id="modelSub">Fast local image generation</div>
+                  </div>
+                </div>
+                <div class="top-actions">
+                  <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
+                  <span class="status-chip off" id="modelStatus">Checking…</span>
                 </div>
               </div>
-              <div class="top-actions">
-                <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
-                <span class="status-chip off" id="modelStatus">Checking…</span>
+
+              <div class="adv-drawer hidden expert-only" id="advDrawer">
+                <div><label>Width</label><input id="optW" type="number" value="512" step="64" min="256" max="1536" /></div>
+                <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
+                <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
+                <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
               </div>
-            </div>
 
-            <div class="adv-drawer hidden expert-only" id="advDrawer">
-              <div><label>Width</label><input id="optW" type="number" value="512" step="64" min="256" max="1536" /></div>
-              <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
-              <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
-              <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
-            </div>
-
-            <div id="attachPreview" class="attach-preview hidden"></div>
-            <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
-
-            <div class="composer-bot">
-              <div class="mode-pills">
-                <button class="chip img-active" id="pillImage">Image</button>
-                <button class="chip" id="pillVideo">Video</button>
-                <button class="chip" id="pillChat">Chat</button>
-                <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
-                <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
-                <select class="chip" id="presetSelect" title="Image format">
-                  <option value="512x512">Square · 512×512</option>
-                  <option value="768x768">Square · 768×768</option>
-                  <option value="1024x1024">Square · 1024×1024</option>
-                  <option value="832x512">Landscape · 832×512</option>
-                  <option value="512x832">Portrait · 512×832</option>
-                </select>
-                <select class="chip hidden" id="chatModelSelect" aria-label="Chat model" title="Chat model"></select>
+              <div class="composer-body">
+                <div class="cv-cam-dock hidden" id="cvCamDock">
+                  <div class="cv-cam-frame">
+                    <video id="cvVideoPreview" class="cv-video" autoplay muted playsinline></video>
+                    <canvas id="cvCanvas" class="hidden"></canvas>
+                    <span class="cv-cam-pill" id="cvCamPill"><i class="cv-cam-dot"></i><span id="cvCamStatus">CAM</span></span>
+                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop webcam" aria-label="Stop webcam">&times;</button>
+                  </div>
+                  <button type="button" class="cv-snap-btn" id="cvSnapBtn">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+                    <span id="cvSnapTxt">Snap</span>
+                  </button>
+                </div>
+                <div class="composer-input-col">
+                  <div id="attachPreview" class="attach-preview hidden"></div>
+                  <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
+                </div>
               </div>
-              <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
+
+              <div class="composer-bot">
+                <div class="mode-pills">
+                  <button class="chip img-active" id="pillImage">Image</button>
+                  <button class="chip" id="pillVideo">Video</button>
+                  <button class="chip" id="pillChat">Chat</button>
+                  <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  <button type="button" class="chip icon-chip hidden" id="attachImgBtn" title="Attach image" aria-label="Attach image">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                  </button>
+                  <select class="chip" id="presetSelect" title="Image format">
+                    <option value="512x512">Square · 512×512</option>
+                    <option value="768x768">Square · 768×768</option>
+                    <option value="1024x1024">Square · 1024×1024</option>
+                    <option value="832x512">Landscape · 832×512</option>
+                    <option value="512x832">Portrait · 512×832</option>
+                  </select>
+                  <select class="chip hidden" id="chatEndpointSelect" aria-label="Endpoint" title="Endpoint"></select>
+                  <select class="chip hidden" id="chatModelSelect" aria-label="Chat model" title="Chat model"></select>
+                </div>
+                <div class="composer-actions">
+                  <div class="live-split" id="liveSplitBtn">
+                    <button type="button" class="live-main" id="liveLaunchBtn" title="Start Live Duplex (Voice + Photo + Webcam)">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
+                      <span id="liveLaunchTxt">Live</span>
+                    </button>
+                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, webcam and duplex settings" aria-label="Audio, webcam and duplex settings">&#9662;</button>
+                  </div>
+                  <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -138,6 +262,37 @@
         <div class="card-grid" id="profilesGrid"></div>
         <h3 id="discoverHeading" style="margin:26px 0 10px;font-size:15px;font-weight:600">Discover</h3>
         <div class="card-grid" id="catalogGrid"></div>
+
+        <h3 id="lanEndpointsHeading" style="margin:28px 0 4px;font-size:15px;font-weight:600">Network Endpoints (Workstation / LAN)</h3>
+        <p class="desc" id="lanEndpointsSub" style="margin-bottom:12px">Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.</p>
+        <div class="card ep-form-card">
+          <div class="ep-form-grid">
+            <div><label for="epId">ID</label><input class="ep-input" id="epId" type="text" placeholder="workstation-qwen4" /></div>
+            <div><label for="epName">Name</label><input class="ep-input" id="epName" type="text" placeholder="Workstation Qwen4" /></div>
+            <div><label for="epUrl">URL</label><input class="ep-input" id="epUrl" type="text" placeholder="http://192.168.1.42:8080" /></div>
+            <div><label for="epModel">Default Model</label><input class="ep-input" id="epModel" type="text" placeholder="qwen4-35b-a3b" /></div>
+            <div>
+              <label for="epRole">Role</label>
+              <select class="ep-input" id="epRole">
+                <option value="primary">primary</option>
+                <option value="escalate">escalate</option>
+                <option value="chat">chat</option>
+              </select>
+            </div>
+            <div><label for="epKey">API Key (optional)</label><input class="ep-input" id="epKey" type="password" placeholder="optional" /></div>
+          </div>
+          <div class="ep-form-foot">
+            <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+              <input type="checkbox" id="epVision" checked /> Vision capable
+            </label>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span id="epFormMsg" style="font-size:11px;color:var(--muted)"></span>
+              <button type="button" class="pill-btn" id="probeAllEpBtn">Probe All</button>
+              <button type="button" class="pill-btn active" id="addEpBtn">Add &amp; Probe</button>
+            </div>
+          </div>
+        </div>
+        <div class="card-grid" id="endpointsGrid"></div>
       </div>
     </div>
 

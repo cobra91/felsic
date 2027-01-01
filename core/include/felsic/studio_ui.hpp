@@ -1,12 +1,15 @@
 // Copyright (c) 2026 cobra91.
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
-// Auto-synced from desktop/ui/* via tools/sync-ui.{ps1,sh} (UTF-8 no BOM).
+// Auto-synced from desktop/ui/* via tools/sync-ui.{ps1,sh} (UTF-8 no BOM, chunked <= 12 KiB for MSVC C2026).
 
 #pragma once
 
+#include <string>
+
 namespace felsic::ui {
-inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
+inline const std::string kStudioHtml =
+    std::string(R"FELSIC_UI_RAW(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -239,18 +242,22 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 
   .center-stage {
     flex: 1; display: flex; flex-direction: column; align-items: center;
-    justify-content: center; padding: 28px 20px 36px; gap: 10px;
+    justify-content: center; padding: 28px 20px 36px; gap: 10px; min-height: 0;
   }
-  .center-stage.has-messages { justify-content: flex-end; padding: 0; }
+  .center-stage.has-messages { justify-content: flex-end; padding: 0; min-height: 0; gap: 0; }
   .hero { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 14px; }
   .hero img { width: 48px; height: 48px; border-radius: 11px; margin-bottom: 14px; }
   .hero h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.5px; }
   .hero p { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
 
   .stream {
-    flex: 1; width: 100%; max-width: 780px; margin: 0 auto;
+    flex: 1; min-height: 0; width: 100%; max-width: 780px; margin: 0 auto;
     padding: 24px 20px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px;
+    scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
   }
+  .stream::-webkit-scrollbar, .cv-popover::-webkit-scrollbar { width: 6px; }
+  .stream::-webkit-scrollbar-track, .cv-popover::-webkit-scrollbar-track { background: transparent; }
+  .stream::-webkit-scrollbar-thumb, .cv-popover::-webkit-scrollbar-thumb { background: #2f3744; border-radius: 99px; }
   .turn { display: flex; flex-direction: column; gap: 8px; }
   .bubble-user {
     align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 14px;
@@ -287,22 +294,25 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     background: #1f242d; overflow: hidden;
   }
   .media-progress-fill {
-    height: 100%; width: 6%; border-radius: 999px;
+    height: 100%; width:)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( 6%; border-radius: 999px;
     background: linear-gradient(90deg, var(--amber), var(--cyan));
     transition: width 0.35s ease;
   }
 
-  .composer-outer { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 16px; }
+  .composer-outer { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 16px; position: relative; overflow: visible; flex-shrink: 0; }
   .center-stage.has-messages .composer-outer { max-width: 780px; padding: 8px 20px 16px; }
+  .composer-anchor { position: relative; overflow: visible; }
   .composer {
     background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
     overflow: hidden; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
   }
   .composer-top {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 14px; border-bottom: 1px solid #202630; gap: 10px;
+    padding: 9px 14px; border-bottom: 1px solid #202630; gap: 10px;
   }
-  .model-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .model-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .model-meta { min-width: 0; }
   .model-badge {
     width: 30px; height: 30px; border-radius: 8px;
     background: #10141a; border: 1px solid var(--border);
@@ -362,29 +372,42 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font-size: 12px;
   }
 
+  .composer-body { display: flex; align-items: flex-start; min-width: 0; }
+  .composer-input-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .composer textarea {
     width: 100%; border: none; outline: none; resize: none;
     background: transparent; color: var(--text); font-family: inherit;
-    font-size: 14px; line-height: 1.5; padding: 14px 16px 8px; min-height: 62px; max-height: 200px;
+    font-size: 14px; line-height: 1.5; padding: 12px 16px 6px; min-height: 58px; max-height: 200px;
   }
   .composer textarea::placeholder { color: var(--subtle); }
   .composer-bot {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 12px 12px; gap: 8px; flex-wrap: wrap;
+    padding: 6px 12px 10px; gap: 8px; flex-wrap: nowrap;
   }
-  .mode-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  @media (max-width: 768px) {
+    .composer-bot { flex-wrap: wrap; }
+  }
+  .mode-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; }
+  .composer-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
   .chip {
-    padding: 5px 11px; border-radius: 8px; border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
     background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px;
   }
-  .chip:hover { color: var(--text); background-color: var(--surface-hover); }
+  .chip.icon-chip { width: 32px; padding: 0; }
+  .chip:hover { color: var(--text); background-color: var(--surface-hover); border-color: var(--border-strong); }
   .chip.img-active { background: #2b2214; color: var(--amber); border-color: #5b4319; }
   .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
   select.chip {
+    display: inline-block;
     appearance: none;
     -webkit-appearance: none;
     -moz-appearance: none;
     padding-right: 26px;
+    max-width: 230px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--text);
     background-color: #161b22;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
@@ -392,9 +415,9 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
     background-position: right 8px center;
   }
   select.chip option { background: #14181f; color: var(--text); }
-  .send-btn {
-    width: 34px; height: 34px; border-radius: 50%; border: none;
-    background: var(--text); color: #0c0e11; font-size: 16px; font-weight: 700;
+  .send-btn { flex-shrink: 0;
+    width: 32px; height: 32px; border-radius: 50%; border: none;
+    background: var(--text); color: #0c0e11; font-size: 15px; font-weight: 700;
     cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
   }
   .send-btn:hover { opacity: 0.9; }
@@ -447,7 +470,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
 
 .attach-preview {
   display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; margin-bottom: 6px; border-radius: 8px;
+  padding: 6px 8px; margin: 10px 14px 0; border-radius: 8px;
   background: var(--surface-hover); border: 1px solid var(--border);
   font-size: 12px; color: var(--muted);
 }
@@ -463,6 +486,174 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   background: transparent; color: var(--muted); cursor: pointer; font-size: 14px;
 }
 .attach-remove:hover { background: var(--surface); color: var(--text); }
+
+  /* Attached Photo inside Chat Stream Bubble */
+  .bubble-img {
+    display: block; max-width: 240px; max-height: 180px; border-radius: 8px;
+    margin-bottom: 8px; border: 1px solid var(--border-strong); object-fit: cover; background: #0c0e11;
+  }
+
+  /* 1-Click Split Pill ([ ||| Live | v ]) in Composer Bottom Right */
+  .live-split {
+    display: inline-flex; align-items: center; height: 32px; border-radius: 99px;
+    background: #141820; border: 1px solid var(--border-strong); overflow: hidden;
+    transition: border-color .15s, background .15s;
+  }
+  .live-split:hover { border-color: #465161; }
+  .live-main {
+    display: inline-flex; align-items: center; gap: 6px; height: 100%;
+    padding: 0 10px 0 11px; border: none; background: transparent;
+    color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .live-main:hover { background: var(--surface-hover); }
+  .live-caret {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 100%; border: none; border-left: 1px solid var(--border);
+    background: transparent; color: var(--muted); font-size: 11px; cursor: pointer;
+  }
+  .live-caret:hover, .live-caret.open { background: var(--surface-hover); color: var(--text); }
+
+  /* Floating Live Capsule (mounted 8px above .composer ONLY when Live is active) */
+  @keyframes felsicPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+  .live-capsule {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 42px; padding: 0 10px 0 12px; margin-bottom: 8px; border-radius: 12px;
+    background: #141820; border: 1px solid var(--border-strong);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  }
+  .lc-left { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+  .lc-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .lc-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0;
+    animation: felsicPulse 1.8s ease-in-out infinite;
+  }
+  .live-capsule.speaking .lc-dot { background: var(--cyan); }
+  .live-capsule.muted .lc-dot { background: var(--amber); animation: none; }
+  .cv-eq { display: inline-flex; align-items: center; gap: 2px; height: 14px; width: 16px; justify-content: center; flex-shrink: 0; }
+  .cv-eq i { display: block; width: 2px; height: 4px; background: var(--text); border-radius: 2px; transition: height .08s ease; }
+  .live-capsule.speaking .cv-eq i { background: var(--cyan); }
+  .live-capsule.muted .cv-eq i { background: var(--muted); }
+  .cv-state { font-size: 12px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .cv-icon-btn {
+    width: 32px; height: 28px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; padding: 0;
+    transition: background .15s, border-)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(color .15s, color .15s;
+  }
+  .cv-icon-btn:hover, .cv-icon-btn.open { background: var(--surface-hover); border-color: var(--border-strong); }
+  .cv-icon-btn.sm { width: 24px; height: 24px; border: none; background: transparent; color: var(--muted); font-size: 16px; }
+  .cv-icon-btn.sm:hover { background: var(--surface-hover); color: var(--text); }
+  .cv-icon-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
+  .cv-icon-btn.muted-on { background: #2b181b; color: #fca5a5; border-color: #59262c; }
+
+  .cv-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-size: 12px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s;
+  }
+  .cv-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .cv-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
+  .cv-btn.interrupt { background: #142633; color: var(--cyan); border-color: #214a60; }
+  .cv-btn.interrupt:hover { background: #193243; border-color: #2c6280; }
+  .cv-btn.stop { background: #2b181b; color: #fca5a5; border-color: #59262c; }
+  .cv-btn.stop:hover { background: #381e22; border-color: #78333b; }
+
+  /* Transient Error Notice Pill */
+  .cv-notice {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px 6px 12px; margin-bottom: 8px; border-radius: 10px;
+    background: #2b181b; border: 1px solid #59262c; color: #fca5a5; font-size: 12px;
+  }
+  .cv-notice > span { min-width: 0; overflow-wrap: anywhere; }
+
+  /* Docked Side-by-Side Webcam inside Composer Body */
+  .cv-cam-dock {
+    width: 148px; flex-shrink: 0; padding: 10px 0 6px 12px;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .cv-cam-frame {
+    position: relative; width: 136px; height: 76px; border-radius: 8px;
+    overflow: hidden; background: #090b0e; border: 1px solid var(--border-strong);
+  }
+  .cv-video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cv-cam-pill {
+    position: absolute; top: 5px; left: 5px;
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 6px; border-radius: 99px; font-size: 10px; font-weight: 600;
+    background: rgba(12, 14, 17, 0.78); color: var(--text); letter-spacing: 0.3px;
+  }
+  .cv-cam-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .cv-cam-dock.streaming .cv-cam-dot { background: var(--green); }
+  .cv-cam-close {
+    position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 6px;
+    border: none; background: rgba(12, 14, 17, 0.78); color: var(--text);
+    cursor: pointer; font-size: 13px; line-height: 1;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .cv-cam-close:hover { background: rgba(43, 24, 27, 0.92); color: #fca5a5; }
+  .cv-snap-btn {
+    width: 136px; height: 24px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--canvas); color: var(--text); font-size: 11px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  .cv-snap-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+
+  /* Floating Audio & Camera Settings Popover (viewport-clamped fixed, 0px layout shift) */
+  .cv-popover {
+    position: fixed; right: 16px; bottom: 80px;
+    width: 310px; max-width: calc(100vw - 24px); max-height: 420px;
+    overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
+    background: #141820; border: 1px solid var(--border-strong);
+    border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.52); z-index: 60;
+  }
+  .cv-pop-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 10px 8px 12px; border-bottom: 1px solid #202630;
+    font-size: 12px; font-weight: 600; color: var(--text);
+  }
+  .cv-pop-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 9px; }
+  .cv-field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .cv-field select, .cv-field input {
+    width: 100%; background: var(--canvas); color: var(--text);
+    border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font-size: 12px;
+  }
+  .cv-inline-row { display: flex; gap: 6px; align-items: center; }
+  .cv-inline-row select { flex: 1; min-width: 0; }
+  .cv-adv { border-top: 1px solid #202630; padding-top: 8px; }
+  .cv-adv summary {
+    font-size: 11px; font-weight: 500; color: var(--muted); cursor: pointer; user-select: none;
+  }
+  .cv-adv summary:hover { color: var(--text); }
+  .cv-adv-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .cv-pop-status {
+    font-size: 11px; color: var(--green); padding: 5px 8px; border-radius: 7px;
+    background: #12261e; border: 1px solid #1f4d3b;
+  }
+  .cv-pop-status.err { color: #fca5a5; background: #2b181b; border-color: #59262c; }
+
+  /* Network Endpoints (Workstation / LAN) in Models View */
+  .ep-form-card { margin-bottom: 14px; }
+  .ep-form-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px;
+  }
+  @media (max-width: 720px) { .ep-form-grid { grid-template-columns: 1fr; } }
+  .ep-form-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .ep-input {
+    width: 100%; background: var(--canvas); color: var(--text);
+    border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; font-size: 12px;
+  }
+  .ep-form-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px;
+  }
+  .ep-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .pill-btn.danger { color: #fca5a5; border-color: #59262c; }
+  .pill-btn.danger:hover { background: #2b181b; }
 </style>
 </head>
 <body>
@@ -530,52 +721,177 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
         <div class="stream hidden" id="stream"></div>
 
         <div class="composer-outer">
-          <div class="composer">
-            <div class="composer-top">
-              <div class="model-info">
-                <div class="model-badge" id="modelIcon">&#10022;</div>
-                <div>
-                  <div class="model-title" id="modelTitle">Klein 9B</div>
-                  <div class="seg-switch hidden" id="imageModelSwitch" role="group" aria-label="Image model">
-                    <button type="button" class="seg-btn active" data-img-model="klein-9b">Klein 9B</button>
-                    <button type="button" class="seg-btn" data-img-model="h3-image">H3 Image</button>
+          <div class="composer-anchor">
+            <!-- 1. Floating Audio & Camera Settings Popover (viewport-clamped, 0px layout shift) -->
+            <div class="cv-popover hidden" id="cvDrawer" role="dialog" aria-label="Audio &amp; Camera">
+              <div class="cv-pop-head">
+                <span id="cvPopTitle">Audio &amp; Camera</span>
+                <button type="button" class="cv-icon-btn sm" id="cvPopCloseBtn" title="Close" aria-label="Close">&times;</button>
+              </div>
+              <div class="cv-pop-body">
+                <div class="cv-field">
+                  <label for="cvMicSel" id="cvMicLbl">Microphone</label>
+                  <select id="cvMicSel"><option value="">System Default Mic</option></select>
+                </div>
+                <div class="cv-field">
+                  <label for="cvSpkSel" id="cvSpkLbl">Headset</label>
+                  <div class="cv-inline-row">
+                    <select id="cvSpkSel"><option value="">System Default Headset</option></select>
+                    <button type="button" class="cv-btn" id="cvTestSpkBtn">Test</button>
                   </div>
-                  <div class="model-sub" id="modelSub">Fast local image generation</div>
+                </div>
+                <div class="cv-field">
+                  <label for="cvCamSel" id="cvCamLbl">Webcam</label>
+                  <div class="cv-inline-row">
+                    <select id="cvCamSel"><option value="">System Default Webcam</option></select>
+                    <button type="button" class="cv-btn" id="cvCamPreviewBtn">Preview</button>
+                  </div>
+                </div>
+                <div class="cv-pop-status hidden" id="cvPopStatus" role="status" aria-live="polite"></div>
+                <details class="cv-adv" id="cvAdvDetails">
+                  <summary id="cvAdvSummary">Advanced</summary>
+                  <div class="cv-adv-stack">
+                    <div class="cv-field">
+                      <label for="cvEngineSel" id="cvEngineLbl">Duplex Engine</label>
+                      <select id="cvEngineSel">
+                        <option value="local">Local Voice Bridge (Whisper + Piper)</option>
+                        <option value="minicpm">MiniCPM-o 5.5 (Full-Duplex WS)</option>
+                        <option value="custom">Custom WS...</option>
+                      </select>
+                    </div>
+                    <div class="cv-field">
+                      <label for="cvLangSel" id="cvLangLbl">Voice Language</label>
+                      <select id="cvLangSel">
+                        <option value="fr">Français</option>
+                        <option value="en">English</option>
+                        <option value="es">Español</option>
+                      </select>
+                    </div>
+                    <div class="cv-field">
+                      <label for="cvWsUrl" id="cvWsLbl">Duplex WS URL</label>
+                      <input id="cvWsUrl" type="text" placeholder="ws://127.0.0.1:8080/backend" />
+                    </div>
+                    <div class="cv-field">
+                      <label for="cvHeavySel" id="cvHeavyLbl">Heavy Model Escalation</label>
+                      <select id="cvHeavySel"><option value="">None (Fast mod)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(el only)</option></select>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <!-- 2. Transient Inline Notice -->
+            <div class="cv-notice hidden" id="cvNotice" role="alert">
+              <span id="cvNoticeText"></span>
+              <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">&times;</button>
+            </div>
+
+            <!-- 3. Floating Live Capsule (mounted ONLY when Live session is active, 8px above .composer) -->
+            <div class="live-capsule hidden" id="chatVoiceBar" role="region" aria-label="Live Duplex controls">
+              <div class="lc-left">
+                <span class="lc-dot" id="cvLiveDot" aria-hidden="true"></span>
+                <span class="cv-eq" id="cvEq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                <span class="cv-state" id="cvStateLabel">Listening</span>
+              </div>
+              <div class="lc-right">
+                <button type="button" class="cv-icon-btn" id="cvMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
+                  <svg class="ico-mic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                  <svg class="ico-mic-off hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                </button>
+                <button type="button" class="cv-btn interrupt hidden" id="cvInterruptBtn" title="Interrupt">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                  <span id="cvInterruptTxt">Interrupt</span>
+                </button>
+                <button type="button" class="cv-icon-btn" id="cvCamBtn" aria-pressed="false" title="Toggle webcam" aria-label="Toggle webcam">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                </button>
+                <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Audio &amp; Camera settings" aria-label="Audio &amp; Camera settings">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
+                </button>
+                <button type="button" class="cv-btn stop" id="cvStartBtn" title="Stop">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8"></rect></svg>
+                  <span id="cvStartTxt">Stop</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 4. Main Composer Card -->
+            <div class="composer">
+              <div class="composer-top" id="composerTop">
+                <div class="model-info">
+                  <div class="model-badge" id="modelIcon">&#10022;</div>
+                  <div class="model-meta">
+                    <div class="model-title" id="modelTitle">Klein 9B</div>
+                    <div class="seg-switch hidden" id="imageModelSwitch" role="group" aria-label="Image model">
+                      <button type="button" class="seg-btn active" data-img-model="klein-9b">Klein 9B</button>
+                      <button type="button" class="seg-btn" data-img-model="h3-image">H3 Image</button>
+                    </div>
+                    <div class="model-sub" id="modelSub">Fast local image generation</div>
+                  </div>
+                </div>
+                <div class="top-actions">
+                  <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
+                  <span class="status-chip off" id="modelStatus">Checking…</span>
                 </div>
               </div>
-              <div class="top-actions">
-                <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
-                <span class="status-chip off" id="modelStatus">Checking…</span>
+
+              <div class="adv-drawer hidden expert-only" id="advDrawer">
+                <div><label>Width</label><input id="optW" type="number" value="512" step="64" min="256" max="1536" /></div>
+                <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
+                <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
+                <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
               </div>
-            </div>
 
-            <div class="adv-drawer hidden expert-only" id="advDrawer">
-              <div><label>Width</label><input id="optW" type="number" value="512" step="64" min="256" max="1536" /></div>
-              <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
-              <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
-              <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
-            </div>
-
-            <div id="attachPreview" class="attach-preview hidden"></div>
-            <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
-
-            <div class="composer-bot">
-              <div class="mode-pills">
-                <button class="chip img-active" id="pillImage">Image</button>
-                <button class="chip" id="pillVideo">Video</button>
-                <button class="chip" id="pillChat">Chat</button>
-                <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
-                <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
-                <select class="chip" id="presetSelect" title="Image format">
-                  <option value="512x512">Square · 512×512</option>
-                  <option value="768x768">Square · 768×768</option>
-                  <option value="1024x1024">Square · 1024×1024</option>
-                  <option value="832x512">Landscape · 832×512</option>
-                  <option value="512x832">Portrait · 512×832</option>
-                </select>
-                <select class="chip hidden" id="chatModelSelect" aria-label="Chat model" title="Chat model"></select>
+              <div class="composer-body">
+                <div class="cv-cam-dock hidden" id="cvCamDock">
+                  <div class="cv-cam-frame">
+                    <video id="cvVideoPreview" class="cv-video" autoplay muted playsinline></video>
+                    <canvas id="cvCanvas" class="hidden"></canvas>
+                    <span class="cv-cam-pill" id="cvCamPill"><i class="cv-cam-dot"></i><span id="cvCamStatus">CAM</span></span>
+                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop webcam" aria-label="Stop webcam">&times;</button>
+                  </div>
+                  <button type="button" class="cv-snap-btn" id="cvSnapBtn">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+                    <span id="cvSnapTxt">Snap</span>
+                  </button>
+                </div>
+                <div class="composer-input-col">
+                  <div id="attachPreview" class="attach-preview hidden"></div>
+                  <textarea id="promptInput" rows="2" placeholder="A cozy cabin in snowy mountains at sunset..."></textarea>
+                </div>
               </div>
-              <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
+
+              <div class="composer-bot">
+                <div class="mode-pills">
+                  <button class="chip img-active" id="pillImage">Image</button>
+                  <button class="chip" id="pillVideo">Video</button>
+                  <button class="chip" id="pillChat">Chat</button>
+                  <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  <button type="button" class="chip icon-chip hidden" id="attachImgBtn" title="Attach image" aria-label="Attach image">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                  </button>
+                  <select class="chip" id="presetSelect" title="Image format">
+                    <option value="512x512">Square · 512×512</option>
+                    <option value="768x768">Square · 768×768</option>
+                    <option value="1024x1024">Square · 1024×1024</option>
+                    <option value="832x512">Landscape · 832×512</option>
+                    <option value="512x832">Portrait · 512×832</option>
+                  </select>
+                  <select class="chip hidden" id="chatEndpointSelect" aria-label="Endpoint" title="Endpoint"></select>
+                  <select class="chip hidden" id="chatModelSelect" aria-label="Chat model" title="Chat model"></select>
+                </div>
+                <div class="composer-actions">
+                  <div class="live-split" id="liveSplitBtn">
+                    <button type="button" class="live-main" id="liveLaunchBtn" title="Start Live Duplex (Voice + Photo + Webcam)">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
+                      <span id="liveLaunchTxt">Live</span>
+                    </button>
+                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, webcam and duplex settings" aria-label="Audio, webcam and duplex settings">&#9662;</button>
+                  </div>
+                  <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -594,6 +910,38 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
         <div class="card-grid" id="profilesGrid"></div>
         <h3 id="discoverHeading" style="margin:26px 0 10px;font-size:15px;font-weight:600">Discover</h3>
         <div class="card-grid" id="catalogGrid"></div>
+
+        <h3 id="lanEndpointsHeading" style="margin:28px 0 4px;font-size:15px;font-weight:600">Network Endpoints (Workstation / LAN)</h3>
+        <p class="desc" id="lanEndpointsSub" style="margin-bottom:12px">Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.</p>
+        <div class="card ep-form-card">
+          <div class="ep-form-grid">
+            <div><label for="epId">ID</label><input class="ep-input" id="epId" type="text" placeholder="workstation-qwen4" /></div>
+            <div><label for="epName">Name</label><input class="ep-input" id="epName" type="text" placeholder="Workstation Qwen4" /></div>
+            <div><label for="epUrl">URL</label><input class="ep-input" id="epUrl" type="text" placeholder="http://192.168.1.42:8080" /></div>
+            <div><label for="epModel">Default Model</label><input class="ep-input" id="epModel" type="text" placeholder="qwen4-35b-a3b" /></div>
+            <div>
+              <label for="epRole">Role</label>
+              <select class="ep-input" id="epRole">
+                <option value="primary">primary</option>
+                <option value="escalate">escalate</option>
+                <option value="chat">chat</option>
+              </select>
+            </div>
+         )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(   <div><label for="epKey">API Key (optional)</label><input class="ep-input" id="epKey" type="password" placeholder="optional" /></div>
+          </div>
+          <div class="ep-form-foot">
+            <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+              <input type="checkbox" id="epVision" checked /> Vision capable
+            </label>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span id="epFormMsg" style="font-size:11px;color:var(--muted)"></span>
+              <button type="button" class="pill-btn" id="probeAllEpBtn">Probe All</button>
+              <button type="button" class="pill-btn active" id="addEpBtn">Add &amp; Probe</button>
+            </div>
+          </div>
+        </div>
+        <div class="card-grid" id="endpointsGrid"></div>
       </div>
     </div>
 
@@ -725,8 +1073,9 @@ window.FELSIC_LOCALES.en = {
     cat_installed: 'Installed',
     cat_not_installed: 'Not installed',
     attach_img: 'Attach image',
+    attach_img_live: 'Send photo now (or attach if typing)',
     attach_remove: 'Remove image',
-    attach_too_large: 'Image too large (max 1 MB).',
+    attach_too_large: 'Image too large (max 15 MB).',
     attach_bad_type: 'Unsupported image type (PNG, JPEG, WebP).',
     thinking: 'Thinking…',
     start_err: 'Could not start generation.',
@@ -755,7 +1104,67 @@ window.FELSIC_LOCALES.en = {
     auth_desc: 'Enter your Felsic access token to connect.',
     auth_placeholder: 'Access token',
     auth_connect: 'Connect',
-    auth_invalid: 'Invalid access token.'
+    auth_invalid: 'Invalid access token.',
+    live_btn: 'Live',
+    live_start_title: 'Start Live Duplex (Voice + Photo + Webcam)',
+    live_cfg_title: 'Audio, webcam and duplex settings',
+    pop_title: 'Audio & Camera',
+    pop_close: 'Close',
+    hero_chat_duplex: 'Speak live, share photos or stream your webcam, or type below.',
+    ph_duplex: 'Type a message or attach a photo while Live is active...',
+    sub_duplex_local: 'Live full-duplex (Local Bridge)',
+    sub_duplex_ws: 'Live full-duplex (MiniCPM-o 5.5 WS)',
+    sub_minicpm_ready: 'Workstation · Chat, Vision & Live Duplex',
+    voice_stop: 'Stop',
+    voice_mute: 'Mute mic',
+    voice_unmute: 'Unmute mic',
+    voice_interrupt: 'Interrupt',
+    voice_webcam: 'Toggle webcam',
+    voice_webcam_stop: 'Stop webcam',
+    voice_preview: 'Preview',
+    voice_cam_hide: 'Hide',
+    voice_snap: 'Snap',
+    voice_cam_badge: 'CAM',
+    voice_cam_live_badge: 'LIVE',
+    voice_audio: 'Audio & Camera settings',
+    voice_connecting: 'Connecting...',
+    voice_listening: 'Listening',
+    voice_listening_cam: 'Listening · Cam',
+    voice_speaking: 'Speaking',
+    voice_muted: 'Muted',
+    voice_interrupted: 'Interrupted',
+    voice_chime_ok: 'Test tone played in headset',
+    voice_photo_sent: 'Photo sent to Live',
+    voice_cam_preview: 'Webcam preview active',
+    voice_mic: 'Microphone',
+    voice_headset: 'Headset',
+    voice_camera: 'Webcam',
+    voice_test: 'Test',
+    voice_engine: 'Duplex Engine',
+    voice_engine_local: 'Local Voice Bridge (Whisper + Piper)',
+    voice_engine_ws: 'MiniCPM-o 5.5 (Full-Duplex WS)',
+    voice_engine_custom: 'Custom WS...',
+    voice_advanced: 'Advanced',
+    voice_ws_url: 'Duplex WS URL',
+    voice_heavy_model: 'Heavy Model Escalation',
+    voice_heavy_none: 'None (Fast model only)',
+    voice_lang: 'Voice Language',
+    voice_sys_mic: 'System Default Mic',
+    voice_sys_headset: 'System Default Headset',
+    voice_sys_cam: 'System Default Webcam',
+    minicpm_title: 'MiniCPM-o 5.5 (Omni)',
+    minicpm_desc: 'Full-duplex voice, photo & webcam via MiniCPM-o 5.5 WS or HTTP endpoint.',
+    minicpm_connect_btn: 'Connect MiniCPM-o 5.5',
+    minicpm_use_btn: 'Use in Chat',
+    minicpm_url_ph: 'ws://host:8080/backend or http://host:19095',
+    lan_endpoints_title: 'Network Endpoints (Workstation / LAN)',
+    lan_endpoints_sub: 'Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.',
+    lan_add_btn: 'Add & Probe',
+    lan_probe_all: 'Probe All',
+    lan_probe: 'Probe',
+    lan_set_primary: 'Set Primary',
+    lan_delete: 'Delete',
+    lan_empty: 'No network endpoints registered yet. Add your Workstation Strata / Qwen4 / NemoChonk URL above.'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -783,7 +1192,8 @@ window.FELSIC_LOCALES.fr = {
     chat_chip: 'Chat',
     sub_image: 'Génération d’image locale rapide',
     sub_video: 'Génération vidéo + audio stéréo locale native',
-    sub_chat_ready: 'Prêt pour la conversation',
+    sub_chat_ready: 'Prê)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(t pour la conversation',
     sub_chat_off: 'Lancez un serveur Strata local pour discuter',
     st_ready: 'Prêt',
     st_setup: 'Configuration requise',
@@ -840,8 +1250,9 @@ window.FELSIC_LOCALES.fr = {
     cat_installed: 'Installé',
     cat_not_installed: 'Non installé',
     attach_img: 'Joindre une image',
+    attach_img_live: 'Envoyer une photo en direct (ou joindre au texte)',
     attach_remove: 'Retirer l’image',
-    attach_too_large: 'Image trop lourde (max 1 Mo).',
+    attach_too_large: 'Image trop lourde (max 15 Mo).',
     attach_bad_type: 'Format d’image non supporté (PNG, JPEG, WebP).',
     thinking: 'Réflexion…',
     start_err: 'Impossible de démarrer la génération.',
@@ -870,7 +1281,67 @@ window.FELSIC_LOCALES.fr = {
     auth_desc: 'Saisissez votre jeton d’accès Felsic pour vous connecter.',
     auth_placeholder: 'Jeton d’accès',
     auth_connect: 'Connexion',
-    auth_invalid: 'Jeton d’accès invalide.'
+    auth_invalid: 'Jeton d’accès invalide.',
+    live_btn: 'Live',
+    live_start_title: 'Démarrer le Duplex live (Voix + Photo + Webcam)',
+    live_cfg_title: 'Réglages audio, webcam et duplex',
+    pop_title: 'Audio & Caméra',
+    pop_close: 'Fermer',
+    hero_chat_duplex: 'Parlez en direct, envoyez des photos ou votre webcam, ou écrivez ci-dessous.',
+    ph_duplex: 'Écrivez un message ou joignez une photo pendant le Live...',
+    sub_duplex_local: 'Full-duplex en direct (Pont local)',
+    sub_duplex_ws: 'Full-duplex en direct (MiniCPM-o 5.5 WS)',
+    sub_minicpm_ready: 'Workstation · Chat, Vision et Live Duplex',
+    voice_stop: 'Arrêter',
+    voice_mute: 'Couper le micro',
+    voice_unmute: 'Réactiver le micro',
+    voice_interrupt: 'Interrompre',
+    voice_webcam: 'Activer la webcam',
+    voice_webcam_stop: 'Couper la webcam',
+    voice_preview: 'Aperçu',
+    voice_cam_hide: 'Masquer',
+    voice_snap: 'Capturer',
+    voice_cam_badge: 'CAM',
+    voice_cam_live_badge: 'LIVE',
+    voice_audio: 'Réglages audio et caméra',
+    voice_connecting: 'Connexion...',
+    voice_listening: 'À l’écoute',
+    voice_listening_cam: 'À l’écoute · Cam',
+    voice_speaking: 'Réponse...',
+    voice_muted: 'Micro coupé',
+    voice_interrupted: 'Interrompu',
+    voice_chime_ok: 'Son de test joué dans le casque',
+    voice_photo_sent: 'Photo envoyée au Live',
+    voice_cam_preview: 'Aperçu webcam actif',
+    voice_mic: 'Microphone',
+    voice_headset: 'Casque',
+    voice_camera: 'Webcam',
+    voice_test: 'Tester',
+    voice_engine: 'Moteur duplex',
+    voice_engine_local: 'Pont vocal local (Whisper + Piper)',
+    voice_engine_ws: 'MiniCPM-o 5.5 (Full-Duplex WS)',
+    voice_engine_custom: 'WS personnalisé...',
+    voice_advanced: 'Avancé',
+    voice_ws_url: 'URL WS Duplex',
+    voice_heavy_model: 'Escalade modèle lourd',
+    voice_heavy_none: 'Aucun (modèle rapide seul)',
+    voice_lang: 'Langue vocale',
+    voice_sys_mic: 'Micro par défaut',
+    voice_sys_headset: 'Casque par défaut',
+    voice_sys_cam: 'Webcam par défaut',
+    minicpm_title: 'MiniCPM-o 5.5 (Omni)',
+    minicpm_desc: 'Voix, photo et webcam full-duplex via WS MiniCPM-o 5.5 ou endpoint HTTP.',
+    minicpm_connect_btn: 'Connecter MiniCPM-o 5.5',
+    minicpm_use_btn: 'Utiliser dans le Chat',
+    minicpm_url_ph: 'ws://host:8080/backend ou http://host:19095',
+    lan_endpoints_title: 'Endpoints réseau (Workstation / LAN)',
+    lan_endpoints_sub: 'Connectez un serveur Strata ou OpenAI distant pour le Chat et l’escalade vers un gros modèle.',
+    lan_add_btn: 'Ajouter & Tester',
+    lan_probe_all: 'Tout tester',
+    lan_probe: 'Tester',
+    lan_set_primary: 'Définir principal',
+    lan_delete: 'Supprimer',
+    lan_empty: 'Aucun endpoint réseau enregistré. Ajoutez l’URL Strata / Qwen4 / NemoChonk de votre Workstation ci-dessus.'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -955,8 +1426,9 @@ window.FELSIC_LOCALES.es = {
     cat_installed: 'Instalado',
     cat_not_installed: 'No instalado',
     attach_img: 'Adjuntar imagen',
+    attach_img_live: 'Enviar foto en directo (o adjuntar al texto)',
     attach_remove: 'Quitar imagen',
-    attach_too_large: 'Imagen demasiado grande (máx. 1 MB).',
+    attach_too_large: 'Imagen demasiado grande (máx. 15 MB).',
     attach_bad_type: 'Formato no soportado (PNG, JPEG, WebP).',
     thinking: 'Pensando…',
     start_err: 'No se pudo iniciar la generación.',
@@ -967,7 +1439,8 @@ window.FELSIC_LOCALES.es = {
     profile_active: 'Activo',
     profile_error: 'No se pudo iniciar el perfil.',
     prog_queued: 'Iniciando…',
-    prog_encoding: 'Leyendo tu prompt…',
+    prog_)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(encoding: 'Leyendo tu prompt…',
     prog_step: 'Paso',
     prog_decoding_img: 'Finalizando la imagen…',
     prog_decoding_vid: 'Decodificando fotogramas…',
@@ -985,7 +1458,67 @@ window.FELSIC_LOCALES.es = {
     auth_desc: 'Introduce tu token de acceso de Felsic para conectar.',
     auth_placeholder: 'Token de acceso',
     auth_connect: 'Conectar',
-    auth_invalid: 'Token de acceso no válido.'
+    auth_invalid: 'Token de acceso no válido.',
+    live_btn: 'Live',
+    live_start_title: 'Iniciar Dúplex live (Voz + Foto + Webcam)',
+    live_cfg_title: 'Ajustes de audio, webcam y dúplex',
+    pop_title: 'Audio y cámara',
+    pop_close: 'Cerrar',
+    hero_chat_duplex: 'Habla en directo, comparte fotos o tu webcam, o escribe abajo.',
+    ph_duplex: 'Escribe un mensaje o adjunta una foto durante Live...',
+    sub_duplex_local: 'Full-duplex en directo (Puente local)',
+    sub_duplex_ws: 'Full-duplex en directo (MiniCPM-o 5.5 WS)',
+    sub_minicpm_ready: 'Workstation · Chat, Visión y Live Dúplex',
+    voice_stop: 'Detener',
+    voice_mute: 'Silenciar micro',
+    voice_unmute: 'Activar micro',
+    voice_interrupt: 'Interrumpir',
+    voice_webcam: 'Activar webcam',
+    voice_webcam_stop: 'Detener webcam',
+    voice_preview: 'Vista previa',
+    voice_cam_hide: 'Ocultar',
+    voice_snap: 'Foto',
+    voice_cam_badge: 'CAM',
+    voice_cam_live_badge: 'LIVE',
+    voice_audio: 'Ajustes de audio y cámara',
+    voice_connecting: 'Conectando...',
+    voice_listening: 'Escuchando',
+    voice_listening_cam: 'Escuchando · Cam',
+    voice_speaking: 'Hablando...',
+    voice_muted: 'Silenciado',
+    voice_interrupted: 'Interrumpido',
+    voice_chime_ok: 'Tono de prueba reproducido',
+    voice_photo_sent: 'Foto enviada al Live',
+    voice_cam_preview: 'Vista previa de webcam activa',
+    voice_mic: 'Micrófono',
+    voice_headset: 'Auriculares',
+    voice_camera: 'Webcam',
+    voice_test: 'Probar',
+    voice_engine: 'Motor dúplex',
+    voice_engine_local: 'Puente vocal local (Whisper + Piper)',
+    voice_engine_ws: 'MiniCPM-o 5.5 (Full-Duplex WS)',
+    voice_engine_custom: 'WS personalizado...',
+    voice_advanced: 'Avanzado',
+    voice_ws_url: 'URL WS Dúplex',
+    voice_heavy_model: 'Escalado a modelo pesado',
+    voice_heavy_none: 'Ninguno (solo modelo rápido)',
+    voice_lang: 'Idioma de voz',
+    voice_sys_mic: 'Micrófono predeterminado',
+    voice_sys_headset: 'Auriculares predeterminados',
+    voice_sys_cam: 'Webcam predeterminada',
+    minicpm_title: 'MiniCPM-o 5.5 (Omni)',
+    minicpm_desc: 'Voz, foto y webcam full-duplex por WS MiniCPM-o 5.5 o endpoint HTTP.',
+    minicpm_connect_btn: 'Conectar MiniCPM-o 5.5',
+    minicpm_use_btn: 'Usar en el Chat',
+    minicpm_url_ph: 'ws://host:8080/backend o http://host:19095',
+    lan_endpoints_title: 'Endpoints de red (Workstation / LAN)',
+    lan_endpoints_sub: 'Conecta un servidor Strata o OpenAI remoto para Chat y escalado a modelos grandes.',
+    lan_add_btn: 'Añadir y probar',
+    lan_probe_all: 'Probar todos',
+    lan_probe: 'Probar',
+    lan_set_primary: 'Marcar principal',
+    lan_delete: 'Eliminar',
+    lan_empty: 'No hay endpoints de red registrados. Añade arriba la URL Strata / Qwen4 / NemoChonk de tu Workstation.'
 };
 
 // Copyright (c) 2026 cobra91.
@@ -1003,10 +1536,30 @@ const API_BASE = (!_isTauriOrigin && (location.protocol === 'http:' || location.
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 const TOKEN_KEY = 'felsic_studio_api_token_v1';
+const CV_STORAGE_KEY = 'felsic_studio_voice_prefs_v1';
+const MINICPM_WS_KEY = 'felsic_studio_minicpm_ws_v1';
 let apiToken = '';
 try { apiToken = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) {}
 
+let FELSIC_TOKEN = (document.querySelector('meta[name="felsic-token"]') || {}).content || '';
 const _nativeFetch = window.fetch.bind(window);
+let _tokenBootstrapPromise = null;
+async function ensureFelsicToken(forceRefresh = false) {
+  if (FELSIC_TOKEN && !forceRefresh) return FELSIC_TOKEN;
+  if (!_tokenBootstrapPromise) {
+    _tokenBootstrapPromise = _nativeFetch((API_BASE || '') + '/')
+      .then(r => r.ok ? r.text() : '')
+      .then(html => {
+        const m = html.match(/<meta\s+name="felsic-token"\s+content="([^"]+)"/i);
+        if (m && m[1]) FELSIC_TOKEN = m[1];
+        return FELSIC_TOKEN;
+      })
+      .catch(() => '')
+      .finally(() => { _tokenBootstrapPromise = null; });
+  }
+  return _tokenBootstrapPromise;
+}
+
 function showAuthOverlay(errMsg) {
   const ov = document.getElementById('authOverlay');
   if (!ov) return;
@@ -1023,16 +1576,45 @@ function showAuthOverlay(errMsg) {
 
 window.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+  const method = ((init && init.method) || 'GET').toUpperCase();
   const isApi = url.startsWith('/v1/') || (API_BASE && url.startsWith(API_BASE + '/v1/'));
-  const opts = init ? Object.assign({}, init) : {};
-  if (isApi && apiToken) {
-    const hdrs = new Headers(opts.headers || {});
-    if (!hdrs.has('Authorization')) hdrs.set('Authorization', 'Bearer ' + apiToken);
-    opts.headers = hdrs;
+  const needsCsrf = isApi && !apiToken && method !== 'GET';
+  if (needsCsrf && !FELSIC_TOKEN) {
+    await ensureFelsicToken();
   }
-  const resp = await _nativeFetch(input, opts);
+  const buildOpts = () => {
+    const opts = init ? Object.assign({}, init) : {};
+    if (isApi && (apiToken || FELSIC_TOKEN)) {
+      const hdrs = new Headers(opts.headers || {});
+      if (apiToken && !hdrs.has('Authorization')) hdrs.set('Authorization', 'Bearer ' + apiToken);
+      if (FELSIC_TOKEN && !hdrs.has('X-Felsic-Token')) hdrs.set('X-Felsic-Token', FELSIC_TOKEN);
+      opts.headers = hdrs;
+    }
+    return opts;
+  };
+  let resp = await _nativeFetch(input, buildOpts());
   if (isApi && resp.status === 401) {
-    showAuthOverlay(apiToken ? i18n('auth_invalid') : '');
+    let isCsrfMissing = false;
+    try {
+      const cloneTxt = await resp.clone().text();
+      isCsrfMissing = cloneTxt.includes('unauthorized_missing_felsic_token');
+    } catch (e) {}
+    if (isCsrfMissing) {
+      await ensureFelsicToken(true);
+      if (FELSIC_TOKEN) {
+        resp = await _nativeFetch(input, buildOpts());
+      }
+    }
+    if (resp.status === 401) {
+      let stillCsrfOnly = false;
+      try {
+        const txt2 = await resp.clone().text();
+        stillCsrfOnly = txt2.includes('unauthorized_missing_felsic_token');
+      } catch (e) {}
+      if (!stillCsrfOnly) {
+        showAuthOverlay(apiToken ? i18n('auth_invalid') : '');
+      }
+    }
   }
   return resp;
 };
@@ -1053,9 +1635,60 @@ function applyMediaSrc(el, fullUrl) {
   }).catch(() => {});
 }
 
-const MAX_ATTACH_BYTES = 1 * 1024 * 1024;
+const MAX_RAW_ATTACH_BYTES = 15 * 1024 * 1024;
+const DOWNSCALE_THRESHOLD_BYTES = 1 * 1024 * 1024;
 const ALLOWED_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 let pendingImage = null; // { name, type, dataUrl }
+
+function readAndNormalizeImageFile(file, onReady, onError) {
+  if (!file) return;
+  if (!ALLOWED_IMG_TYPES.has(file.type)) {
+    if (onError) onError(i18n('attach_bad_type'));
+    return;
+  }
+  if (file.size > MAX_RAW_ATTACH_BYTES) {
+    if (onError) onError(i18n('attach_too_large'));
+    return;
+  }
+  if (file.size <= DOWNSCALE_THRESHOLD_BYTES) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (result.startsWith('data:image/')) onReady({ name: file.name, type: file.type, dataUrl: result });
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
+  const objUrl = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const maxDim = 1280;
+      let w = img.naturalWidth || 1280;
+      let h = img.naturalHeight || 720;
+      if (w > maxDim || h > maxDim) {
+        const sc = maxDim / Math.max(w, h);
+        w = Math.max(1, Math.round(w * sc));
+        h = Math.max(1, Math.round(h * sc));
+      }
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const dataUrl = c.toDataURL('image/jpeg', 0.82);
+      onReady({ name: file.name, type: 'image/jpeg', dataUrl });
+    } catch (e) {
+      if (onError) onError(i18n('attach_bad_type'));
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(objUrl);
+    if (onError) onError(i18n('attach_bad_type'));
+  };
+  img.src = objUrl;
+}
 
 function renderAttachPreview() {
   const box = document.getElementById('attachPreview');
@@ -1094,45 +1727,97 @@ function clearPendingImage() {
 
 function handleAttachFile(file) {
   if (!file) return;
-  if (!ALLOWED_IMG_TYPES.has(file.type)) {
-    clearPendingImage();
-    const box = document.getElementById('attachPreview');
-    if (box) {
-      box.classList.remove('hidden');
-      box.textContent = i18n('attach_bad_type');
+  readAndNormalizeImageFile(
+    file,
+    (imgObj) => {
+      const promptEl = document.getElementById('promptInput');
+      const hasTypedText = !!(promptEl && promptEl.value.trim());
+      if (chatVoice.active && chatVoice.ready && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN && !hasTypedText) {
+        const input = document.getElementById('imgFileInput');
+        if (input) input.value = '';
+        sendLiveDuplexTextAndPhoto('', imgObj.dataUrl);
+      } else {
+        pendingImage = imgObj;
+        renderAttachPreview();
+      }
+    },
+    (errMsg) => {
+      clearPendingImage();
+      const box = document.getElementById('attachPreview');
+      if (box) {
+        box.classList.remove('hidden');
+        box.textContent = errMsg;
+      }
     }
-    return;
-  }
-  if (file.size > MAX_ATTACH_BYTES) {
-    clearPendingImage();
-    const box = document.getElementById('attachPreview');
-    if (box) {
-      box.classList.remove('hidden');
-      box.textContent = i18n('attach_too_large');
-    }
-    return;
-  }
-  const reader = new FileReader();
-  reader.onload = () => {
-    const result = typeof reader.result === 'string' ? reader.result : '';
-    if (!result.startsWith('data:image/')) return;
-    pendingImage = { name: file.name, type: file.type, dataUrl: result };
-    renderAttachPreview();
-  };
-  reader.readAsDataURL(file);
+  );
 }
 
 const LANG_KEY = 'felsic_studio_lang_v1';
 const CHAT_MODEL_KEY = 'felsic_studio_chat_model_v1';
 const IMG_MODEL_KEY = 'felsic_studio_img_model_v1';
+const MINICPM_CHAT_MODEL_ID = '__minicpm_ws__';
 let strataModels = [];
+let studioDuplexWsUrl = '';
+let duplexEngineExplicitCustom = false;
+let miniCpmWsStatus = 'unknown'; // 'unknown' | 'online' | 'offline'
+let activeMiniCpmTurnAbort = null;
+let activeMiniCpmTurnGen = 0;
+let savedChatModelPref = '';
 let selectedChatModel = '';
 let selectedImageModel = 'klein-9b';
-try { selectedChatModel = localStorage.getItem(CHAT_MODEL_KEY) || ''; } catch (e) {}
 try {
-  const savedImg = localStorage.getItem(IMG_MODEL_KEY);
+  savedChatModelPref = localStorage.getItem(CHAT_MODEL_KEY) || '';
+  selectedChatModel = savedChatModelPref;
+} catch (e) {}
+try {
+  const savedImg = localStorage.getIte)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(m(IMG_MODEL_KEY);
   if (savedImg === 'klein-9b' || savedImg === 'h3-image') selectedImageModel = savedImg;
 } catch (e) {}
+
+function isNonLoopbackWsUrl(u) {
+  return typeof u === 'string' &&
+    (u.startsWith('ws://') || u.startsWith('wss://')) &&
+    u !== 'ws://127.0.0.1:8080/backend' &&
+    u !== 'ws://localhost:8080/backend';
+}
+
+function getMiniCpmWsUrl() {
+  let saved = '';
+  try { saved = (localStorage.getItem(MINICPM_WS_KEY) || '').trim(); } catch (e) {}
+  if (duplexEngineExplicitCustom) {
+    return isNonLoopbackWsUrl(saved) ? saved : '';
+  }
+  const u = (studioDuplexWsUrl || '').trim();
+  if (isNonLoopbackWsUrl(u)) return u;
+  return isNonLoopbackWsUrl(saved) ? saved : '';
+}
+
+function minicpmHostLabel(wsUrl) {
+  try {
+    const h = new URL(wsUrl).hostname;
+    return h ? ('MiniCPM-o 5.5 · ' + h) : 'MiniCPM-o 5.5';
+  } catch (e) {
+    return 'MiniCPM-o 5.5';
+  }
+}
+
+function localSelectedChatModel() {
+  return (selectedChatModel && selectedChatModel !== MINICPM_CHAT_MODEL_ID) ? selectedChatModel : '';
+}
+
+function isMiniCpmSelected() {
+  return selectedChatModel === MINICPM_CHAT_MODEL_ID && !!getMiniCpmWsUrl();
+}
+
+function abortActiveMiniCpmTurn(reason = '') {
+  activeMiniCpmTurnGen++;
+  if (typeof activeMiniCpmTurnAbort === 'function') {
+    const fn = activeMiniCpmTurnAbort;
+    activeMiniCpmTurnAbort = null;
+    fn(reason);
+  }
+}
 
 const I18N = window.FELSIC_LOCALES || {};
 
@@ -1193,6 +1878,71 @@ function applyLanguage(lang) {
   setTxt('pillImage', 'img_chip');
   setTxt('pillVideo', 'video_chip');
   setTxt('pillChat', 'chat_chip');
+  setTxt('liveLaunchTxt', 'live_btn');
+  const liveLaunchBtn = document.getElementById('liveLaunchBtn');
+  if (liveLaunchBtn) liveLaunchBtn.title = i18n('live_start_title');
+  const liveCfgBtn = document.getElementById('liveCfgBtn');
+  if (liveCfgBtn) {
+    liveCfgBtn.title = i18n('live_cfg_title');
+    liveCfgBtn.setAttribute('aria-label', i18n('live_cfg_title'));
+  }
+  setTxt('cvPopTitle', 'pop_title');
+  const cvDrawerEl = document.getElementById('cvDrawer');
+  if (cvDrawerEl) cvDrawerEl.setAttribute('aria-label', i18n('pop_title'));
+  ['cvPopCloseBtn', 'cvNoticeCloseBtn'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) {
+      b.title = i18n('pop_close');
+      b.setAttribute('aria-label', i18n('pop_close'));
+    }
+  });
+  setTxt('cvStartTxt', 'voice_stop');
+  const startBtnEl = document.getElementById('cvStartBtn');
+  if (startBtnEl) startBtnEl.title = i18n('voice_stop');
+  setTxt('cvInterruptTxt', 'voice_interrupt');
+  const intBtnEl = document.getElementById('cvInterruptBtn');
+  if (intBtnEl) intBtnEl.title = i18n('voice_interrupt');
+  setTxt('cvSnapTxt', 'voice_snap');
+  const stopCamBtnEl = document.getElementById('cvStopCamBtn');
+  if (stopCamBtnEl) {
+    stopCamBtnEl.title = i18n('voice_webcam_stop');
+    stopCamBtnEl.setAttribute('aria-label', i18n('voice_webcam_stop'));
+  }
+  const cfgBtnEl = document.getElementById('cvCfgBtn');
+  if (cfgBtnEl) {
+    cfgBtnEl.title = i18n('voice_audio');
+    cfgBtnEl.setAttribute('aria-label', i18n('voice_audio'));
+  }
+  setTxt('cvMicLbl', 'voice_mic');
+  setTxt('cvSpkLbl', 'voice_headset');
+  setTxt('cvCamLbl', 'voice_camera');
+  setTxt('cvTestSpkBtn', 'voice_test');
+  setTxt('cvCamPreviewBtn', chatVoice.camActive ? 'voice_cam_hide' : 'voice_preview');
+  setTxt('cvEngineLbl', 'voice_engine');
+  setTxt('cvAdvSummary', 'voice_advanced');
+  setTxt('cvWsLbl', 'voice_ws_url');
+  setTxt('cvHeavyLbl', 'voice_heavy_model');
+  setTxt('cvLangLbl', 'voice_lang');
+  const cvLangEl = document.getElementById('cvLangSel');
+  if (cvLangEl) {
+    let savedCv = {};
+    try { savedCv = JSON.parse(localStorage.getItem(CV_STORAGE_KEY) || '{}'); } catch (e) {}
+    if (!savedCv.lang && ['fr', 'en', 'es'].includes(currentLang)) {
+      cvLangEl.value = currentLang;
+    }
+  }
+  const engSel = document.getElementById('cvEngineSel');
+  if (engSel && engSel.options.length === 3) {
+    engSel.options[0].textContent = i18n('voice_engine_local');
+    engSel.options[1].textContent = i18n('voice_engine_ws');
+    engSel.options[2].textContent = i18n('voice_engine_custom');
+  }
+  const lanH = document.getElementById('lanEndpointsHeading');
+  if (lanH) lanH.textContent = i18n('lan_endpoints_title');
+  const lanSub = document.getElementById('lanEndpointsSub');
+  if (lanSub) lanSub.textContent = i18n('lan_endpoints_sub');
+  setTxt('addEpBtn', 'lan_add_btn');
+  setTxt('probeAllEpBtn', 'lan_probe_all');
   const sendBtn = document.getElementById('sendBtn');
   if (sendBtn) sendBtn.title = i18n('send_title');
   const ps = document.getElementById('presetSelect');
@@ -1211,8 +1961,9 @@ function applyLanguage(lang) {
   if (discH) discH.textContent = i18n('discover_title');
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
-    attachBtn.title = i18n('attach_img');
-    attachBtn.setAttribute('aria-label', i18n('attach_img'));
+    const k = chatVoice.active ? 'attach_img_live' : 'attach_img';
+    attachBtn.title = i18n(k);
+    attachBtn.setAttribute('aria-label', i18n(k));
   }
   setTxt('authTitle', 'auth_title');
   setTxt('authDesc', 'auth_desc');
@@ -1232,17 +1983,57 @@ function applyLanguage(lang) {
   });
   updateGpuModeButtons();
   renderHistory();
-  if (typeof activeView !== 'undefined' && activeView === 'models') refreshModels();
-  setTaskMode(taskMode, false);
+  if (typeof activeView !== 'undefined' && activeView === 'models') {
+    refreshModels();
+    refreshEndpoints();
+  }
+  setTaskMode(taskMode, { keepPopover: true, applyDefaults: false });
 }
 
 let taskMode = 'image';
+let cvPopoverOpen = false;
+let cvPopStatusTimer = null;
 let gpuMode = 'cross';
 let gpuCount = 0;
 let modelState = { agnes: false, strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
 let activeSessionId = null;
 let activeView = 'home';
+let endpointsCache = [];
+const chatVoice = {
+  active: false,
+  ready: false,
+  micMuted: false,
+  aiSpeaking: false,
+  camActive: false,
+  camStream: null,
+  lastFrameSentAt: 0,
+  ws: null,
+  timer: null,
+  micCtx: null,
+  micStream: null,
+  micSource: null,
+  micNode: null,
+  spkCtx: null,
+  spkGain: null,
+  activeSources: new Set(),
+  nextPlayTime: 0,
+  pcm16kQueue: [],
+  pcm16kLen: 0,
+  vadMs: 0,
+  unitSeq: 0,
+  inFlightUnit: false,
+  pendingForceListen: false,
+  modelFamily: '',
+  activeBotBubble: null,
+  activeTurnRecord: null,
+  displayLocked: false,
+  pendingPhotoForTranscript: '',
+  pendingPhotoFrameB64: '',
+  photoSeq: 0,
+  voiceSessionGen: 0,
+  camSessionGen: 0
+};
 
 function loadState() {
   let expert = false;
@@ -1260,7 +2051,18 @@ function loadState() {
 }
 
 function saveSessions() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(sessions.slice(0, 30))); } catch (e) {}
+  const slim = sessions.slice(0, 30);
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(slim));
+  } catch (e) {
+    try {
+      const noImgs = slim.map(s => ({
+        ...s,
+        turns: (s.turns || []).map(t => (t && t.image_preview ? { ...t, image_preview: undefined } : t))
+      }));
+      localStorage.setItem(STORE_KEY, JSON.stringify(noImgs));
+    } catch (e2) {}
+  }
 }
 
 function toggleExpertMode() {
@@ -1287,8 +2089,11 @@ function toggleSidebar() {
 
 function showView(name) {
   activeView = name;
+  setCvPopoverOpen(false);
+  clearCvNotice();
   ['home','models','monitor','tasks'].forEach(v => {
-    document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
+    const el = document.getElementById('view-' + v);
+    if (el) el.classList.toggle('hidden', v !== name);
   });
   document.querySelectorAll('.nav-item').forEach(b => {
     b.classList.toggle('active', b.dataset.view === name);
@@ -1297,17 +2102,25 @@ function showView(name) {
     setTxt('topTitle', 'tasks');
     refreshTasks();
   } else if (name === 'models') {
-    setTxt('topTitle', 'models');
+    setTxt('topTitle', )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW('models');
     refreshModels();
+    refreshEndpoints();
   } else if (name === 'monitor') {
     setTxt('topTitle', 'monitor');
     refreshGpus();
-  } else if (!activeSessionId) {
-    setTxt('topTitle', 'top_new');
+  } else {
+    const active = sessions.find(x => x.id === activeSessionId);
+    if (active && active.title) {
+      document.getElementById('topTitle').textContent = active.title;
+    } else {
+      setTxt('topTitle', 'top_new');
+    }
   }
 }
 
 function deleteSession(id) {
+  if (activeSessionId === id) abortActiveMiniCpmTurn();
   const target = sessions.find(s => s.id === id);
   if (target && Array.isArray(target.turns)) {
     target.turns.forEach(t => {
@@ -1367,7 +2180,7 @@ function renderHistory() {
 }
 
 function escapeHtml(str) {
-  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 function safeOutputUrl(rawPath) {
@@ -1395,6 +2208,7 @@ async function downloadPng(fullUrl, filename) {
 }
 
 function newSession() {
+  abortActiveMiniCpmTurn();
   activeSessionId = null;
   document.getElementById('stream').innerHTML = '';
   document.getElementById('stream').classList.add('hidden');
@@ -1570,6 +2384,7 @@ function pollMediaJob(session, record, card, isVideo, mdl) {
 function openSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) return;
+  abortActiveMiniCpmTurn();
   activeSessionId = id;
   const stream = document.getElementById('stream');
   stream.innerHTML = '';
@@ -1585,7 +2400,16 @@ function openSession(id) {
     el.className = 'turn';
     const u = document.createElement('div');
     u.className = 'bubble-user';
-    u.textContent = typeof t.prompt === 'string' ? t.prompt : '';
+    if (typeof t.image_preview === 'string' && t.image_preview.startsWith('data:image/')) {
+      const thumb = document.createElement('img');
+      thumb.className = 'bubble-img';
+      thumb.src = t.image_preview;
+      thumb.alt = 'Attached photo';
+      u.appendChild(thumb);
+    }
+    const txtSpan = document.createElement('div');
+    txtSpan.textContent = typeof t.prompt === 'string' ? t.prompt : '';
+    u.appendChild(txtSpan);
     el.appendChild(u);
 
     let rendered = false;
@@ -1595,7 +2419,8 @@ function openSession(id) {
         const card = document.createElement('div');
         card.className = 'media-card';
         const img = document.createElement('img');
-        img.alt = 'Generated image';
+       )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( img.alt = 'Generated image';
         const metaRow = document.createElement('div');
         metaRow.className = 'media-meta';
         const labelSpan = document.createElement('span');
@@ -1706,6 +2531,22 @@ function applyPreset() {
   document.getElementById('optH').value = h;
 }
 
+function shortModelName(id) {
+  if (!id || typeof id !== 'string') return '';
+  const parts = id.split(/[\\/]/);
+  return parts[parts.length - 1] || id;
+}
+
+function selectedChatEndpoint() {
+  const sel = document.getElementById('chatEndpointSelect');
+  const id = sel ? sel.value : '';
+  if (id) {
+    const found = endpointsCache.find(e => e.id === id);
+    if (found) return found;
+  }
+  return endpointsCache.find(e => e.role === 'primary') || endpointsCache[0] || null;
+}
+
 function updateModelSub() {
   const expert = document.body.classList.contains('expert');
   if (taskMode === 'image') {
@@ -1716,17 +2557,208 @@ function updateModelSub() {
     document.getElementById('modelSub').textContent = expert
       ? 'H3 FL2VA Q4_K_M · Media GPU'
       : i18n('sub_video');
+  } else if (chatVoice.active) {
+    const eng = document.getElementById('cvEngineSel');
+    const isWs = eng && eng.value !== 'local';
+    document.getElementById('modelSub').textContent = isWs ? i18n('sub_duplex_ws') : i18n('sub_duplex_local');
+  } else if (isMiniCpmSelected()) {
+    const u = getMiniCpmWsUrl();
+    document.getElementById('modelSub').textContent = expert
+      ? `${u} · Omni Full-Duplex`
+      : i18n('sub_minicpm_ready');
+  } else if (modelState.agnes && !modelState.strata) {
+    document.getElementById('modelSub').textContent = expert
+      ? 'Agnes 3.1 Flash · Felsic native'
+      : 'Agnes 3.1 Flash · Felsic';
   } else {
-    if (modelState.agnes && !modelState.strata) {
+    const ep = selectedChatEndpoint();
+    if (ep) {
+      const ok = ep.id === 'strata-local' ? (modelState.agnes || modelState.strata || !!ep.online) : !!ep.online;
       document.getElementById('modelSub').textContent = expert
-        ? 'Agnes 3.1 Flash · Felsic native'
-        : 'Agnes 3.1 Flash · Felsic';
+        ? `${ep.url} · ${ep.role}`
+        : (ok ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
     } else {
       document.getElementById('modelSub').textContent = expert
         ? 'Strata HTTP bridge · LLM GPU'
         : ((modelState.agnes || modelState.strata) ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
     }
   }
+}
+
+function showCvPopStatus(msg, isErr = false) {
+  const el = document.getElementById('cvPopStatus');
+  if (!el) return;
+  if (cvPopStatusTimer) { clearTimeout(cvPopStatusTimer); cvPopStatusTimer = null; }
+  if (!msg) {
+    el.textContent = '';
+    el.className = 'cv-pop-status hidden';
+    return;
+  }
+  el.textContent = msg;
+  el.className = 'cv-pop-status' + (isErr ? ' err' : '');
+  if (!isErr) {
+    cvPopStatusTimer = setTimeout(() => {
+      el.classList.add('hidden');
+      cvPopStatusTimer = null;
+    }, 3500);
+  }
+}
+
+function showCvNotice(msg) {
+  const box = document.getElementById('cvNotice');
+  const txt = document.getElementById('cvNoticeText');
+  if (!box || !txt) return;
+  if (!msg) {
+    box.classList.add('hidden');
+    txt.textContent = '';
+    return;
+  }
+  txt.textContent = msg;
+  box.classList.remove('hidden');
+}
+
+function clearCvNotice() {
+  showCvNotice('');
+}
+
+function positionCvPopover() {
+  const drawer = document.getElementById('cvDrawer');
+  if (!drawer || !cvPopoverOpen) return;
+  const trigger = document.getElementById(chatVoice.active ? 'cvCfgBtn' : 'liveCfgBtn');
+  const anchor = document.querySelector('.composer-anchor') || trigger;
+  if (!trigger || !anchor) return;
+
+  const tRect = trigger.getBoundingClientRect();
+  const aRect = anchor.getBoundingClientRect();
+  const topbar = document.querySelector('header.topbar');
+  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 48) + 8;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 820;
+
+  const popW = Math.min(310, Math.max(240, vw - 24));
+  const rightPx = Math.max(12, Math.min(vw - popW - 12, Math.round(vw - aRect.right)));
+  drawer.style.width = popW + 'px';
+  drawer.style.right = rightPx + 'px';
+  drawer.style.left = 'auto';
+
+  const availAbove = Math.floor(tRect.top - 8 - topLimit);
+  if (availAbove >= 180) {
+    drawer.style.top = 'auto';
+    drawer.style.bottom = Math.max(12, Math.round(vh - tRect.top + 8)) + 'px';
+    drawer.style.maxHeight = Math.min(420, availAbove) + 'px';
+  } else {
+    drawer.style.bottom = 'auto';
+    drawer.style.top = Math.round(topLimit) + 'px';
+    drawer.style.maxHeight = Math.min(420, Math.max(160, Math.floor(vh - topLimit - 16))) + 'px';
+  }
+}
+
+function setCvPopoverOpen(open, returnFocus = false) {
+  cvPopoverOpen = !!open;
+  const drawer = document.getElementById('cvDrawer');
+  if (drawer) drawer.classList.toggle('hidden', !cvPopoverOpen);
+  ['liveCfgBtn', 'cvCfgBtn'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) {
+      b.setAttribute('aria-expanded', cvPopoverOpen ? 'true' : 'false');
+      b.classList.toggle('open', cvPopoverOpen);
+    }
+  });
+  if (cvPopoverOpen) {
+    positionCvPopover();
+    refreshCvMediaDevices();
+  } else {
+    showCvPopStatus('');
+    if (returnFocus) {
+      const target = document.getElementById(chatVoice.active ? 'cvCfgBtn' : 'liveCfgBtn');
+      if (target) target.focus();
+    }
+  }
+}
+
+function syncLiveChrome() {
+  const live = chatVoice.active;
+  const isChat = taskMode === 'chat';
+
+  const voiceBar = document.getElementById('chatVoiceBar');
+  if (voiceBar) {
+    voiceBar.classList.toggle('hidden', !live);
+    voiceBar.classList.toggle('live', live);
+    voiceBar.classList.toggle('speaking', live && chatVoice.aiSpeaking);
+    voiceBar.classList.toggle('muted', live && chatVoice.micMuted);
+  }
+  const compTop = document.getElementById('composerTop');
+  if (compTop) compTop.classList.toggle('hidden', live);
+  const splitBtn = document.getElementById('liveSplitBtn');
+  if (splitBtn) splitBtn.classList.toggle('hidden', live);
+
+  const intBtn = document.getElementById('cvInterruptBtn');
+  if (intBtn) intBtn.classList.toggle('hidden', !(live && chatVoice.aiSpeaking));
+
+  const muteBtn = document.getElementById('cvMuteBtn');
+  if (muteBtn) {
+    const muted = chatVoice.micMuted;
+    muteBtn.classList.toggle('muted-on', muted);
+    muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    const lbl = i18n(muted ? 'voice_unmute' : 'voice_mute');
+    muteBtn.title = lbl;
+    muteBtn.setAttribute('aria-label', lbl);
+    const icoOn = muteBtn.querySelector('.ico-mic');
+    const icoOff = muteBtn.querySelector('.ico-mic-off');
+    if (icoOn) icoOn.classList.toggle('hidden', muted);
+    if (icoOff) icoOff.classList.toggle('hidden', !muted);
+  }
+
+  const camBtn = document.getElementById('cvCamBtn');
+  if (camBtn) {
+    camBtn.classList.toggle('cam-on', chatVoice.camActive);
+    camBtn.setAttribute('aria-pressed', chatVoice.camActive ? 'true' : 'false');
+    const lbl = i18n(chatVoice.camActive ? 'voice_webcam_stop' : 'voice_webcam');
+    camBtn.title = lbl;
+    camBtn.setAttribute('aria-label', lbl);
+  }
+
+  const camPrevBtn = document.getElementById('cvCamPreviewBtn');
+  if (camPrevBtn) {
+    camPrevBtn.classList.toggle('cam-on', chatVoice.camActive);
+    camPrevBtn.textContent = i18n(chatVoice.camActive ? 'voice_cam_hide' : 'voice_preview');
+  }
+
+  const camDock = document.getElementById('cvCamDock');
+  if (camDock) {
+    camDock.classList.toggle('hidden', !isChat || !chatVoice.camActive);
+    camDock.classList.toggle('streaming', live && chatVoice.camActive);
+  }
+  setTxt('cvCamStatus', live && chatVoice.camActive ? 'voice_cam_live_badge' : 'voice_cam_badge');
+
+  const attachBtn = document.getElementById('attach)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ImgBtn');
+  if (attachBtn) {
+    const k = live ? 'attach_img_live' : 'attach_img';
+    attachBtn.title = i18n(k);
+    attachBtn.setAttribute('aria-label', i18n(k));
+  }
+
+  if (isChat) {
+    document.getElementById('heroSub').textContent = live ? i18n('hero_chat_duplex') : i18n('hero_chat');
+    document.getElementById('promptInput').placeholder = live ? i18n('ph_duplex') : i18n('ph_chat');
+  }
+
+  const stateLbl = document.getElementById('cvStateLabel');
+  if (stateLbl && live) {
+    if (!chatVoice.ready) {
+      stateLbl.textContent = i18n('voice_connecting');
+    } else if (chatVoice.aiSpeaking) {
+      stateLbl.textContent = i18n('voice_speaking');
+    } else if (chatVoice.micMuted) {
+      stateLbl.textContent = i18n('voice_muted');
+    } else {
+      stateLbl.textContent = chatVoice.camActive ? i18n('voice_listening_cam') : i18n('voice_listening');
+    }
+  }
+  updateModelSub();
+  updateModelChip();
+  if (cvPopoverOpen) positionCvPopover();
 }
 
 function applyImageModelDefaults() {
@@ -1742,11 +2774,20 @@ function applyImageModelDefaults() {
   if (optH) optH.value = String(def);
 }
 
-function setTaskMode(m, applyDefaults = true) {
-  taskMode = m;
+function launchLiveOneClick() {
+  clearCvNotice();
+  setCvPopoverOpen(false);
+  if (taskMode !== 'chat') setTaskMode('chat');
+  startChatVoice();
+}
+
+function setTaskMode(m, opts = {}) {
+  const applyDefaults = typeof opts === 'boolean' ? opts : (opts.applyDefaults !== false);
+  const keepPopover = typeof opts === 'object' && !!opts.keepPopover;
   const isImg = m === 'image';
   const isVid = m === 'video';
-  const isChat = m === 'chat';
+  const isChat = !isImg && !isVid;
+  taskMode = isImg ? 'image' : (isVid ? 'video' : 'chat');
   document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active' : '');
   const pv = document.getElementById('pillVideo');
   if (pv) pv.className = 'chip ' + (isVid ? 'img-active' : '');
@@ -1777,22 +2818,48 @@ function setTaskMode(m, applyDefaults = true) {
     });
   }
   if (mTitle) mTitle.classList.toggle('hidden', isImg);
+  const epSel = document.getElementById('chatEndpointSelect');
+  if (epSel) epSel.classList.toggle('hidden', !isChat || endpointsCache.length <= 1);
   const cmSel = document.getElementById('chatModelSelect');
-  if (cmSel) cmSel.classList.toggle('hidden', !isChat || strataModels.length === 0);
+  const activeEp = selectedChatEndpoint();
+  const hasMiniWs = !!getMiniCpmWsUrl();
+  const showModelSelect = isChat && (hasMiniWs || (strataModels.length > 0 && (!activeEp || activeEp.id === 'strata-local')));
+  if (cmSel) cmSel.classList.toggle('hidden', !showModelSelect);
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) attachBtn.classList.toggle('hidden', !isChat);
-  if (!isChat) clearPendingImage();
+  if (!isChat) {
+    if (!keepPopover) setCvPopoverOpen(false);
+    clearCvNotice();
+    clearPendingImage();
+    if (chatVoice.active) stopChatVoice('switch');
+    if (chatVoice.camActive) stopWebcam();
+  } else if (!keepPopover) {
+    setCvPopoverOpen(false);
+  }
   document.getElementById('advBtn').classList.toggle('hidden', isChat);
   if (isChat) document.getElementById('advDrawer').classList.add('hidden');
 
-  document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : (isVid ? '&#9654;' : '&#9679;');
-  document.getElementById('modelTitle').textContent = isImg
-    ? (selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B')
-    : (isVid ? 'H3 Video' : (selectedChatModel || i18n('chat_chip')));
-  document.getElementById('heroSub').textContent = isImg ? i18n('hero_image') : (isVid ? i18n('hero_video') : i18n('hero_chat'));
-  document.getElementById('promptInput').placeholder = isImg ? i18n('ph_image') : (isVid ? i18n('ph_video') : i18n('ph_chat'));
-  updateModelSub();
-  updateModelChip();
+  if (isImg) {
+    document.getElementById('modelIcon').innerHTML = '&#10022;';
+    document.getElementById('modelTitle').textContent = selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B';
+    document.getElementById('heroSub').textContent = i18n('hero_image');
+    document.getElementById('promptInput').placeholder = i18n('ph_image');
+  } else if (isVid) {
+    document.getElementById('modelIcon').innerHTML = '&#9654;';
+    document.getElementById('modelTitle').textContent = 'H3 Video';
+    document.getElementById('heroSub').textContent = i18n('hero_video');
+    document.getElementById('promptInput').placeholder = i18n('ph_video');
+  } else {
+    document.getElementById('modelIcon').innerHTML = '&#9679;';
+    const localMdl = localSelectedChatModel();
+    const title = isMiniCpmSelected()
+      ? 'MiniCPM-o 5.5'
+      : ((activeEp && activeEp.id !== 'strata-local')
+        ? (activeEp.name || activeEp.id)
+        : (shortModelName(localMdl) || (activeEp ? (activeEp.name || activeEp.id) : i18n('chat_chip'))));
+    document.getElementById('modelTitle').textContent = title;
+  }
+  syncLiveChrome();
 }
 
 function updateModelChip() {
@@ -1804,9 +2871,22 @@ function updateModelChip() {
   } else if (taskMode === 'video') {
     chip.textContent = modelState.h3Video ? i18n('st_ready') : i18n('st_setup');
     chip.className = 'status-chip ' + (modelState.h3Video ? 'ready' : 'off');
+  } else if (chatVoice.active) {
+    chip.textContent = chatVoice.aiSpeaking
+      ? i18n('voice_speaking')
+      : (chatVoice.micMuted ? i18n('voice_muted') : (chatVoice.camActive ? i18n('voice_listening_cam') : i18n('live_btn')));
+    chip.className = 'status-chip ready';
+  } else if (isMiniCpmSelected()) {
+    const isOff = miniCpmWsStatus === 'offline';
+    chip.textContent = isOff
+      ? i18n('st_not_connected')
+      : (miniCpmWsStatus === 'online' ? i18n('st_connected') : i18n('st_ready'));
+    chip.className = 'status-chip ' + (isOff ? 'off' : 'ready');
   } else {
-    chip.textContent = (modelState.agnes || modelState.strata) ? i18n('st_connected') : i18n('st_not_connected');
-    chip.className = 'status-chip ' + ((modelState.agnes || modelState.strata) ? 'ready' : 'off');
+    const ep = selectedChatEndpoint();
+    const ok = (!ep || ep.id === 'strata-local') ? (modelState.agnes || modelState.strata || !!(ep && ep.online)) : !!ep.online;
+    chip.textContent = ok ? i18n('st_connected') : i18n('st_not_connected');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
   }
 }
 
@@ -1821,10 +2901,21 @@ function fmtGiB(bytes) { return (bytes / (1024 ** 3)).toFixed(1) + ' GiB'; }
 
 async function submitPrompt() {
   const input = document.getElementById('promptInput');
-  const text = input.value.trim();
-  if (!text) return;
+  const rawText = input.value.trim();
+  const hasImg = taskMode === 'chat' && !!pendingImage;
+  if (!rawText && !hasImg) return;
+  const text = rawText || 'Describe this image.';
   input.value = '';
 
+  if (taskMode === 'chat' && chatVoice.active && chatVoice.ready && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    const attached = pendingImage;
+    clearPendingImage();
+    const liveText = (chatVoice.modelFamily === 'felsic-local-duplex') ? text : rawText;
+    sendLiveDuplexTextAndPhoto(liveText, attached ? attached.dataUrl : '');
+    return;
+  }
+
+  const attached = taskMode === 'chat' ? pendingImage : null;
   const s = getOrCreateSession(text);
   document.getElementById('hero').classList.add('hidden');
   document.getElementById('hintLine').classList.add('hidden');
@@ -1836,7 +2927,16 @@ async function submitPrompt() {
   turnEl.className = 'turn';
   const u = document.createElement('div');
   u.className = 'bubble-user';
-  u.textContent = text;
+  if (attached && attached.dataUrl) {
+    const thumb = document.createElement('img');
+    thumb.className = 'bubble-img';
+    thumb.src = attached.dataUrl;
+    thumb.alt = attached.name || 'Attached photo';
+    u.appendChild(thumb);
+  }
+  const txtDiv = document.createElement('div');
+  txtDiv.textContent = text;
+  u.appendChild(txtDiv);
   turnEl.appendChild(u);
   stream.appendChild(turnEl);
   stream.scrollTop = stream.scrollHeight;
@@ -1939,7 +3039,8 @@ async function runVideoTurn(session, turnEl, prompt) {
     record.error = 'Local engine unreachable.';
     saveSessions();
     const errEl = document.createElement('div');
-    errEl.className = 'bubble-err';
+    errEl.)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(className = 'bubble-err';
     errEl.textContent = record.error;
     card.replaceWith(errEl);
     return;
@@ -1963,7 +3064,193 @@ async function runVideoTurn(session, turnEl, prompt) {
   pollMediaJob(session, record, card, true, 'h3-video');
 }
 
+async function runMiniCpmTurnBasedChat(session, record, b, text, attached, priorTurns) {
+  const wsUrl = getMiniCpmWsUrl();
+  if (!wsUrl) {
+    b.className = 'bubble-err';
+    b.style.color = '';
+    b.textContent = 'MiniCPM-o 5.5 WebSocket URL not configured.';
+    record.error = b.textContent;
+    saveSessions();
+    return;
+  }
+
+  abortActiveMiniCpmTurn('Superseded by new message.');
+  const myGen = ++activeMiniCpmTurnGen;
+
+  let jpegB64 = '';
+  if (attached && attached.dataUrl) {
+    try {
+      jpegB64 = await new Promise((resolve, reject) => {
+        dataUrlToJpegBase64(attached.dataUrl, resolve, (err) => reject(new Error(err || 'Image encoding error')));
+      });
+    } catch (e) {
+      b.className = 'bubble-err';
+      b.style.color = '';
+      b.textContent = e.message;
+      record.error = e.message;
+      saveSessions();
+      return;
+    }
+    if (myGen !== activeMiniCpmTurnGen) return;
+  }
+
+  const sysByLang = {
+    fr: 'Tu es Felsic Assistant. Réponds de manière claire, précise et concise dans la langue de l’utilisateur (par défaut en français).',
+    es: 'Eres Felsic Assistant. Responde de forma clara, precisa y concisa en el idioma del usuario (por defecto en español).',
+    en: 'You are Felsic Assistant. Reply clearly, accurately, and concisely in the user’s language (defaulting to English).'
+  };
+  const messages = [{ role: 'system', content: sysByLang[currentLang] || sysByLang.en }];
+  (priorTurns || []).slice(-8).forEach(t => {
+    if (t && t.kind === 'chat' && !t.error &&
+        typeof t.prompt === 'string' && t.prompt &&
+        typeof t.reply === 'string' && t.reply) {
+      messages.push({ role: 'user', content: t.prompt });
+      messages.push({ role: 'assistant', content: t.reply });
+    }
+  });
+  const userContent = jpegB64
+    ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + jpegB64 } }]
+    : text;
+  messages.push({ role: 'user', content: userContent });
+
+  await new Promise((resolve) => {
+    let ws = null;
+    let settled = false;
+    let reply = '';
+    let timeoutId = null;
+
+    const resetInactivityTimer = () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => finish('MiniCPM-o 5.5 request timed out.'), 60000);
+    };
+
+    const finish = (errMsg = '', skipCloseMsg = false) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
+      if (activeMiniCpmTurnGen === myGen) activeMiniCpmTurnAbort = null;
+      if (ws) {
+        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        if (!skipCloseMsg && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'session.close' })); } catch (e) {}
+        }
+        try { ws.close(); } catch (e) {}
+        ws = null;
+      }
+      if (errMsg) {
+        if (reply) {
+          b.style.color = '';
+          b.textContent = reply + '\n[' + errMsg + ']';
+          record.reply = b.textContent;
+          record.error = errMsg;
+        } else {
+          b.className = 'bubble-err';
+          b.style.color = '';
+          b.textContent = errMsg;
+          record.error = errMsg;
+        }
+      } else if (!reply) {
+        const emptyErr = 'Empty response from MiniCPM-o 5.5.';
+        b.className = 'bubble-err';
+        b.style.color = '';
+        b.textContent = emptyErr;
+        record.error = emptyErr;
+      } else {
+        b.style.color = '';
+        b.textContent = reply;
+        record.reply = reply;
+      }
+      saveSessions();
+      const stream = document.getElementById('stream');
+      if (b.isConnected && stream) stream.scrollTop = stream.scrollHeight;
+      resolve();
+    };
+
+    activeMiniCpmTurnAbort = (reason) => finish(reason || 'Cancelled.', false);
+    resetInactivityTimer();
+
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (e) {
+      miniCpmWsStatus = 'offline';
+      updateModelChip();
+      finish('Invalid MiniCPM-o 5.5 WS URL: ' + e.message, true);
+      return;
+    }
+
+    ws.onopen = () => {
+      miniCpmWsStatus = 'online';
+      updateModelChip();
+      resetInactivityTimer();
+      try {
+        // Use max_slice_nums: 1 in turn_based mode to avoid upstream llama-omni-server multi-slice OOB prefill bug.
+        ws.send(JSON.stringify({
+          type: 'session.init',
+          payload: {
+            mode: 'turn_based',
+            use_tts: false,
+            generate_audio: false,
+            max_slice_nums: 1
+          }
+        }));
+      } catch (e) {
+        finish('Failed to initialize MiniCPM-o 5.5 session: ' + e.message, true);
+      }
+    };
+    ws.onmessage = (m) => {
+      let ev = null;
+      try { ev = JSON.parse(m.data); } catch (e) { return; }
+      const et = ev.type || '';
+      if (et === 'session.created') {
+        resetInactivityTimer();
+        try {
+          ws.send(JSON.stringify({
+            type: 'input.append',
+            input: {
+              input_id: 'tb_' + Date.now(),
+              messages,
+              streaming: true,
+              generation: { max_new_tokens: 768 },
+              image: { max_slice_nums: 1 },
+              tts: { enabled: false },
+              use_tts_template: false
+            }
+          }));
+        } catch (e) {
+          finish('Failed to send prompt to MiniCPM-o 5.5: ' + e.message, true);
+        }
+      } else if (et === 'response.output.delta' && ev.kind === 'text' && ev.text) {
+        resetInactivityTimer();
+        if (!reply) b.style.color = '';
+        reply += ev.text;
+        b.textContent = reply;
+        const stream = document.getElementById('stream');
+        if (b.isConnected && stream) stream.scrollTop = stream.scrollHeight;
+      } else if (et === 'response.done') {
+        if (!reply && ev.text) reply = ev.text;
+        finish();
+      } else if (et === 'error' || et === 'response.error') {
+        const msg = (ev.error && typeof ev.error === 'string') ? ev.error : (ev.message || 'MiniCPM-o 5.5 error');
+        finish(msg);
+      } else if (et === 'session.closed') {
+        const diag = ev.diagnostic && ev.diagnostic.message ? ev.diagnostic.message : (ev.reason || 'session_closed');
+        finish('MiniCPM-o 5.5 closed: ' + diag, true);
+      }
+    };
+    ws.onerror = () => {
+      miniCpmWsStatus = 'offline';
+      updateModelChip();
+      finish('MiniCPM-o 5.5 WS unreachable: ' + wsUrl, true);
+    };
+    ws.onclose = () => {
+      if (!settled) finish(reply ? 'MiniCPM-o 5.5 connection closed early.' : ('MiniCPM-o 5.5 connection closed: ' + wsUrl), true);
+    };
+  });
+}
+
 async function runChatTurn(session, turnEl, text) {
+  const priorTurns = (session.turns || []).slice();
   const record = { kind: 'chat', prompt: text };
   session.turns.push(record);
 
@@ -1973,24 +3260,50 @@ async function runChatTurn(session, turnEl, text) {
   b.textContent = i18n('thinking');
   turnEl.appendChild(b);
 
-  const modelToSend = modelState.agnes && !modelState.strata
-    ? 'agnes-3.1-flash'
-    : ((selectedChatModel && strataModels.includes(selectedChatModel)) ? selectedChatModel : (modelState.agnes ? 'agnes-3.1-flash' : 'strata-llm'));
   const attached = pendingImage;
+  if (attached && attached.dataUrl && attached.dataUrl.length < 180000) {
+    record.image_preview = attached.dataUrl;
+  }
   clearPendingImage();
+
+  const isSlashMediaCmd = !attached && (text.startsWith('/image ') || text.startsWith('/h3-image ') ||
+    text.startsWith('/video ') || text.startsWith('/h3-video '));
+  if (isMiniCpmSelected() && !isSlashMediaCmd) {
+    await runMiniCpmTurnBasedChat(session, record, b, text, attached, priorTurns);
+    return;
+  }
+
+  const ep = selectedChatEndpoint();
+  const isLocalStrata = !ep || ep.id === 'strata-local';
+  const localMdl = localSelectedChatModel();
+  const modelToSend = (isLocalStrata && localMdl && strataModels.includes(localMdl))
+    ? localMdl
+    : ((ep && ep.default_model) ? ep.default_model : 'strata-llm');
   const msgContent = attached
     ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: attached.dataUrl } }]
     : text;
+  const messages = [];
+  priorTurns.slice(-10).forEach(t => {
+    if (t && t.kind === 'chat' && !t.error &&
+        typeof t.prompt === 'string' && t.prompt &&
+        typeof t.reply === 'string' && t.reply) {
+      messages.push({ role: 'user', content: t.prompt });
+      messages.push({ role: 'assistant', content: t.reply });
+    }
+  });
+  messages.push({ role: 'user', content: msgContent });
+  const payload = { model: modelToSend, stream: false, messages };
+  if (ep) payload.endpoint_id = ep.id;
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ model: modelToSend, stream: true, messages: [{role:'user', content:msgContent}] })
+      body: JSON.stringify(payload)
     });
-    if (r.ok && modelToSend !== 'agnes-3.1-flash' && !modelState.strata) {
+    if (isLocalStrata && !isSlashMediaCmd && r.ok && modelToSend !== 'agnes-3.1-flash' && !modelState.strata) {
       modelState.strata = true;
       updateModelSub();
       updateModelChip();
-    } else if (r.status === 503 && modelState.strata) {
+    } else if (isLocalStrata && !isSlashMediaCmd && r.status === 503 && modelState.strata) {
       modelState.strata = false;
       updateModelSub();
       updateModelChip();
@@ -2052,7 +3365,8 @@ async function runChatTurn(session, turnEl, text) {
         record.model = usedModel;
         const dtS = tFirst ? Math.max(0.001, (performance.now() - tFirst) / 1000) : 0;
         const label = usedModel === 'agnes-3.1-flash' ? 'Agnes 3.1 Flash · Felsic' : usedModel;
-        const tps = (chunkCount > 1 && dtS > 0) ? (' · ' + (chunkCount / dtS).toFixed(1) + ' tok/s') : '';
+        const tps = (chunkCount > 1 && dtS > 0) ? (' · ' + (c)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(hunkCount / dtS).toFixed(1) + ' tok/s') : '';
         const meta = document.createElement('div');
         meta.style.cssText = 'font-size:11px;color:var(--muted);margin-top:4px;';
         meta.textContent = label + tps;
@@ -2069,7 +3383,7 @@ async function runChatTurn(session, turnEl, text) {
         const j = JSON.parse(txt);
         if (j && j.error) {
           const errStr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
-          friendly = errStr + (j.hint ? ' — ' + j.hint : '');
+          friendly = errStr + (j.hint ? ' - ' + j.hint : '');
         }
       } catch (e) {
         const trimmed = (txt || '').trim();
@@ -2173,42 +3487,89 @@ async function toggleGpuMode() {
   refreshGpus();
 }
 
+function rebuildChatModelSelect() {
+  const cmSel = document.getElementById('chatModelSelect');
+  if (!cmSel) return;
+  const ep = selectedChatEndpoint();
+  const isRemoteEp = !!(ep && ep.id !== 'strata-local');
+  const miniUrl = getMiniCpmWsUrl();
+  cmSel.innerHTML = '';
+  const validValues = [];
+
+  if (isRemoteEp) {
+    const epOpt = document.createElement('option');
+    epOpt.value = '';
+    epOpt.textContent = ep.default_model ? shortModelName(ep.default_model) : (ep.name || ep.id);
+    epOpt.title = ep.url || ep.id;
+    cmSel.appendChild(epOpt);
+    validValues.push('');
+  } else {
+    strataModels.forEach(id => {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = shortModelName(id);
+      opt.title = id;
+      cmSel.appendChild(opt);
+      validValues.push(id);
+    });
+  }
+  if (miniUrl) {
+    const opt = document.createElement('option');
+    opt.value = MINICPM_CHAT_MODEL_ID;
+    opt.textContent = minicpmHostLabel(miniUrl);
+    opt.title = miniUrl;
+    cmSel.appendChild(opt);
+    validValues.push(MINICPM_CHAT_MODEL_ID);
+  }
+
+  const showSelect = taskMode === 'chat' && (miniUrl ? validValues.length > 0 : (!isRemoteEp && validValues.length > 0));
+  if (validValues.length > 0) {
+    if (savedChatModelPref && validValues.includes(savedChatModelPref)) {
+      selectedChatModel = savedChatModelPref;
+    } else if (!validValues.includes(selectedChatModel)) {
+      selectedChatModel = validValues[0];
+    }
+    cmSel.value = selectedChatModel;
+    cmSel.classList.toggle('hidden', !showSelect);
+  } else {
+    selectedChatModel = '';
+    cmSel.classList.add('hidden');
+  }
+
+  if (taskMode === 'chat') {
+    const titleEl = document.getElementById('modelTitle');
+    if (titleEl) {
+      const localMdl = localSelectedChatModel();
+      titleEl.textContent = isMiniCpmSelected()
+        ? 'MiniCPM-o 5.5'
+        : (isRemoteEp
+          ? (ep.name || ep.id)
+          : (shortModelName(localMdl) || (ep ? (ep.name || ep.id) : i18n('chat_chip'))));
+    }
+  }
+  updateModelSub();
+  updateModelChip();
+}
+
 async function refreshStrataModels() {
   if (!modelState.strata) {
     strataModels = [];
-    const cmSel = document.getElementById('chatModelSelect');
-    if (cmSel) cmSel.classList.add('hidden');
+    rebuildChatModelSelect();
     return;
   }
   try {
     const r = await fetch(API_BASE + '/v1/strata/models');
-    if (!r.ok) return;
+    if (!r.ok) {
+      rebuildChatModelSelect();
+      return;
+    }
     const data = await r.json();
     const arr = Array.isArray(data.data) ? data.data : [];
     strataModels = arr.map(m => (m && typeof m.id === 'string') ? m.id : '').filter(Boolean);
-    const cmSel = document.getElementById('chatModelSelect');
-    if (!cmSel) return;
-    cmSel.innerHTML = '';
-    strataModels.forEach(id => {
-      const opt = document.createElement('option');
-      opt.value = id;
-      opt.textContent = id;
-      cmSel.appendChild(opt);
-    });
-    if (strataModels.length > 0) {
-      if (!strataModels.includes(selectedChatModel)) {
-        selectedChatModel = strataModels[0];
-        try { localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel); } catch (e) {}
-      }
-      cmSel.value = selectedChatModel;
-      cmSel.classList.toggle('hidden', taskMode === 'image');
-      if (taskMode !== 'image') {
-        document.getElementById('modelTitle').textContent = selectedChatModel;
-      }
-    } else {
-      cmSel.classList.add('hidden');
-    }
-  } catch (e) {}
+    rebuildChatModelSelect();
+  } catch (e) {
+    rebuildChatModelSelect();
+  }
 }
 
 async function refreshModels() {
@@ -2228,7 +3589,7 @@ async function refreshModels() {
     modelState.h3Video = !!(h3VidEntry && h3VidEntry.status === 'ready');
     updateModelSub();
     updateModelChip();
-    if (modelState.strata) refreshStrataModels();
+    refreshStrataModels();
 
     const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
     const strataState = strataAdapter.state || (modelState.strata ? 'connected' : 'not_installed');
@@ -2244,14 +3605,22 @@ async function refreshModels() {
       'agnes-3.1-flash': { title: 'Agnes 3.1 Flash', desc: modelState.agnes ? i18n('sub_chat_ready') : i18n('sub_chat_off') },
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
+      'minicpm-o-5.5': { title: i18n('minicpm_title'), desc: i18n('minicpm_desc') },
       'h3-image': { title: i18n('h3_img_title'), desc: modelState.h3Image ? i18n('h3_img_desc_ready') : i18n('h3_img_desc_missing') },
       'h3': { title: i18n('h3_title'), desc: modelState.h3Video ? i18n('h3_desc_ready') : i18n('h3_desc_missing') }
     };
+    const minicpmEp = endpointsCache.find(e => e.id === 'minicpm-o-5.5');
+    let savedMiniWs = '';
+    try { savedMiniWs = localStorage.getItem(MINICPM_WS_KEY) || ''; } catch (e) {}
+    const wsInVal = (document.getElementById('cvWsUrl') || {}).value || '';
+    const minicpmReady = !!(savedMiniWs || (minicpmEp && minicpmEp.online) || (wsInVal && wsInVal !== 'ws://127.0.0.1:8080/backend' && wsInVal !== 'ws://localhost:8080/backend'));
+
+    const coreList = list.filter(m => m && typeof m.id === 'string' && !m.id.startsWith('endpoint:'));
     const grid = document.getElementById('modelsGrid');
-    grid.innerHTML = list.map(m => {
-      const ok = (m.status === 'ready' || m.status === 'attached');
+    grid.innerHTML = coreList.map(m => {
+      const ok = (m.status === 'ready' || m.status === 'attached') || (m.id === 'minicpm-o-5.5' && minicpmReady);
       const info = labels[m.id] || { title: m.id, desc: m.kind };
-      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('st_not_connected'));
+      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.id === 'minicpm-o-5.5' ? i18n('st_setup') : i18n('st_not_connected')));
       let actionHtml = '';
       if (m.id === 'strata-llm' && !modelState.strata) {
         if (strataState === 'binary_ready') {
@@ -2262,10 +3631,21 @@ async function refreshModels() {
         } else {
           actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <a class="pill-btn active" href="${escapeHtml(installUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">${escapeHtml(i18n('strata_install_btn'))}</a>
-            <button type="button" class="pill-btn" id="strataConnectBtn">${escapeHtml(i18n('strata_detect_btn'))}</button>
+            <button type="button" class="pill-btn" id="strataConnectBtn">${escapeHtml(i18n('strata_detect_btn'))}</butt)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(on>
             <span id="strataActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
           </div>`;
         }
+      } else if (m.id === 'minicpm-o-5.5') {
+        const curUrl = savedMiniWs || (minicpmEp ? minicpmEp.url : (minicpmReady ? wsInVal : ''));
+        actionHtml = `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <input type="text" class="ep-input" id="minicpmUrlInput" style="flex:1;min-width:170px" value="${escapeHtml(curUrl)}" placeholder="${escapeHtml(i18n('minicpm_url_ph'))}" />
+            <button type="button" class="pill-btn active" id="minicpmConnectBtn">${escapeHtml(i18n('minicpm_connect_btn'))}</button>
+            ${minicpmReady ? `<button type="button" class="pill-btn" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button>` : ''}
+          </div>
+          <span id="minicpmActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+        </div>`;
       }
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -2279,6 +3659,17 @@ async function refreshModels() {
     const connectBtn = document.getElementById('strataConnectBtn');
     if (connectBtn) {
       connectBtn.addEventListener('click', connectStrata);
+    }
+    const miniConnBtn = document.getElementById('minicpmConnectBtn');
+    if (miniConnBtn) {
+      miniConnBtn.addEventListener('click', connectMiniCpmO55);
+    }
+    const miniUseBtn = document.getElementById('minicpmUseBtn');
+    if (miniUseBtn) {
+      miniUseBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        useMiniCpmO55InChat();
+      });
     }
     refreshStrataProfiles(strataAdapter.active_profile || '');
     refreshCatalog();
@@ -2358,6 +3749,7 @@ async function launchStrataProfile(profileId, btn, msg) {
     });
     if (r.status === 202 || r.ok) {
       await refreshModels();
+      await refreshEndpoints();
       // Poll briefly with chained setTimeout until Strata HTTP endpoint answers on managed port.
       let tries = 0;
       const pollOnce = async () => {
@@ -2370,6 +3762,7 @@ async function launchStrataProfile(profileId, btn, msg) {
             if (se && se.status === 'attached') {
               strataLaunchPoll = null;
               await refreshModels();
+              await refreshEndpoints();
               return;
             }
           }
@@ -2403,6 +3796,7 @@ async function stopStrataProfile(btn, msg) {
     const r = await fetch(API_BASE + '/v1/strata/stop', { method: 'POST' });
     if (r.ok) {
       await refreshModels();
+      await refreshEndpoints();
     } else if (msg) {
       msg.textContent = i18n('profile_error');
     }
@@ -2530,7 +3924,8 @@ async function importCatalogModel(id, btn, msg) {
       const detail = (body && typeof body.error === 'string') ? ` (${body.error})` : '';
       if (msg) msg.textContent = i18n('cat_import_err') + detail;
     }
-  } catch (e) {
+)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(  } catch (e) {
     if (msg) msg.textContent = i18n('cat_import_err');
   } finally {
     if (btn) btn.disabled = false;
@@ -2550,6 +3945,7 @@ async function connectStrata() {
     });
     if (r.ok && r.status === 200) {
       await refreshModels();
+      await refreshEndpoints();
     } else if (r.status === 503) {
       if (msg) msg.textContent = i18n('strata_desc_binary');
     } else {
@@ -2614,6 +4010,1085 @@ async function refreshTasks() {
   } catch (e) {}
 }
 
+/* --- Out-of-Sandbox Full-Duplex Voice Engine (Chat + Voice Duplex) --- */
+function appendVoiceBubble(role, text, imageDataUrl = '') {
+  const s = getOrCreateSession(text || 'Live Duplex');
+  document.getElementById('hero').classList.add('hidden');
+  document.getElementById('hintLine').classList.add('hidden');
+  const stream = document.getElementById('stream');
+  stream.classList.remove('hidden');
+  document.getElementById('centerStage').classList.add('has-messages');
+
+  if (role === 'user') {
+    const record = { kind: 'chat', prompt: text || '[Photo]', reply: '' };
+    if (imageDataUrl && imageDataUrl.length < 180000) record.image_preview = imageDataUrl;
+    s.turns.push(record);
+    chatVoice.activeTurnRecord = record;
+    saveSessions();
+    renderHistory();
+
+    const turnEl = document.createElement('div');
+    turnEl.className = 'turn';
+    const u = document.createElement('div');
+    u.className = 'bubble-user';
+    if (imageDataUrl && imageDataUrl.startsWith('data:image/')) {
+      const thumb = document.createElement('img');
+      thumb.className = 'bubble-img';
+      thumb.src = imageDataUrl;
+      thumb.alt = 'Duplex photo';
+      u.appendChild(thumb);
+    }
+    if (text) {
+      const txtDiv = document.createElement('div');
+      txtDiv.textContent = text;
+      u.appendChild(txtDiv);
+    }
+    turnEl.appendChild(u);
+    stream.appendChild(turnEl);
+    stream.scrollTop = stream.scrollHeight;
+    return u;
+  }
+
+  let turnEl = stream.lastElementChild;
+  if (!turnEl || !turnEl.classList.contains('turn')) {
+    turnEl = document.createElement('div');
+    turnEl.className = 'turn';
+    stream.appendChild(turnEl);
+  }
+  const b = document.createElement('div');
+  b.className = 'bubble-bot';
+  b.textContent = text;
+  turnEl.appendChild(b);
+  if (chatVoice.activeTurnRecord) {
+    chatVoice.activeTurnRecord.reply = text;
+    saveSessions();
+  }
+  stream.scrollTop = stream.scrollHeight;
+  return b;
+}
+
+function cvFloat32ToB64(f32) {
+  const bytes = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+function cvB64ToFloat32(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Float32Array(bytes.buffer, 0, Math.floor(bin.length / 4));
+}
+
+function cvResample16k(input, inRate) {
+  if (inRate === 16000) return new Float32Array(input);
+  const ratio = inRate / 16000;
+  const out = new Float32Array(Math.max(1, Math.floor(input.length / ratio)));
+  for (let i = 0; i < out.length; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    out[i] = (input[idx] || 0) + ((input[Math.min(idx + 1, input.length - 1)] || 0) - (input[idx] || 0)) * frac;
+  }
+  return out;
+}
+
+function cvPop16k(target) {
+  const out = new Float32Array(target);
+  if (chatVoice.micMuted || chatVoice.pcm16kLen === 0) {
+    chatVoice.pcm16kQueue = [];
+    chatVoice.pcm16kLen = 0;
+    return out;
+  }
+  let off = 0;
+  while (off < target && chatVoice.pcm16kQueue.length) {
+    const h = chatVoice.pcm16kQueue[0];
+    const need = target - off;
+    if (h.length <= need) {
+      out.set(h, off);
+      off += h.length;
+      chatVoice.pcm16kLen -= h.length;
+      chatVoice.pcm16kQueue.shift();
+    } else {
+      out.set(h.subarray(0, need), off);
+      chatVoice.pcm16kQueue[0] = h.subarray(need);
+      chatVoice.pcm16kLen -= need;
+      off += need;
+    }
+  }
+  return out;
+}
+
+function saveCvPrefs() {
+  try {
+    const micSel = document.getElementById('cvMicSel');
+    const spkSel = document.getElementById('cvSpkSel');
+    const camSel = document.getElementById('cvCamSel');
+    const langSel = document.getElementById('cvLangSel');
+    localStorage.setItem(CV_STORAGE_KEY, JSON.stringify({
+      mic: micSel ? micSel.value : '',
+      spk: spkSel ? spkSel.value : '',
+      cam: camSel ? camSel.value : '',
+      lang: langSel ? langSel.value : 'fr'
+    }));
+  } catch (e) {}
+}
+
+async function refreshCvMediaDevices() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const micSel = document.getElementById('cvMicSel');
+    const spkSel = document.getElementById('cvSpkSel');
+    const camSel = document.getElementById('cvCamSel');
+    const langSel = document.getElementById('cvLangSel');
+    if (!micSel || !spkSel) return;
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(CV_STORAGE_KEY) || '{}'); } catch (e) {}
+    const prevM = micSel.value || saved.mic || '';
+    const prevS = spkSel.value || saved.spk || '';
+    const prevC = (camSel && camSel.value) || saved.cam || '';
+    if (langSel) langSel.value = saved.lang || (['fr', 'en', 'es'].includes(currentLang) ? currentLang : 'en');
+    micSel.innerHTML = '';
+    spkSel.innerHTML = '';
+    const defMic = document.createElement('option');
+    defMic.value = '';
+    defMic.textContent = i18n('voice_sys_mic');
+    micSel.appendChild(defMic);
+    const defSpk = document.createElement('option');
+    defSpk.value = '';
+    defSpk.textContent = i18n('voice_sys_headset');
+    spkSel.appendChild(defSpk);
+    if (camSel) {
+      camSel.innerHTML = '';
+      const defCam = document.createElement('option');
+      defCam.value = '';
+      defCam.textContent = i18n('voice_sys_cam');
+      camSel.appendChild(defCam);
+    }
+    for (const d of devs) {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || (d.kind + ' ' + d.deviceId.slice(0, 6));
+      if (d.kind === 'audioinput') micSel.appendChild(opt);
+      else if (d.kind === 'audiooutput') spkSel.appendChild(opt);
+      else if (d.kind === 'videoinput' && camSel) camSel.appendChild(opt);
+    }
+    if (prevM) micSel.value = prevM;
+    if (prevS) spkSel.value = prevS;
+    if (camSel && prevC) camSel.value = prevC;
+  } catch (e) {}
+}
+
+function captureWebcamFrameDataUrl(maxW = 640, quality = 0.72) {
+  const video = document.getElementById('cvVideoPreview');
+  const canvas = document.getElementById('cvCanvas');
+  if (!chatVoice.camActive || !video || !canvas || video.readyState < 2 || !video.videoWidth) return '';
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = vw > maxW ? (maxW / vw) : 1;
+  const w = Math.max(1, Math.round(vw * scale));
+  const h = Math.max(1, Math.round(vh * scale));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+function stripDataUrlBase64(dataUrl) {
+  if (typeof dataUrl !== 'string') return '';
+  const idx = dataUrl.indexOf(';base64,');
+  return idx >= 0 ? dataUrl.slice(idx + 8) : dataUrl;
+}
+
+async function startWebcam() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const msg = 'Webcam API unavailable in this browser.';
+    if (cvPopoverOpen) showCvPopStatus(msg, true);
+    else showCvNotice(msg);
+    return;
+  }
+  stopWebcam(true);
+  const gen = ++chatVoice.camSessionGen;
+  const camSel = document.getElementById('cvCamSel');
+  const camId = camSel ? camSel.value : '';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        deviceId: camId ? { exact: camId } : undefined,
+        width: { ideal: 640 },
+        height: { ideal: 360 }
+      },
+      audio: false
+    });
+    if (gen !== chatVoice.camSessionGen || taskMode !== 'chat') {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      return;
+    }
+    chatVoice.camStream = stream;
+    const video = document.getElementById('cvVideoPreview');
+    if (video) {
+      video.srcObject = chatVoice.camStream;
+      await video.play().catch(() => {});
+    }
+    if (gen !== chatVoice.camSessionGen) {
+      stopWebcam(true);
+      return;
+    }
+    chatVoice.camActive = true;
+    chatVoice.lastFrameSentAt = 0;
+    await refreshCvMediaDevices();
+    updateWebcamUi();
+    if (cvPopoverOpen && !chatVoice.active) showCvPopStatus(i18n('voice_cam_preview'));
+  } catch (e) {
+    if (gen !== chatVoice.camSessionGen) return;
+    const msg = 'Webcam error: ' + e.message;
+    stopWebcam(true);
+    if (cvPopoverOpen) showCvPopStatus(msg, true);
+    else showCvNotice(msg);
+  }
+}
+
+function stopWebcam(silent = false) {
+  chatVoice.camSessionGen++;
+  if (chatVoice.camStream) {
+    try { chatVoice.camStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    chatVoice.camStream = null;
+  }
+  const video = document.getElementById('cvVideoPreview');
+  if (video) video.srcObject = null;
+  chatVoice.camActive = false;
+  if (!silent) showCvPopStatus('');
+  if (!silent && chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
+      chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    try {
+      const silence = cvFloat32ToB64(new Float32Array(1600));
+      chatVoice.ws.send(JSON.stringify({
+        type: 'input.append',
+        input: { input_id: 'cv_clear_' + (++chatVoice.unitSeq), sample_rate: 16000, audio: silence, clear_frame: true }
+      }));
+    } catch (e) {}
+  }
+  updateWebcamUi();
+}
+
+function toggleWe)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(bcam() {
+  if (chatVoice.camActive) stopWebcam();
+  else startWebcam();
+}
+
+function toggleWebcamPreviewFromPopover() {
+  if (taskMode !== 'chat') setTaskMode('chat', { keepPopover: true });
+  toggleWebcam();
+}
+
+function updateWebcamUi() {
+  syncLiveChrome();
+}
+
+function dataUrlToJpegBase64(dataUrl, onReady, onError) {
+  if (typeof dataUrl !== 'string' || !dataUrl) {
+    if (onError) onError('Invalid image payload.');
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const maxDim = 960;
+      let w = img.naturalWidth || 960;
+      let h = img.naturalHeight || 540;
+      if (w > maxDim || h > maxDim) {
+        const sc = maxDim / Math.max(w, h);
+        w = Math.max(1, Math.round(w * sc));
+        h = Math.max(1, Math.round(h * sc));
+      }
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      onReady(stripDataUrlBase64(c.toDataURL('image/jpeg', 0.85)));
+    } catch (e) {
+      if (onError) onError('Failed to encode photo as JPEG.');
+    }
+  };
+  img.onerror = () => {
+    if (onError) onError('Could not decode photo.');
+  };
+  img.src = dataUrl;
+}
+
+function sendLiveDuplexTextAndPhoto(text, dataUrl) {
+  if (!chatVoice.active || !chatVoice.ready || !chatVoice.ws || chatVoice.ws.readyState !== WebSocket.OPEN) return;
+  // Official MiniCPM-o 5.5 WS (/backend) full-duplex consumes 16kHz audio + JPEG video_frames[] (no inp.image/inp.text)
+  if (chatVoice.modelFamily !== 'felsic-local-duplex') {
+    if (dataUrl) {
+      const sendGen = chatVoice.voiceSessionGen;
+      const seq = ++chatVoice.photoSeq;
+      dataUrlToJpegBase64(
+        dataUrl,
+        (b64) => {
+          if (sendGen !== chatVoice.voiceSessionGen || seq !== chatVoice.photoSeq || !chatVoice.active) return;
+          chatVoice.activeBotBubble = null;
+          chatVoice.displayLocked = false;
+          appendVoiceBubble('user', '[Photo]', dataUrl);
+          chatVoice.pendingPhotoFrameB64 = b64;
+          chatVoice.pendingForceListen = true;
+          const lbl = document.getElementById('cvStateLabel');
+          if (lbl) lbl.textContent = i18n('voice_photo_sent');
+          if (text) {
+            showCvNotice('Photo sent to MiniCPM-o 5.5 Live Duplex. Speak your question aloud into the mic.');
+          }
+        },
+        (errMsg) => {
+          if (sendGen !== chatVoice.voiceSessionGen || !chatVoice.active) return;
+          showCvNotice(errMsg);
+        }
+      );
+    } else if (text) {
+      showCvNotice('MiniCPM-o 5.5 Live Duplex accepts live microphone voice, photos and webcam frames.');
+    }
+    return;
+  }
+  const inp = {
+    input_id: 'cv_tx_' + (++chatVoice.unitSeq),
+    sample_rate: 16000,
+    audio: cvFloat32ToB64(new Float32Array(1600))
+  };
+  if (dataUrl) {
+    inp.image = dataUrl;
+  }
+  if (text) {
+    inp.text = text;
+    chatVoice.pendingPhotoForTranscript = dataUrl || '';
+  } else if (dataUrl) {
+    chatVoice.activeBotBubble = null;
+    chatVoice.displayLocked = false;
+    appendVoiceBubble('user', '[Photo]', dataUrl);
+    const lbl = document.getElementById('cvStateLabel');
+    if (lbl) lbl.textContent = i18n('voice_photo_sent');
+  }
+  chatVoice.ws.send(JSON.stringify({ type: 'input.append', input: inp }));
+}
+
+function snapWebcamPhoto() {
+  const dataUrl = captureWebcamFrameDataUrl(960, 0.82);
+  if (!dataUrl) return;
+  if (chatVoice.active && chatVoice.ready && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    sendLiveDuplexTextAndPhoto('', dataUrl);
+  } else {
+    pendingImage = { name: 'webcam-snap.jpg', type: 'image/jpeg', dataUrl };
+    renderAttachPreview();
+  }
+}
+
+async function ensureCvHeadset() {
+  if (!chatVoice.spkCtx || chatVoice.spkCtx.state === 'closed') {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    chatVoice.spkCtx = new AC({ sampleRate: 24000 });
+    chatVoice.spkGain = chatVoice.spkCtx.createGain();
+    chatVoice.spkGain.gain.value = 1.0;
+    chatVoice.spkGain.connect(chatVoice.spkCtx.destination);
+    chatVoice.nextPlayTime = 0;
+  }
+  if (chatVoice.spkCtx.state === 'suspended') await chatVoice.spkCtx.resume();
+  const spkSel = document.getElementById('cvSpkSel');
+  const spkId = spkSel ? spkSel.value : '';
+  if (spkId && typeof chatVoice.spkCtx.setSinkId === 'function') {
+    try { await chatVoice.spkCtx.setSinkId(spkId); } catch (e) {}
+  }
+}
+
+async function onCvSpkChange() {
+  saveCvPrefs();
+  if (chatVoice.spkCtx) await ensureCvHeadset();
+}
+
+async function testCvHeadset() {
+  try {
+    await ensureCvHeadset();
+    const now = chatVoice.spkCtx.currentTime;
+    const osc = chatVoice.spkCtx.createOscillator();
+    const g = chatVoice.spkCtx.createGain();
+    osc.frequency.setValueAtTime(523.25, now);
+    osc.frequency.setValueAtTime(659.25, now + 0.12);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+    osc.connect(g);
+    g.connect(chatVoice.spkGain);
+    osc.start(now);
+    osc.stop(now + 0.32);
+    showCvPopStatus(i18n('voice_chime_ok'));
+    if (chatVoice.active) {
+      const lbl = document.getElementById('cvStateLabel');
+      if (lbl) lbl.textContent = i18n('voice_chime_ok');
+    }
+  } catch (e) {
+    showCvPopStatus('Audio error: ' + e.message, true);
+  }
+}
+
+function flushCvAudio() {
+  if (!chatVoice.spkCtx || !chatVoice.spkGain) return;
+  const now = chatVoice.spkCtx.currentTime;
+  for (const s of Array.from(chatVoice.activeSources)) {
+    try { s.stop(now + 0.015); } catch (e) {}
+  }
+  chatVoice.activeSources.clear();
+  chatVoice.nextPlayTime = 0;
+  chatVoice.aiSpeaking = false;
+  syncLiveChrome();
+}
+
+function scheduleCvPcm(f32, sr = 24000) {
+  if (!f32 || !f32.length || !chatVoice.spkCtx) return;
+  const buf = chatVoice.spkCtx.createBuffer(1, f32.length, sr);
+  buf.getChannelData(0).set(f32);
+  const src = chatVoice.spkCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(chatVoice.spkGain);
+  const startAt = Math.max(chatVoice.spkCtx.currentTime + 0.02, chatVoice.nextPlayTime);
+  chatVoice.nextPlayTime = startAt + buf.duration;
+  chatVoice.activeSources.add(src);
+  chatVoice.aiSpeaking = true;
+  syncLiveChrome();
+  src.onended = () => {
+    chatVoice.activeSources.delete(src);
+    if (chatVoice.activeSources.size === 0) {
+      chatVoice.aiSpeaking = false;
+      syncLiveChrome();
+    }
+  };
+  src.start(startAt);
+}
+
+function interruptChatVoice() {
+  flushCvAudio();
+  chatVoice.pendingForceListen = true;
+  chatVoice.activeBotBubble = null;
+  chatVoice.displayLocked = false;
+  if (chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
+      chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    try { chatVoice.ws.send(JSON.stringify({ type: 'input.interrupt', source: 'user' })); } catch (e) {}
+  }
+  const lbl = document.getElementById('cvStateLabel');
+  if (lbl) lbl.textContent = i18n('voice_interrupted');
+}
+
+function toggleChatVoiceCfg() {
+  setCvPopoverOpen(!cvPopoverOpen);
+}
+
+function getCvBridgeCfg() {
+  const fastEp = selectedChatEndpoint();
+  const heavySel = document.getElementById('cvHeavySel');
+  const heavyId = heavySel ? heavySel.value : '';
+  const heavyEp = heavyId ? (endpointsCache.find(e => e.id === heavyId) || null) : null;
+  const langSel = document.getElementById('cvLangSel');
+  const localMdl = localSelectedChatModel();
+  return {
+    chat_only: true,
+    fast_url: fastEp ? fastEp.url : 'http://127.0.0.1:8081',
+    fast_model: fastEp ? (fastEp.default_model || localMdl) : localMdl,
+    heavy_url: heavyEp ? heavyEp.url : '',
+    heavy_model: heavyEp ? (heavyEp.default_model || '') : '',
+    language: (langSel && langSel.value) ? langSel.value : currentLang
+  };
+}
+
+function pushCvConfig() {
+  saveCvPrefs();
+  if (chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
+      chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    chatVoice.ws.send(JSON.stringify({ type: 'session.update_config', payload: getCvBridgeCfg() }));
+  }
+}
+
+function toggleChatMute() {
+  chatVoice.micMuted = !chatVoice.micMuted;
+  syncLiveChrome();
+}
+
+function toggleChatVoice() {
+  if (chatVoice.active) stopChatVoice('user');
+  else startChatVoice();
+}
+
+async function startChatVoice() {
+  if (chatVoice.active) return;
+  clearCvNotice();
+  const gen = ++chatVoice.voiceSessionGen;
+  const wsIn = document.getElementById('cvWsUrl');
+  const wsUrl = ((wsIn && wsIn.value) || '').trim() || 'ws://127.0.0.1:8080/backend';
+  if (wsIn) wsIn.value = wsUrl;
+  chatVoice.active = true;
+  chatVoice.ready = false;
+  chatVoice.modelFamily = '';
+  chatVoice.unitSeq = 0;
+  chatVoice.inFlightUnit = false;
+  chatVoice.pendingForceListen = false;
+  chatVoice.micMuted = false;
+  chatVoice.aiSpeaking = false;
+  chatVoice.activeBotBubble = null;
+  chatVoice.activeTurnRecord = null;
+  chatVoice.displayLocked = false;
+  chatVoice.pendingPhotoForTranscript = '';
+  chatVoice.pendingPhotoFrameB64 = '';
+  chatVoice.photoSeq++;
+  syncLiveChrome();
+
+  try {
+    await ensureCvHeadset();
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) return;
+    const micSel = document.getElementById('cvMicSel');
+    const micId = micSel ? micSel.value : '';
+    const micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: micId ? { exact: micId } : undefined,
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
+      try { micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      return;
+    }
+    chatVoice.micStream = micStream;
+    await refreshCvMediaDevices();
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
+      stopChatVoice('cancel', true);
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    chatVoice.micCtx = new AC();
+    if (chatVoice.micCtx.state === 'suspended') await chatVoice.micCtx.resume();
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
+      stopChatVoice('cancel', true);
+      return;
+    }
+    chatVoice.micSource = chatVoice.micCtx.createMediaStreamSource(chatVoice.micStream);
+    chatVoice.micNode = chatVoice.micCtx.createScriptProcessor(4096, 1, 1);
+    chatVoice.pcm16kQueue = [];
+    chatVoice.pcm16kLen = 0;
+    chatVoice.vadMs = 0;
+    chatVoice.micNode.onaudioprocess = (ev) => {
+      if (!chatVoice.active) return;
+      const ch = ev.inputBuffer.getChannelData(0);
+      let s = 0;
+      for (let i = 0; i < ch.length; i++) s += ch[i] * ch[i];
+      const rms = Math.sqrt(s / Math.max(1, ch.length));
+      const eq = document.getElementById('cvEq');
+      if (eq) {
+        const bars = eq.children;
+        const n = chatVoice.micMuted ? 0 : Math.min(1, rms * 13);
+        for (let i = 0; i < bars.length; i++) {
+          bars[i].style.height = Math.max(3, Math.round(3 + n * 11 * (0.5 + 0.5 * Math.sin(Date.now() * 0.012 + i)))) + 'px';
+        }
+      }
+      if (!chatVoice.micMuted && chatVoice.aiSpeaking) {
+        const ms = (ch.length / chatVoice.micCtx.sampleRate) * 1000;
+        if (rms > 0.045) {
+          chatVoice.vadMs += ms;
+          if (chatVoice.vadMs >= 180) {
+            chatVoice.vadMs = 0;
+            interruptChatVoice();
+          }
+        } else {
+          chatVoice.vadMs = Math.max(0, chatVoice.vadMs - ms * 0.5);
+        }
+      } else {
+        chatVoice.vadMs = 0;
+      }
+      if (!chatVoice.micMuted) {
+        const r16 = cvResample16k(ch, chatVoice.micCtx.sampleRate);
+        chatVoice.pcm16kQueue.push(r16);
+        chatVoice.pcm16kLen += r16.length;
+      }
+    };
+    const zero = chatVoice.micCtx.createGain();
+    zero.gain.value = 0;
+    chatVoice.micSource.connect(chatVoice.micNode);
+    chatVoice.micNode.connect(zero);
+    zero.connect(chatVoice.micCtx.destination);
+  } catch (e) {
+    if (gen !== chatVo)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ice.voiceSessionGen) return;
+    stopChatVoice('mic_err', true);
+    showCvNotice('Mic error: ' + e.message);
+    return;
+  }
+
+  let ws;
+  try {
+    ws = new WebSocket(wsUrl);
+  } catch (e) {
+    stopChatVoice('ws_err', true);
+    showCvNotice('Invalid WS URL: ' + e.message);
+    return;
+  }
+  chatVoice.ws = ws;
+  ws.onopen = () => {
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) {
+      try { ws.close(); } catch (e) {}
+      return;
+    }
+    const bridgeCfg = getCvBridgeCfg();
+    const sysPrompts = {
+      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in French (français), NEVER in Chinese or English. Stay silent when the user has not spoken or asked a question yet.',
+      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in Spanish (español), NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet.',
+      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in English, NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet.'
+    };
+    ws.send(JSON.stringify({
+      type: 'session.init',
+      payload: {
+        mode: 'full_duplex',
+        fc_duplex: false,
+        use_tts: true,
+        generate_audio: true,
+        max_slice_nums: 4,
+        system_prompt: sysPrompts[bridgeCfg.language] || sysPrompts.en,
+        felsic_bridge: bridgeCfg,
+        config: { ls_decision_mode: 'binary', speak_threshold: 0.5, force_listen_count: 1 }
+      }
+    }));
+  };
+  ws.onmessage = (m) => {
+    if (gen !== chatVoice.voiceSessionGen) return;
+    let ev = null;
+    try { ev = JSON.parse(m.data); } catch (e) { return; }
+    const t = ev.type || '';
+    if (t === 'session.created') {
+      chatVoice.ready = true;
+      chatVoice.modelFamily = ev.model_family || 'minicpm-o';
+      syncLiveChrome();
+      const stepMs = chatVoice.modelFamily === 'felsic-local-duplex' ? 500 : 1000;
+      if (chatVoice.timer) clearInterval(chatVoice.timer);
+      chatVoice.timer = setInterval(() => {
+        if (!chatVoice.active || !chatVoice.ready || chatVoice.inFlightUnit || !chatVoice.ws || chatVoice.ws.readyState !== WebSocket.OPEN) return;
+        const pcm = cvPop16k(chatVoice.modelFamily === 'felsic-local-duplex' ? 8000 : 16000);
+        const inp = { input_id: 'cv_' + (++chatVoice.unitSeq), sample_rate: 16000, audio: cvFloat32ToB64(pcm) };
+        if (chatVoice.pendingPhotoFrameB64) {
+          inp.video_frames = [chatVoice.pendingPhotoFrameB64];
+          inp.max_slice_nums = 4;
+          chatVoice.pendingPhotoFrameB64 = '';
+        } else if (chatVoice.camActive && (Date.now() - chatVoice.lastFrameSentAt) >= 950) {
+          const frameUrl = captureWebcamFrameDataUrl(640, 0.72);
+          if (frameUrl) {
+            inp.video_frames = [stripDataUrlBase64(frameUrl)];
+            inp.max_slice_nums = 2;
+            chatVoice.lastFrameSentAt = Date.now();
+          }
+        }
+        if (chatVoice.pendingForceListen) {
+          inp.force_listen = true;
+          chatVoice.pendingForceListen = false;
+        }
+        chatVoice.inFlightUnit = true;
+        chatVoice.ws.send(JSON.stringify({ type: 'input.append', input: inp }));
+      }, stepMs);
+    } else if (t === 'response.user.transcript' && ev.text) {
+      chatVoice.activeBotBubble = null;
+      chatVoice.displayLocked = false;
+      const attachedUrl = chatVoice.pendingPhotoForTranscript || '';
+      chatVoice.pendingPhotoForTranscript = '';
+      appendVoiceBubble('user', ev.text, attachedUrl);
+    } else if (t === 'response.chat.display' && ev.text) {
+      chatVoice.activeBotBubble = appendVoiceBubble('bot', ev.text);
+      chatVoice.displayLocked = true;
+    } else if (t === 'response.spoken.delta') {
+      if (ev.audio) scheduleCvPcm(cvB64ToFloat32(ev.audio), ev.sample_rate || 24000);
+      if (!chatVoice.displayLocked && Array.isArray(ev.steps)) {
+        let chunk = '';
+        for (const st of ev.steps) if (st.kind === 'text' && st.text) chunk += st.text;
+        if (chunk) {
+          if (!chatVoice.activeBotBubble) chatVoice.activeBotBubble = appendVoiceBubble('bot', chunk);
+          else {
+            chatVoice.activeBotBubble.textContent += chunk;
+            if (chatVoice.activeTurnRecord) {
+              chatVoice.activeTurnRecord.reply = chatVoice.activeBotBubble.textContent;
+              saveSessions();
+            }
+            document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
+          }
+        }
+      }
+    } else if (t === 'response.output.delta') {
+      if (ev.kind === 'audio' && ev.audio) scheduleCvPcm(cvB64ToFloat32(ev.audio), 24000);
+      else if (ev.kind === 'text' && ev.text && !chatVoice.displayLocked) {
+        if (!chatVoice.activeBotBubble) chatVoice.activeBotBubble = appendVoiceBubble('bot', ev.text);
+        else {
+          chatVoice.activeBotBubble.textContent += ev.text;
+          if (chatVoice.activeTurnRecord) {
+            chatVoice.activeTurnRecord.reply = chatVoice.activeBotBubble.textContent;
+            saveSessions();
+          }
+          document.getElementById('stream').scrollTop = document.getElementById('stream').scrollHeight;
+        }
+      } else if (ev.kind === 'listen') {
+        chatVoice.inFlightUnit = false;
+        chatVoice.activeBotBubble = null;
+        chatVoice.displayLocked = false;
+      }
+    } else if (t === 'response.spoken.end') {
+      if (chatVoice.modelFamily === 'felsic-local-duplex' && ev.reason === 'listen') flushCvAudio();
+      chatVoice.activeBotBubble = null;
+      chatVoice.displayLocked = false;
+    } else if (t === 'response.unit.committed' || t === 'response.done') {
+      chatVoice.inFlightUnit = false;
+    } else if (t === 'session.closed') {
+      stopChatVoice('closed', true);
+    }
+  };
+  ws.onerror = () => {
+    if (wsUrl === getMiniCpmWsUrl()) {
+      miniCpmWsStatus = 'offline';
+      updateModelChip();
+    }
+    if (gen === chatVoice.voiceSessionGen) showCvNotice('Voice WS unreachable: ' + wsUrl);
+  };
+  ws.onclose = () => {
+    if (gen === chatVoice.voiceSessionGen && chatVoice.active) stopChatVoice('closed', true);
+  };
+}
+
+function stopChatVoice(reason = 'user', skipClose = false) {
+  chatVoice.voiceSessionGen++;
+  if (chatVoice.timer) { clearInterval(chatVoice.timer); chatVoice.timer = null; }
+  if (!skipClose && chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
+    try { chatVoice.ws.send(JSON.stringify({ type: 'session.close' })); } catch (e) {}
+  }
+  if (chatVoice.ws) { try { chatVoice.ws.close(); } catch (e) {} chatVoice.ws = null; }
+  chatVoice.active = false;
+  chatVoice.ready = false;
+  chatVoice.modelFamily = '';
+  chatVoice.micMuted = false;
+  chatVoice.inFlightUnit = false;
+  chatVoice.pendingForceListen = false;
+  chatVoice.displayLocked = false;
+  chatVoice.pendingPhotoForTranscript = '';
+  chatVoice.pendingPhotoFrameB64 = '';
+  chatVoice.photoSeq++;
+  flushCvAudio();
+  try { if (chatVoice.micNode) chatVoice.micNode.disconnect(); } catch (e) {}
+  try { if (chatVoice.micSource) chatVoice.micSource.disconnect(); } catch (e) {}
+  try { if (chatVoice.micStream) chatVoice.micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+  try { if (chatVoice.micCtx && chatVoice.micCtx.state !== 'closed') chatVoice.micCtx.close(); } catch (e) {}
+  chatVoice.micNode = chatVoice.micSource = chatVoice.micStream = chatVoice.micCtx = null;
+  syncLiveChrome();
+}
+
+function syncCvEngineFromUrl() {
+  const sel = document.getElementById('cvEngineSel');
+  const wsIn = document.getElementById('cvWsUrl');
+  const u = ((wsIn && wsIn.value) || '').trim();
+  if (!sel) return;
+  const miniUrl = getMiniCpmWsUrl();
+  if (!u || u === 'ws://127.0.0.1:8080/backend' || u === 'ws://localhost:8080/backend') sel.value = 'local';
+  else if (!duplexEngineExplicitCustom && miniUrl && u === miniUrl) sel.value = 'minicpm';
+  else sel.value = 'custom';
+  updateModelSub();
+}
+
+async function loadStudioDuplexUrl() {
+  try {
+    const r = await fetch(API_BASE + '/v1/duplex/config');
+    if (!r.ok) return;
+    const d = await r.json();
+    const u = (d && d.ws_url) ? d.ws_url : 'ws://127.0.0.1:8080/backend';
+    studioDuplexWsUrl = u;
+    const cvIn = document.getElementById('cvWsUrl');
+    if (cvIn && !cvIn.value) cvIn.value = u;
+    syncCvEngineFromUrl();
+    rebuildChatModelSelect();
+  } catch (e) {}
+}
+
+async function saveDuplexWsUrl(wsUrl) {
+  if (!wsUrl) return;
+  studioDuplexWsUrl = wsUrl;
+  miniCpmWsStatus = 'unknown';
+  try {
+    await fetch(API_BASE + '/v1/duplex/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ws_url: wsUrl })
+    });
+  } catch (e) {}
+  rebuildChatModelSelect();
+}
+
+async function onCvEngineChange() {
+  const sel = document.getElementById('cvEngineSel');
+  const wsIn = document.getElementById('cvWsUrl');
+  if (!sel || !wsIn) return;
+  const v = sel.value;
+  if (v === 'local') {
+    duplexEngineExplicitCustom = false;
+    wsIn.value = 'ws://127.0.0.1:8080/backend';
+    await saveDuplexWsUrl(wsIn.value);
+  } else if (v === 'minicpm') {
+    duplexEngineExplicitCustom = false;
+    const savedMini = getMiniCpmWsUrl();
+    if (savedMini) {
+      wsIn.value = savedMini;
+      await saveDuplexWsUrl(wsIn.value);
+    } else {
+      const det = document.getElementById('cvAdvDetails');
+      if (det) det.open = true;
+      wsIn.placeholder = 'ws://<workstation-ip>:8080/backend';
+      wsIn.focus();
+    }
+  } else {
+    duplexEngineExplicitCustom = true;
+    const det = document.getElementById('cvAdvDetails');
+    if (det) det.open = true;
+    wsIn.focus();
+    rebuildChatModelSelect();
+  }
+  updateModelSub();
+}
+
+async function connectMiniCpmO55() {
+  const input = document.getElementById('minicpmUrlInput');
+  const msg = document.getElementById('minicpmActionMsg');
+  const raw = ((input && input.value) || '').trim();
+  if (!raw) {
+    if (msg) { msg.textContent = i18n('minicpm_url_ph'); msg.style.color = 'var(--amber)'; }
+    return;
+  }
+  if (raw.startsWith('ws://') || raw.startsWith('wss://')) {
+    duplexEngineExplicitCustom = false;
+    try { localStorage.setItem(MINICPM_WS_KEY, raw); } catch (e) {}
+    const wsIn = document.getElementById('cvWsUrl');
+    if (wsIn) wsIn.value = raw;
+    await saveDuplexWsUrl(raw);
+    syncCvEngineFromUrl();
+    await refreshModels();
+    const afterMsg = document.getElementById('minicpmActionMsg');
+    if (afterMsg) { afterMsg.textContent = 'MiniCPM-o 5.5 WS saved: ' + raw; afterMsg.style.color = 'var(--green)'; }
+    return;
+  }
+  if (raw.startsWith('http://')) {
+    if (msg) { msg.textContent = 'Connecting MiniCPM-o 5.5...'; msg.style.color = 'var(--muted)'; }
+    try {
+      const r = await fetch(API_BASE + '/v1/endpoints', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'minicpm-o-5.5',
+          name: 'MiniCPM-o 5.5',
+          url: raw,
+          role: 'primary',
+          supports_vision: true,
+          probe: true
+        })
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        if (msg) { msg.textContent = d.error || 'Failed to register MiniCPM-o 5.5'; msg.style.color = 'var(--red)'; }
+        return;
+      }
+      const statusText = d.online ? ('MiniCPM-o 5.5 online (' + (d.last_latency_ms || 0) + 'ms)') : 'Saved (server offline)';
+      const statusColor = d.online ? 'var(--green)' : 'var(--amber)';
+      await refreshEndpoints();
+      await refreshModels();
+      const afterMsg = document.getElementById('minicpmActionMsg');
+      if (afterMsg) { afterMsg.textContent = statusText; afterMsg.style.color = statusColor; }
+    } catch (e) {
+      if (msg) { msg.textContent = 'Daemon unreachable'; msg.style.color = 'var(--red)'; }
+    }
+    return;
+  }
+  if (msg) { msg.textContent = 'Use ws://... (Full-Duplex) or http://... (OpenAI / llama-omni-server)'; msg.style.color = 'var(--red)'; }
+}
+
+function useMiniCpmO55I)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(nChat() {
+  showView('home');
+  const epSel = document.getElementById('chatEndpointSelect');
+  if (epSel && endpointsCache.some(e => e.id === 'minicpm-o-5.5')) {
+    epSel.value = 'minicpm-o-5.5';
+    selectedChatModel = '';
+    savedChatModelPref = '';
+    try { localStorage.removeItem(CHAT_MODEL_KEY); } catch (e) {}
+    syncEndpointSelectors();
+    setTaskMode('chat');
+    return;
+  }
+  const activeWs = getMiniCpmWsUrl();
+  if (activeWs) {
+    duplexEngineExplicitCustom = false;
+    selectedChatModel = MINICPM_CHAT_MODEL_ID;
+    savedChatModelPref = MINICPM_CHAT_MODEL_ID;
+    try { localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel); } catch (e) {}
+    if (!chatVoice.active) {
+      const wsIn = document.getElementById('cvWsUrl');
+      if (wsIn) wsIn.value = activeWs;
+      syncCvEngineFromUrl();
+    }
+    setTaskMode('chat');
+    rebuildChatModelSelect();
+    const inp = document.getElementById('promptInput');
+    if (inp) inp.focus();
+  } else {
+    setTaskMode('chat');
+    setCvPopoverOpen(true);
+  }
+}
+
+/* --- Network Endpoints Management (Workstation / LAN) --- */
+function syncEndpointSelectors() {
+  const chatSel = document.getElementById('chatEndpointSelect');
+  const cvHeavy = document.getElementById('cvHeavySel');
+  const prevChat = chatSel ? chatSel.value : '';
+  const prevHeavy = cvHeavy ? cvHeavy.value : '';
+
+  if (chatSel) {
+    chatSel.innerHTML = '';
+    endpointsCache.forEach(e => {
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      opt.textContent = `${e.name || e.id}${e.online ? ' (online)' : ''}`;
+      chatSel.appendChild(opt);
+    });
+    if (prevChat && endpointsCache.some(e => e.id === prevChat)) {
+      chatSel.value = prevChat;
+    } else {
+      const pri = endpointsCache.find(e => e.role === 'primary');
+      if (pri) chatSel.value = pri.id;
+    }
+    chatSel.classList.toggle('hidden', taskMode !== 'chat' || endpointsCache.length <= 1);
+  }
+  if (cvHeavy) {
+    cvHeavy.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = i18n('voice_heavy_none');
+    cvHeavy.appendChild(noneOpt);
+    endpointsCache.forEach(e => {
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      opt.textContent = `${e.name || e.id}${e.online ? ' (online)' : ''}`;
+      cvHeavy.appendChild(opt);
+    });
+    if (prevHeavy && endpointsCache.some(e => e.id === prevHeavy)) {
+      cvHeavy.value = prevHeavy;
+    } else {
+      const escDef = endpointsCache.find(e => e.role === 'escalate');
+      if (escDef) cvHeavy.value = escDef.id;
+    }
+  }
+  rebuildChatModelSelect();
+}
+
+async function refreshEndpoints() {
+  try {
+    const r = await fetch(API_BASE + '/v1/endpoints');
+    if (!r.ok) return;
+    const data = await r.json();
+    endpointsCache = Array.isArray(data.endpoints) ? data.endpoints : [];
+    syncEndpointSelectors();
+
+    const grid = document.getElementById('endpointsGrid');
+    if (!grid) return;
+    if (!endpointsCache.length) {
+      grid.innerHTML = `<div class="card" style="grid-column:1/-1;color:var(--muted);font-size:13px">${escapeHtml(i18n('lan_empty'))}</div>`;
+      return;
+    }
+    grid.innerHTML = endpointsCache.map(ep => {
+      const modelsStr = (Array.isArray(ep.discovered_models) && ep.discovered_models.length)
+        ? ep.discovered_models.slice(0, 4).join(', ')
+        : (ep.default_model || 'auto');
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <h3>${escapeHtml(ep.name || ep.id)}</h3>
+          <div style="display:flex;gap:6px">
+            <span class="badge">${escapeHtml(ep.role || 'chat')}</span>
+            <span class="badge ${ep.online ? 'completed' : 'failed'}">${ep.online ? ('online ' + (ep.last_latency_ms || 0) + 'ms') : 'offline'}</span>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--cyan);margin-top:6px;word-break:break-all">${escapeHtml(ep.url || '')}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">ID: <code>${escapeHtml(ep.id)}</code> &middot; Models: ${escapeHtml(modelsStr)} &middot; Vision: ${ep.supports_vision ? 'yes' : 'no'}</div>
+        ${ep.last_error ? `<div style="font-size:11px;color:var(--red);margin-top:4px">${escapeHtml(ep.last_error)}</div>` : ''}
+        <div class="ep-actions">
+          <button type="button" class="pill-btn" data-ep-action="probe" data-ep-id="${escapeHtml(ep.id)}">${escapeHtml(i18n('lan_probe'))}</button>
+          ${ep.role !== 'primary' ? `<button type="button" class="pill-btn active" data-ep-action="primary" data-ep-id="${escapeHtml(ep.id)}">${escapeHtml(i18n('lan_set_primary'))}</button>` : ''}
+          <button type="button" class="pill-btn danger" data-ep-action="delete" data-ep-id="${escapeHtml(ep.id)}">${escapeHtml(i18n('lan_delete'))}</button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {}
+}
+
+async function addEndpoint() {
+  const msg = document.getElementById('epFormMsg');
+  const payload = {
+    id: (document.getElementById('epId').value || '').trim(),
+    name: (document.getElementById('epName').value || '').trim(),
+    url: (document.getElementById('epUrl').value || '').trim(),
+    default_model: (document.getElementById('epModel').value || '').trim(),
+    role: document.getElementById('epRole').value || 'chat',
+    api_key: (document.getElementById('epKey').value || '').trim(),
+    supports_vision: !!document.getElementById('epVision').checked,
+    probe: true
+  };
+  if (!payload.id || !payload.url) {
+    if (msg) { msg.textContent = 'ID and URL are required.'; msg.style.color = 'var(--red)'; }
+    return;
+  }
+  if (msg) { msg.textContent = 'Adding & probing...'; msg.style.color = 'var(--muted)'; }
+  try {
+    const r = await fetch(API_BASE + '/v1/endpoints', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      if (msg) { msg.textContent = d.error || 'Failed to add endpoint'; msg.style.color = 'var(--red)'; }
+      return;
+    }
+    if (msg) {
+      msg.textContent = d.online ? ('Added & online (' + (d.last_latency_ms || 0) + 'ms)') : 'Saved (currently offline)';
+      msg.style.color = d.online ? 'var(--green)' : 'var(--amber)';
+    }
+    document.getElementById('epId').value = '';
+    document.getElementById('epName').value = '';
+    document.getElementById('epUrl').value = '';
+    document.getElementById('epModel').value = '';
+    document.getElementById('epKey').value = '';
+    await refreshEndpoints();
+    await refreshModels();
+  } catch (e) {
+    if (msg) { msg.textContent = 'Daemon unreachable'; msg.style.color = 'var(--red)'; }
+  }
+}
+
+async function handleEndpointAction(action, id) {
+  if (!id) return;
+  if (action === 'probe') {
+    await fetch(API_BASE + '/v1/endpoints/probe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id })
+    });
+  } else if (action === 'primary') {
+    await fetch(API_BASE + '/v1/endpoints/primary', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id })
+    });
+  } else if (action === 'delete') {
+    await fetch(API_BASE + '/v1/endpoints/' + encodeURIComponent(id), { method: 'DELETE' });
+  }
+  await refreshEndpoints();
+  await refreshModels();
+}
+
 function bindEvents() {
   const on = (id, ev, fn) => {
     const el = document.getElementById(id);
@@ -2633,6 +5108,60 @@ function bindEvents() {
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillVideo', 'click', () => setTaskMode('video'));
   on('pillChat', 'click', () => setTaskMode('chat'));
+  on('liveLaunchBtn', 'click', launchLiveOneClick);
+  on('liveCfgBtn', 'click', toggleChatVoiceCfg);
+  on('cvPopCloseBtn', 'click', () => setCvPopoverOpen(false, true));
+  on('cvNoticeCloseBtn', 'click', clearCvNotice);
+  on('cvCamPreviewBtn', 'click', toggleWebcamPreviewFromPopover);
+  on('cvStartBtn', 'click', toggleChatVoice);
+  on('cvMuteBtn', 'click', toggleChatMute);
+  on('cvInterruptBtn', 'click', interruptChatVoice);
+  on('cvCamBtn', 'click', toggleWebcam);
+  on('cvSnapBtn', 'click', snapWebcamPhoto);
+  on('cvStopCamBtn', 'click', () => stopWebcam());
+  on('cvCfgBtn', 'click', toggleChatVoiceCfg);
+  on('cvAdvDetails', 'toggle', () => { if (cvPopoverOpen) positionCvPopover(); });
+  window.addEventListener('resize', () => { if (cvPopoverOpen) positionCvPopover(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && cvPopoverOpen) {
+      e.preventDefault();
+      setCvPopoverOpen(false, true);
+    }
+  });
+  document.addEventListener('click', e => {
+    if (!cvPopoverOpen) return;
+    const drawer = document.getElementById('cvDrawer');
+    const cfgBtn = document.getElementById('cvCfgBtn');
+    const liveCfgBtn = document.getElementById('liveCfgBtn');
+    const t = e.target;
+    if (drawer && drawer.contains(t)) return;
+    if (cfgBtn && cfgBtn.contains(t)) return;
+    if (liveCfgBtn && liveCfgBtn.contains(t)) return;
+    setCvPopoverOpen(false);
+  });
+  on('cvMicSel', 'change', saveCvPrefs);
+  on('cvSpkSel', 'change', onCvSpkChange);
+  on('cvCamSel', 'change', () => {
+    saveCvPrefs();
+    if (chatVoice.camActive) startWebcam();
+  });
+  on('cvTestSpkBtn', 'click', testCvHeadset);
+  on('cvEngineSel', 'change', onCvEngineChange);
+  on('cvWsUrl', 'change', async () => {
+    const wsIn = document.getElementById('cvWsUrl');
+    const engSel = document.getElementById('cvEngineSel');
+    const val = (wsIn && wsIn.value) ? wsIn.value.trim() : '';
+    if (engSel && engSel.value === 'custom') {
+      duplexEngineExplicitCustom = true;
+    } else if (engSel && engSel.value === 'minicpm' && isNonLoopbackWsUrl(val)) {
+      duplexEngineExplicitCustom = false;
+      try { localStorage.setItem(MINICPM_WS_KEY, val); } catch (e) {}
+    }
+    if (val) await saveDuplexWsUrl(val);
+    syncCvEngineFromUrl();
+  });
+  on('cvHeavySel', 'change', pushCvConfig);
+  on('cvLangSel', 'change', pushCvConfig);
   document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.imgModel;
@@ -2661,15 +5190,61 @@ function bindEvents() {
     handleAttachFile(f);
   });
   on('presetSelect', 'change', applyPreset);
+  on('chatEndpointSelect', 'change', () => {
+    const ep = selectedChatEndpoint();
+    if (ep && ep.id !== 'strata-local' && selectedChatModel === MINICPM_CHAT_MODEL_ID) {
+      selectedChatModel = '';
+  )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(    savedChatModelPref = '';
+      try { localStorage.removeItem(CHAT_MODEL_KEY); } catch (e) {}
+    }
+    syncEndpointSelectors();
+    if (taskMode === 'chat') setTaskMode('chat');
+    pushCvConfig();
+  });
   on('chatModelSelect', 'change', () => {
     const cmSel = document.getElementById('chatModelSelect');
-    if (!cmSel || !cmSel.value) return;
+    if (!cmSel) return;
     selectedChatModel = cmSel.value;
-    try { localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel); } catch (e) {}
-    if (taskMode === 'chat') {
-      document.getElementById('modelTitle').textContent = selectedChatModel;
+    savedChatModelPref = selectedChatModel;
+    try {
+      if (selectedChatModel) localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel);
+      else localStorage.removeItem(CHAT_MODEL_KEY);
+    } catch (e) {}
+    if (isMiniCpmSelected() && !chatVoice.active) {
+      const wsIn = document.getElementById('cvWsUrl');
+      const miniUrl = getMiniCpmWsUrl();
+      if (wsIn && miniUrl) wsIn.value = miniUrl;
+      syncCvEngineFromUrl();
     }
+    if (taskMode === 'chat') {
+      const ep = selectedChatEndpoint();
+      const localMdl = localSelectedChatModel();
+      document.getElementById('modelTitle').textContent = isMiniCpmSelected()
+        ? 'MiniCPM-o 5.5'
+        : ((ep && ep.id !== 'strata-local')
+          ? (ep.name || ep.id)
+          : (shortModelName(localMdl) || (ep ? (ep.name || ep.id) : i18n('chat_chip'))));
+      updateModelSub();
+      updateModelChip();
+    }
+    pushCvConfig();
   });
+  on('addEpBtn', 'click', addEndpoint);
+  on('probeAllEpBtn', 'click', async () => {
+    await fetch(API_BASE + '/v1/endpoints/probe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    await refreshEndpoints();
+  });
+  const epGrid = document.getElementById('endpointsGrid');
+  if (epGrid) {
+    epGrid.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-ep-action]');
+      if (!btn) return;
+      handleEndpointAction(btn.dataset.epAction, btn.dataset.epId);
+    });
+  }
   on('sendBtn', 'click', submitPrompt);
   on('langSelect', 'change', e => applyLanguage(e.target.value));
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
@@ -2692,6 +5267,8 @@ function bindEvents() {
         if (ov) ov.classList.add('hidden');
         refreshGpus();
         refreshModels();
+        refreshEndpoints();
+        loadStudioDuplexUrl();
       } else {
         apiToken = '';
         showAuthOverlay(i18n('auth_invalid'));
@@ -2735,9 +5312,12 @@ try {
 applyLanguage(initLang);
 refreshGpus();
 refreshModels();
+refreshEndpoints();
+loadStudioDuplexUrl();
+refreshCvMediaDevices();
 setInterval(refreshGpus, 3000);
 </script>
 </body>
 </html>
-)FELSIC_UI";
+)FELSIC_UI_RAW");
 } // namespace felsic::ui

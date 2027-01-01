@@ -113,4 +113,51 @@ inline double get_double(const std::string& body, const std::string& key, double
   return val;
 }
 
+inline bool get_bool(const std::string& body, const std::string& key, bool fallback = false) {
+  const size_t start = find_key_value_start(body, key);
+  if (start == std::string::npos || start >= body.size()) {
+    return fallback;
+  }
+  if (body.compare(start, 4, "true") == 0) return true;
+  if (body.compare(start, 5, "false") == 0) return false;
+  return fallback;
+}
+
+// Extracts the raw JSON object {...} or array [...] starting at a key, respecting strings & nesting.
+inline std::string get_raw_value(const std::string& body, const std::string& key) {
+  const size_t start = find_key_value_start(body, key);
+  if (start == std::string::npos || start >= body.size()) {
+    return "";
+  }
+  const char open = body[start];
+  if (open != '{' && open != '[') {
+    return "";
+  }
+  const char close = (open == '{') ? '}' : ']';
+  int depth = 0;
+  bool in_str = false;
+  for (size_t i = start; i < body.size(); ++i) {
+    const char c = body[i];
+    if (in_str) {
+      if (c == '\\' && i + 1 < body.size()) {
+        ++i;
+      } else if (c == '"') {
+        in_str = false;
+      }
+      continue;
+    }
+    if (c == '"') {
+      in_str = true;
+    } else if (c == open) {
+      ++depth;
+    } else if (c == close) {
+      --depth;
+      if (depth == 0) {
+        return body.substr(start, i - start + 1);
+      }
+    }
+  }
+  return "";
+}
+
 } // namespace felsic::json

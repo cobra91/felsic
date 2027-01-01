@@ -5,6 +5,7 @@
 #pragma once
 
 #include "felsic/device_manager.hpp"
+#include "felsic/endpoint_registry.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
 #include "felsic/scheduler.hpp"
@@ -22,6 +23,7 @@ struct HttpServerConfig {
   uint16_t port = 8090;
   std::string logo_path = "assets/felsic-logo.png";
   std::string api_token; // Mandatory when host is non-loopback; protects all /v1/* endpoints.
+  std::string duplex_ws_url;
 };
 
 class HttpServer {
@@ -29,6 +31,7 @@ public:
   HttpServer(DeviceManager& dm,
              Scheduler& sched,
              StrataBridge& strata,
+             EndpointRegistry& endpoints,
              MediaEngine& media,
              HttpServerConfig cfg,
              omni::Agnes31Runner* agnes = nullptr);
@@ -37,6 +40,12 @@ public:
   // Blocks until stop() is called or a fatal listen error occurs.
   bool run();
   void stop();
+
+  // Per-boot random CSRF token injected into / for loopback mutating duplex/endpoint routes.
+  const std::string& csrf_token() const { return csrf_token_; }
+
+  // Actual bound TCP port (useful when cfg.port == 0 requests an ephemeral port).
+  uint16_t bound_port() const { return bound_port_.load(std::memory_order_acquire); }
 
 private:
   struct HttpResponse {
@@ -49,17 +58,25 @@ private:
   HttpResponse handle_request(const std::string& method,
                               const std::string& path,
                               const std::string& body,
-                              const std::string& auth_header);
+                              const std::string& auth_header,
+                              bool csrf_ok,
+                              bool forwarded_hop);
 
   DeviceManager& dm_;
   Scheduler& sched_;
   StrataBridge& strata_;
+  EndpointRegistry& endpoints_;
   MediaEngine& media_;
   omni::Agnes31Runner* agnes_ = nullptr;
   std::mutex agnes_mu_;
   HttpServerConfig cfg_;
+  std::string csrf_token_;
+  mutable std::mutex duplex_mu_;
+  std::string duplex_ws_url_;
   std::atomic<bool> running_{false};
-  intptr_t listen_fd_ = -1;
+  std::atomic<int> active_handlers_{0};
+  std::atomic<intptr_t> listen_fd_{-1};
+  std::atomic<uint16_t> bound_port_{0};
 };
 
 } // namespace felsic

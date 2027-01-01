@@ -10,30 +10,53 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
     #define WIN32_LEAN_AND_MEAN
+  #endif
+  #ifndef NOMINMAX
+    #define NOMINMAX
   #endif
   #include <winsock2.h>
   #include <ws2tcpip.h>
   using socket_t = SOCKET;
   static constexpr socket_t kInvalidSocket = INVALID_SOCKET;
   static void close_socket(socket_t s) { closesocket(s); }
+  static bool ensure_http_winsock() {
+    struct WsaGuard {
+      bool ok = false;
+      WsaGuard() {
+        WSADATA wsa{};
+        ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+      }
+      ~WsaGuard() {
+        if (ok) WSACleanup();
+      }
+    };
+    static WsaGuard guard;
+    return guard.ok;
+  }
 #else
   #include <arpa/inet.h>
   #include <netinet/in.h>
   #include <sys/socket.h>
+  #include <sys/time.h>
   #include <unistd.h>
   using socket_t = int;
   static constexpr socket_t kInvalidSocket = -1;
   static void close_socket(socket_t s) { close(s); }
+  static bool ensure_http_winsock() { return true; }
 #endif
 
 namespace felsic {
@@ -49,6 +72,8 @@ bool send_all(socket_t s, const std::string& data) {
     const auto remaining = static_cast<int>(std::min<size_t>(data.size() - total, 65536));
 #ifdef _WIN32
     const int n = send(s, data.data() + total, remaining, 0);
+#elif defined(MSG_NOSIGNAL)
+    const ssize_t n = send(s, data.data() + total, static_cast<size_t>(remaining), MSG_NOSIGNAL);
 #else
     const ssize_t n = send(s, data.data() + total, static_cast<size_t>(remaining), 0);
 #endif
@@ -60,21 +85,23 @@ bool send_all(socket_t s, const std::string& data) {
   return true;
 }
 
-std::string build_http_response(int status,
-                                const std::string& status_text,
-                                const std::string& content_type,
-                                const std::string& body) {
+std::string generate_boot_token() {
+  unsigned char bytes[32]{};
+#ifndef _WIN32
+  std::ifstream ur("/dev/urandom", std::ios::binary);
+  if (ur.is_open() && ur.read(reinterpret_cast<char*>(bytes), sizeof(bytes))) {
+    // filled from CSPRNG
+  } else
+#endif
+  {
+    std::random_device rd;
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+      bytes[i] = static_cast<unsigned char>(rd() & 0xFFu);
+    }
+  }
   std::ostringstream os;
-  os << "HTTP/1.1 " << status << " " << status_text << "\r\n"
-     << "Content-Type: " << content_type << "\r\n"
-     << "Content-Length: " << body.size() << "\r\n"
-     << "Connection: close\r\n"
-     << "Access-Control-Allow-Origin: *\r\n"
-     << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-     << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
-     << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n"
-     << "\r\n"
-     << body;
+  os << std::hex << std::setfill('0');
+  for (unsigned char b : bytes) os << std::setw(2) << static_cast<int>(b);
   return os.str();
 }
 
@@ -82,6 +109,65 @@ std::string to_lower(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return s;
+}
+
+bool is_allowed_host_header(const std::string& host_hdr, const std::string& bind_host, uint16_t port) {
+  if (host_hdr.empty()) return true;
+  const std::string h = to_lower(host_hdr);
+  const std::string p = std::to_string(port);
+  return h == ("127.0.0.1:" + p) ||
+         h == ("localhost:" + p) ||
+         h == (to_lower(bind_host) + ":" + p) ||
+         (port == 80 && (h == "127.0.0.1" || h == "localhost"));
+}
+
+bool is_allowed_loopback_origin(const std::string& origin, const std::string& bind_host, uint16_t port) {
+  if (origin.empty()) return false;
+  const std::string p = std::to_string(port);
+  return origin == ("http://127.0.0.1:" + p) ||
+         origin == ("http://localhost:" + p) ||
+         origin == ("http://" + bind_host + ":" + p) ||
+         origin == "tauri://localhost" ||
+         origin == "http://tauri.localhost" ||
+         origin == "https://tauri.localhost";
+}
+
+std::string inject_hud_token_meta(const std::string& html, const std::string& token) {
+  if (token.empty()) return html;
+  const std::string tag = "<meta name=\"felsic-token\" content=\"" + token + "\" />\n</head>";
+  const size_t pos = html.find("</head>");
+  if (pos == std::string::npos) return html;
+  std::string out;
+  out.reserve(html.size() + tag.size());
+  out.append(html, 0, pos);
+  out.append(tag);
+  out.append(html, pos + 7, std::string::npos);
+  return out;
+}
+
+std::string build_http_response(int status,
+                                const std::string& status_text,
+                                const std::string& content_type,
+                                const std::string& body,
+                                const std::string& cors_origin = "") {
+  std::ostringstream os;
+  os << "HTTP/1.1 " << status << " " << status_text << "\r\n"
+     << "Content-Type: " << content_type << "\r\n"
+     << "Content-Length: " << body.size() << "\r\n"
+     << "Cache-Control: no-store\r\n"
+     << "Connection: close\r\n";
+  if (!cors_origin.empty()) {
+    os << "Access-Control-Allow-Origin: " << cors_origin << "\r\n";
+    if (cors_origin != "*") {
+      os << "Vary: Origin\r\n";
+    }
+    os << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+       << "Access-Control-Allow-Headers: Content-Type, Authorization, X-Felsic-Token\r\n";
+  }
+  os << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n"
+     << "\r\n"
+     << body;
+  return os.str();
 }
 
 size_t parse_content_length(const std::string& headers) {
@@ -94,7 +180,13 @@ size_t parse_content_length(const std::string& headers) {
   size_t end = start;
   while (end < lower.size() && std::isdigit(static_cast<unsigned char>(lower[end]))) ++end;
   if (end == start) return 0;
-  return static_cast<size_t>(std::stoull(lower.substr(start, end - start)));
+  try {
+    constexpr size_t kMaxBody = 32ULL * 1024ULL * 1024ULL;
+    const unsigned long long val = std::stoull(lower.substr(start, end - start));
+    return static_cast<size_t>(std::min<unsigned long long>(val, kMaxBody));
+  } catch (...) {
+    return 0;
+  }
 }
 
 bool is_safe_filename(const std::string& name) {
@@ -149,6 +241,63 @@ bool is_loopback_host(const std::string& host) noexcept {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
 }
 
+bool is_valid_duplex_ws_url(const std::string& url) {
+  if (url.empty()) return true;
+  if (url.size() > 512) return false;
+  if (url.rfind("ws://", 0) != 0 && url.rfind("wss://", 0) != 0) return false;
+  for (unsigned char c : url) {
+    if (c <= 0x20 || c >= 0x7F) return false;
+  }
+  return true;
+}
+
+std::string extract_last_user_message_content(const std::string& body) {
+  const std::string msgs = json::get_raw_value(body, "messages");
+  if (msgs.empty() || msgs.front() != '[') {
+    return json::get_string(body, "content", "");
+  }
+  bool in_str = false;
+  bool esc = false;
+  int depth = 0;
+  size_t cur_start = std::string::npos;
+  size_t last_start = std::string::npos;
+  size_t last_end = std::string::npos;
+  for (size_t i = 0; i < msgs.size(); ++i) {
+    const char c = msgs[i];
+    if (in_str) {
+      if (esc) esc = false;
+      else if (c == '\\') esc = true;
+      else if (c == '"') in_str = false;
+      continue;
+    }
+    if (c == '"') {
+      in_str = true;
+    } else if (c == '[' || c == '{') {
+      if (c == '{' && depth == 1) cur_start = i;
+      ++depth;
+    } else if (c == ']' || c == '}') {
+      --depth;
+      if (c == '}' && depth == 1 && cur_start != std::string::npos) {
+        last_start = cur_start;
+        last_end = i;
+        cur_start = std::string::npos;
+      }
+    }
+  }
+  if (last_start == std::string::npos || last_end == std::string::npos) {
+    return "";
+  }
+  const std::string last_obj = msgs.substr(last_start, last_end - last_start + 1);
+  if (json::get_string(last_obj, "role", "user") != "user") {
+    return "";
+  }
+  if (!json::get_raw_value(last_obj, "content").empty()) {
+    // Multimodal array/object content: pass through to VLM without /image or /video interception.
+    return "";
+  }
+  return json::get_string(last_obj, "content", "");
+}
+
 bool check_bearer_auth(const std::string& expected_token, const std::string& auth_header) {
   if (expected_token.empty()) return true;
   if (auth_header.size() < 8) return false;
@@ -166,10 +315,15 @@ std::string status_text_for(int code) {
     case 204: return "No Content";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 408: return "Request Timeout";
     case 409: return "Conflict";
+    case 423: return "Locked";
+    case 429: return "Too Many Requests";
     case 502: return "Bad Gateway";
     case 503: return "Service Unavailable";
+    case 508: return "Loop Detected";
     default: return "Error";
   }
 }
@@ -251,33 +405,56 @@ std::vector<omni::ChatMessage> parse_chat_messages(const std::string& body) {
 HttpServer::HttpServer(DeviceManager& dm,
                        Scheduler& sched,
                        StrataBridge& strata,
+                       EndpointRegistry& endpoints,
                        MediaEngine& media,
                        HttpServerConfig cfg,
                        omni::Agnes31Runner* agnes)
-    : dm_(dm), sched_(sched), strata_(strata), media_(media), agnes_(agnes), cfg_(std::move(cfg)) {}
+    : dm_(dm),
+      sched_(sched),
+      strata_(strata),
+      endpoints_(endpoints),
+      media_(media),
+      agnes_(agnes),
+      cfg_(std::move(cfg)),
+      csrf_token_(generate_boot_token()),
+      duplex_ws_url_(cfg_.duplex_ws_url) {}
 
 HttpServer::~HttpServer() {
   stop();
+  for (int i = 0; i < 200 && active_handlers_.load() > 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
 }
 
 void HttpServer::stop() {
   running_.store(false);
-  if (listen_fd_ != -1) {
-    close_socket(static_cast<socket_t>(listen_fd_));
-    listen_fd_ = -1;
+  const intptr_t raw_fd = listen_fd_.exchange(-1);
+  if (raw_fd != -1) {
+    const socket_t fd = static_cast<socket_t>(raw_fd);
+#ifndef _WIN32
+    ::shutdown(fd, SHUT_RDWR);
+#endif
+    close_socket(fd);
   }
 }
 
 HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
                                                     const std::string& path,
                                                     const std::string& body,
-                                                    const std::string& auth_header) {
+                                                    const std::string& auth_header,
+                                                    bool csrf_ok,
+                                                    bool forwarded_hop) {
   if (method == "OPTIONS") {
     return {204, "No Content", "text/plain", ""};
   }
 
+  if (forwarded_hop && (path == "/v1/chat/completions" || path == "/v1/models")) {
+    return {508, "Loop Detected", "application/json",
+            "{\"error\":\"proxy_loop_detected\",\"hint\":\"Refusing to proxy a request already forwarded by felsicd\"}"};
+  }
+
   if (method == "GET" && (path == "/" || path == "/index.html")) {
-    return {200, "OK", "text/html; charset=utf-8", ui::kStudioHtml};
+    return {200, "OK", "text/html; charset=utf-8", inject_hud_token_meta(ui::kStudioHtml, csrf_token_)};
   }
 
   if (method == "GET" && path == "/manifest.json") {
@@ -305,9 +482,18 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {200, "OK", "application/json", os.str()};
   }
 
-  // Protect all /v1/* endpoints when api_token is configured.
+  // Protect all /v1/* endpoints when api_token is configured (Bearer auth for remote/LAN).
   if (path.rfind("/v1/", 0) == 0 && !check_bearer_auth(cfg_.api_token, auth_header)) {
     return {401, "Unauthorized", "application/json", "{\"error\":\"unauthorized\"}"};
+  }
+
+  // On loopback without --api-token, require per-boot X-Felsic-Token on mutating endpoint/duplex routes.
+  const bool is_mutating_network_cfg =
+      (method == "POST" || method == "DELETE") &&
+      (path.rfind("/v1/endpoints", 0) == 0 || path == "/v1/duplex/config");
+  if (cfg_.api_token.empty() && is_mutating_network_cfg && !csrf_ok) {
+    return {401, "Unauthorized", "application/json",
+            "{\"ok\":false,\"error\":\"unauthorized_missing_felsic_token\"}"};
   }
 
   if (method == "GET" && path == "/v1/system/gpus") {
@@ -330,15 +516,35 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
   if (method == "POST" && path == "/v1/strata/connect") {
     const std::string requested = json::get_string(body, "endpoint", "");
+    auto sync_strata_endpoint = [&]() {
+      if (strata_.is_attached()) {
+        const auto existing = endpoints_.get("strata-local");
+        EndpointSpec ep;
+        ep.id = "strata-local";
+        ep.name = "Strata Endpoint";
+        ep.url = strata_.endpoint_url();
+        ep.api_key = strata_.api_key();
+        ep.role = existing.has_value() ? existing->role : (endpoints_.empty() ? "primary" : "chat");
+        if (endpoints_.upsert(ep)) {
+          endpoints_.probe("strata-local");
+        }
+      }
+    };
     if (!requested.empty()) {
       if (!StrataBridge::is_loopback_url(requested)) {
         return {400, "Bad Request", "application/json",
                 "{\"error\":\"non_loopback_endpoint_rejected\",\"hint\":\"Only local loopback http:// URLs are allowed\"}"};
       }
+      const uint16_t self_p = bound_port_.load(std::memory_order_acquire);
+      if (self_p != 0 && requested.find(":" + std::to_string(self_p)) != std::string::npos) {
+        return {400, "Bad Request", "application/json",
+                "{\"error\":\"self_endpoint_rejected\",\"hint\":\"Cannot attach Strata to felsicd's own listen port\"}"};
+      }
       if (StrataBridge::probe_endpoint(requested, 500)) {
         if (!strata_.set_endpoint_url(requested)) {
           return {400, "Bad Request", "application/json", "{\"error\":\"invalid_strata_url\"}"};
         }
+        sync_strata_endpoint();
         return {200, "OK", "application/json", strata_.status_json()};
       }
       return {502, "Bad Gateway", "application/json",
@@ -347,6 +553,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     }
 
     if (strata_.auto_attach_local()) {
+      sync_strata_endpoint();
       return {200, "OK", "application/json", strata_.status_json()};
     }
 
@@ -372,6 +579,16 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       const char* text = (code == 404) ? "Not Found" : "Internal Server Error";
       return {code, text, "application/json", "{\"error\":\"" + json::escape(err) + "\"}"};
     }
+    if (!strata_.endpoint_url().empty()) {
+      const auto existing = endpoints_.get("strata-local");
+      EndpointSpec ep;
+      ep.id = "strata-local";
+      ep.name = "Strata Endpoint";
+      ep.url = strata_.endpoint_url();
+      ep.api_key = strata_.api_key();
+      ep.role = existing.has_value() ? existing->role : (endpoints_.empty() ? "primary" : "chat");
+      endpoints_.upsert(ep);
+    }
     return {202, "Accepted", "application/json",
             "{\"status\":\"starting\",\"profile_id\":\"" + json::escape(profile_id) +
                 "\",\"endpoint\":\"" + json::escape(strata_.endpoint_url()) + "\"}"};
@@ -379,6 +596,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
   if (method == "POST" && path == "/v1/strata/stop") {
     strata_.stop_managed_server();
+    endpoints_.remove("strata-local");
     return {200, "OK", "application/json", "{\"status\":\"stopped\"}"};
   }
 
@@ -462,6 +680,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   }
 
   if (method == "GET" && path == "/v1/models") {
+    const auto eps = endpoints_.list();
     const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
@@ -472,12 +691,94 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
        << (media_.is_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.status_json() << "},"
+       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"status\":\"planned_phase2\"},"
        << "{\"id\":\"h3-image\",\"kind\":\"image\",\"status\":\""
        << (media_.is_h3_image_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "},"
        << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\""
-       << (media_.is_h3_video_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "}"
-       << "]}";
+       << (media_.is_h3_video_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "}";
+    for (const auto& ep : eps) {
+      os << ",{\"id\":\"endpoint:" << json::escape(ep.id) << "\",\"kind\":\"" << json::escape(ep.role)
+         << "\",\"status\":\"" << (ep.online ? "ready" : "offline")
+         << "\",\"endpoint\":" << EndpointRegistry::spec_to_json(ep) << "}";
+    }
+    os << "]}";
     return {200, "OK", "application/json", os.str()};
+  }
+
+  if (method == "GET" && path == "/v1/endpoints") {
+    return {200, "OK", "application/json", endpoints_.to_json()};
+  }
+
+  if (method == "POST" && path == "/v1/endpoints") {
+    EndpointSpec spec;
+    spec.id = json::get_string(body, "id");
+    spec.name = json::get_string(body, "name");
+    spec.url = json::get_string(body, "url");
+    spec.kind = json::get_string(body, "kind", "remote_openai");
+    spec.role = json::get_string(body, "role", "chat");
+    spec.default_model = json::get_string(body, "default_model");
+    spec.api_key = json::get_string(body, "api_key");
+    spec.supports_vision = json::get_bool(body, "supports_vision", true);
+    spec.timeout_ms = static_cast<int>(json::get_int(body, "timeout_ms", 120000));
+    const bool should_probe = json::get_bool(body, "probe", true);
+
+    std::string err;
+    if (!endpoints_.upsert(spec, &err)) {
+      return {400, "Bad Request", "application/json",
+              "{\"error\":\"" + json::escape(err) + "\"}"};
+    }
+    if (should_probe) {
+      endpoints_.probe(spec.id);
+    }
+    const auto saved = endpoints_.get(spec.id);
+    return {200, "OK", "application/json",
+            saved.has_value() ? EndpointRegistry::spec_to_json(*saved) : "{}"};
+  }
+
+  if (method == "POST" && path == "/v1/endpoints/probe") {
+    const std::string id = json::get_string(body, "id");
+    if (!id.empty()) {
+      endpoints_.probe(id);
+    } else {
+      endpoints_.probe_all();
+    }
+    return {200, "OK", "application/json", endpoints_.to_json()};
+  }
+
+  if (method == "POST" && path == "/v1/endpoints/primary") {
+    const std::string id = json::get_string(body, "id");
+    if (!endpoints_.set_primary(id)) {
+      return {404, "Not Found", "application/json", "{\"error\":\"endpoint_not_found\"}"};
+    }
+    return {200, "OK", "application/json", endpoints_.to_json()};
+  }
+
+  if (method == "DELETE" && path.rfind("/v1/endpoints/", 0) == 0) {
+    const std::string id = path.substr(14);
+    if (!endpoints_.remove(id)) {
+      return {404, "Not Found", "application/json", "{\"error\":\"endpoint_not_found\"}"};
+    }
+    return {200, "OK", "application/json", endpoints_.to_json()};
+  }
+
+  if (method == "GET" && path == "/v1/duplex/config") {
+    std::lock_guard<std::mutex> lk(duplex_mu_);
+    return {200, "OK", "application/json",
+            "{\"ws_url\":\"" + json::escape(duplex_ws_url_) + "\"}"};
+  }
+
+  if (method == "POST" && path == "/v1/duplex/config") {
+    const std::string ws_url = json::get_string(body, "ws_url");
+    if (!is_valid_duplex_ws_url(ws_url)) {
+      return {400, "Bad Request", "application/json",
+              "{\"error\":\"invalid_ws_url\",\"hint\":\"Expected ws:// or wss:// URL without whitespace or control chars\"}"};
+    }
+    {
+      std::lock_guard<std::mutex> lk(duplex_mu_);
+      duplex_ws_url_ = ws_url;
+    }
+    return {200, "OK", "application/json",
+            "{\"ok\":true,\"ws_url\":\"" + json::escape(ws_url) + "\"}"};
   }
 
   if (method == "GET" && path == "/v1/jobs") {
@@ -585,7 +886,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   }
 
   if (method == "POST" && path == "/v1/chat/completions") {
-    const std::string content = json::get_string(body, "content", "");
+    const std::string content = extract_last_user_message_content(body);
     const bool is_img_cmd = (content.rfind("/image ", 0) == 0 || content.rfind("/h3-image ", 0) == 0);
     const bool is_vid_cmd = (content.rfind("/video ", 0) == 0 || content.rfind("/h3-video ", 0) == 0);
     if (is_img_cmd || is_vid_cmd) {
@@ -635,8 +936,9 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     }
 
     const std::string model = json::get_string(body, "model", "strata-llm");
+    const std::string endpoint_id = json::get_string(body, "endpoint_id");
     const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
-                           (model == "agnes-3.1-flash" || !strata_.is_attached());
+                           (model == "agnes-3.1-flash" || (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
     const JobRecord rec = sched_.submit({0, JobKind::Chat, use_agnes ? "agnes-3.1-flash" : model, body});
     if (rec.status == JobStatus::Rejected) {
       return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
@@ -674,11 +976,28 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       return {200, "OK", "application/json", os.str()};
     }
 
+    // Prefer EndpointRegistry (multi-endpoint LAN/Workstation router), fallback to StrataBridge.
+    if (!endpoints_.empty() || !endpoint_id.empty()) {
+      const auto target = endpoints_.resolve(endpoint_id, "primary");
+      if (!target.has_value()) {
+        sched_.update_job(rec.id, JobStatus::Failed, "endpoint_not_found");
+        return {404, "Not Found", "application/json",
+                "{\"error\":\"endpoint_not_found\",\"endpoint_id\":\"" + json::escape(endpoint_id) + "\"}"};
+      }
+      const std::string label = target->id;
+      sched_.update_job(rec.id, JobStatus::Running, "proxying_to_" + label);
+      const ProxyResponse px = endpoints_.chat_completion(endpoint_id, body);
+      sched_.update_job(rec.id,
+                        px.ok ? JobStatus::Completed : JobStatus::Failed,
+                        px.ok ? ("completed:" + label) : (px.error.empty() ? "endpoint_error" : px.error));
+      return {px.http_status, status_text_for(px.http_status), px.content_type, px.body};
+    }
+
     if (!strata_.is_attached()) {
       sched_.update_job(rec.id, JobStatus::Failed, "strata_backend_not_attached");
       std::ostringstream os;
       os << "{\"error\":\"strata_backend_not_attached\","
-         << "\"hint\":\"Pass --strata-url http://127.0.0.1:8080 when starting felsicd\","
+         << "\"hint\":\"Pass --strata-url http://127.0.0.1:8080 when starting felsicd or register a LAN endpoint\","
          << "\"job\":" << Scheduler::record_to_json(rec) << "}";
       return {503, "Service Unavailable", "application/json", os.str()};
     }
@@ -700,20 +1019,14 @@ bool HttpServer::run() {
               << "' without --api-token (or FELSIC_API_TOKEN env var).\n";
     return false;
   }
-#ifdef _WIN32
-  WSADATA wsa{};
-  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-    std::cerr << "WSAStartup failed\n";
+  if (!ensure_http_winsock()) {
+    std::cerr << "Winsock initialization failed\n";
     return false;
   }
-#endif
 
   socket_t ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (ls == kInvalidSocket) {
     std::cerr << "Failed to create listen socket\n";
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return false;
   }
 
@@ -730,36 +1043,41 @@ bool HttpServer::run() {
   if (inet_pton(AF_INET, cfg_.host.c_str(), &addr.sin_addr) != 1) {
     std::cerr << "Invalid bind host: " << cfg_.host << "\n";
     close_socket(ls);
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return false;
   }
 
   if (bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
     std::cerr << "Failed to bind " << cfg_.host << ":" << cfg_.port << "\n";
     close_socket(ls);
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return false;
   }
 
   if (listen(ls, 32) != 0) {
     std::cerr << "Failed to listen on " << cfg_.host << ":" << cfg_.port << "\n";
     close_socket(ls);
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return false;
   }
 
-  listen_fd_ = static_cast<intptr_t>(ls);
+  sockaddr_in bound{};
+#ifdef _WIN32
+  int bound_len = sizeof(bound);
+#else
+  socklen_t bound_len = sizeof(bound);
+#endif
+  uint16_t actual_port = cfg_.port;
+  if (getsockname(ls, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) {
+    actual_port = ntohs(bound.sin_port);
+  }
+  endpoints_.set_self_listen(cfg_.host, actual_port);
+  listen_fd_.store(static_cast<intptr_t>(ls));
   running_.store(true);
-  std::cout << "Felsic Studio UI  : http://" << cfg_.host << ":" << cfg_.port << "/\n";
+  bound_port_.store(actual_port, std::memory_order_release);
+  std::cout << "Felsic Studio UI  : http://" << cfg_.host << ":" << actual_port << "/\n";
   std::cout << "Strata LLM bridge : " << (strata_.is_attached() ? strata_.endpoint_url() : "unattached (--strata-url)") << "\n";
-  std::cout << "Klein 9B media    : " << (media_.is_configured() ? "ready" : "unconfigured (--sd-cli / --klein-*)") << "\n";
+  std::cout << "Klein 9B media    : " << (media_.is_configured() ? "ready" : "unconfigured (--klein-*)") << "\n";
   std::cout << std::flush;
+
+  const bool loopback_only = is_loopback_host(cfg_.host) && cfg_.api_token.empty();
 
   while (running_.load()) {
     sockaddr_in client_addr{};
@@ -774,165 +1092,123 @@ bool HttpServer::run() {
       continue;
     }
 
-    // Handle each HTTP connection on a detached thread so slow Chat proxy calls never stall /v1/system/gpus or /v1/images/generations.
-    std::thread([this, cs]() {
-      std::string raw;
-      char buf[4096];
-      size_t header_end = std::string::npos;
-      size_t content_length = 0;
-
-      while (raw.size() < 2 * 1024 * 1024) {
+    active_handlers_.fetch_add(1);
+    std::thread([this, cs, loopback_only, actual_port]() {
+      struct HandlerGuard {
+        std::atomic<int>& cnt;
+        socket_t sock;
+        ~HandlerGuard() {
+          close_socket(sock);
+          cnt.fetch_sub(1);
+        }
+      } guard{active_handlers_, cs};
+      try {
 #ifdef _WIN32
-        const int n = recv(cs, buf, sizeof(buf), 0);
+        const DWORD rcv_ms = 15000;
+        setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_ms), sizeof(rcv_ms));
 #else
-        const ssize_t n = recv(cs, buf, sizeof(buf), 0);
+        timeval tv{};
+        tv.tv_sec = 15;
+        tv.tv_usec = 0;
+        setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
-        if (n <= 0) break;
-        raw.append(buf, static_cast<size_t>(n));
-        if (header_end == std::string::npos) {
-          header_end = raw.find("\r\n\r\n");
-          if (header_end != std::string::npos) {
-            content_length = parse_content_length(raw.substr(0, header_end));
-          }
-        }
-        if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_length) {
-          break;
-        }
-      }
+        std::string raw;
+        char buf[4096];
+        size_t header_end = std::string::npos;
+        size_t content_length = 0;
 
-      if (header_end != std::string::npos) {
-        const std::string header_block = raw.substr(0, header_end);
-        const std::string body = raw.substr(header_end + 4, content_length);
-        const size_t line_end = header_block.find("\r\n");
-        const std::string req_line = header_block.substr(0, line_end);
-        std::istringstream rs(req_line);
-        std::string method, full_path;
-        rs >> method >> full_path;
-        const size_t qpos = full_path.find('?');
-        const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
-
-        const std::string auth_header = parse_header_value(header_block, "authorization");
-        // True SSE streaming pass-through for /v1/chat/completions (prevents proxy timeouts like Cloudflare 524).
-        const bool is_chat_post = (method == "POST" && path == "/v1/chat/completions");
-        const bool wants_chat_stream =
-            is_chat_post &&
-            (body.find("\"stream\":true") != std::string::npos ||
-             body.find("\"stream\": true") != std::string::npos ||
-             body.find("\"stream\" : true") != std::string::npos);
-        const std::string msg_content = is_chat_post ? json::get_string(body, "content", "") : "";
-        const bool is_media_cc =
-            (msg_content.rfind("/image ", 0) == 0 || msg_content.rfind("/h3-image ", 0) == 0 ||
-             msg_content.rfind("/video ", 0) == 0 || msg_content.rfind("/h3-video ", 0) == 0);
-        const std::string req_model = is_chat_post ? json::get_string(body, "model", "") : "";
-        const bool use_agnes_stream =
-            wants_chat_stream && !is_media_cc && check_bearer_auth(cfg_.api_token, auth_header) &&
-            (agnes_ != nullptr && agnes_->is_loaded()) &&
-            (req_model == "agnes-3.1-flash" || !strata_.is_attached());
-        if (use_agnes_stream) {
-          const auto msgs = parse_chat_messages(body);
-          if (msgs.empty()) {
-            send_all(cs, build_http_response(400, "Bad Request", "application/json", "{\"error\":\"messages_required\"}"));
-          } else {
-            const JobRecord rec = sched_.submit({0, JobKind::Chat, "agnes-3.1-flash", body});
-            if (rec.status == JobStatus::Rejected) {
-              send_all(cs, build_http_response(409, "Conflict", "application/json", Scheduler::record_to_json(rec)));
-            } else {
-              sched_.update_job(rec.id, JobStatus::Running, "streaming_native_agnes");
-              std::ostringstream hs;
-              hs << "HTTP/1.1 200 OK\r\n"
-                 << "Content-Type: text/event-stream; charset=utf-8\r\n"
-                 << "Cache-Control: no-cache\r\n"
-                 << "X-Accel-Buffering: no\r\n"
-                 << "Access-Control-Allow-Origin: *\r\n"
-                 << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                 << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
-                 << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n"
-                 << "Connection: close\r\n\r\n";
-              bool alive = send_all(cs, hs.str());
-              const uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 256), 1, 1024));
-              omni::Agnes31GenerateParams params;
-              params.max_new_tokens = max_tok;
-              params.on_token = [&](const std::string& piece) -> bool {
-                if (!alive) return false;
-                const std::string ev =
-                    "data: {\"id\":\"chatcmpl-agnes-" + std::to_string(rec.id) +
-                    "\",\"object\":\"chat.completion.chunk\",\"model\":\"agnes-3.1-flash\","
-                    "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + json::escape(piece) +
-                    "\"},\"finish_reason\":null}]}\n\n";
-                alive = send_all(cs, ev);
-                return alive;
-              };
-              omni::Agnes31GenerateResult ares;
-              {
-                std::lock_guard<std::mutex> lock(agnes_mu_);
-                ares = agnes_->generate_chat(msgs, params);
-              }
-              if (alive) {
-                send_all(cs, "data: {\"id\":\"chatcmpl-agnes-" + std::to_string(rec.id) +
-                                 "\",\"object\":\"chat.completion.chunk\",\"model\":\"agnes-3.1-flash\","
-                                 "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
-                                 "data: [DONE]\n\n");
-              }
-              sched_.update_job(rec.id, ares.ok ? JobStatus::Completed : JobStatus::Failed,
-                                ares.ok ? "agnes_stream_completed" : ares.error);
+        while (raw.size() < 32 * 1024 * 1024) {
+#ifdef _WIN32
+          const int n = recv(cs, buf, sizeof(buf), 0);
+#else
+          const ssize_t n = recv(cs, buf, sizeof(buf), 0);
+#endif
+          if (n <= 0) break;
+          raw.append(buf, static_cast<size_t>(n));
+          if (header_end == std::string::npos) {
+            header_end = raw.find("\r\n\r\n");
+            if (header_end != std::string::npos) {
+              content_length = parse_content_length(raw.substr(0, header_end));
             }
           }
-        } else if (wants_chat_stream && !is_media_cc && check_bearer_auth(cfg_.api_token, auth_header) && strata_.is_attached()) {
-          const std::string model = json::get_string(body, "model", "strata-llm");
-          const JobRecord rec = sched_.submit({0, JobKind::Chat, model, body});
-          if (rec.status != JobStatus::Rejected) {
-            sched_.update_job(rec.id, JobStatus::Running, "streaming_from_strata");
+          if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_length) {
+            break;
           }
-          bool headers_sent = false;
-          int st_code = 502;
-          std::string st_err;
-          const bool ok = strata_.forward_chat_completion_stream(
-              body,
-              [&](int code, const std::string& ctype) -> bool {
-                headers_sent = true;
-                std::string safe_ctype = ctype;
-                for (unsigned char c : safe_ctype) {
-                  if (c < 0x20u || c == 0x7Fu) { safe_ctype = "text/event-stream; charset=utf-8"; break; }
-                }
-                std::ostringstream hs;
-                hs << "HTTP/1.1 " << code << " " << status_text_for(code) << "\r\n"
-                   << "Content-Type: " << safe_ctype << "\r\n"
-                   << "Cache-Control: no-cache\r\n"
-                   << "X-Accel-Buffering: no\r\n"
-                   << "Access-Control-Allow-Origin: *\r\n"
-                   << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                   << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
-                   << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n"
-                   << "Connection: close\r\n\r\n";
-                return send_all(cs, hs.str());
-              },
-              [&](const char* data, size_t len) -> bool {
-                return send_all(cs, std::string(data, len));
-              },
-              st_code, st_err);
-          if (rec.status != JobStatus::Rejected) {
-            sched_.update_job(rec.id, ok ? JobStatus::Completed : JobStatus::Failed,
-                              ok ? "strata_stream_completed" : (st_err.empty() ? "strata_stream_error" : st_err));
+        }
+
+        if (header_end != std::string::npos) {
+          if (raw.size() < header_end + 4 + content_length) {
+            const std::string wire = build_http_response(
+                408, "Request Timeout", "application/json", "{\"error\":\"incomplete_request_body\"}");
+            send_all(cs, wire);
+          } else {
+            const std::string header_block = raw.substr(0, header_end);
+            const std::string body = raw.substr(header_end + 4, content_length);
+            const size_t line_end = header_block.find("\r\n");
+            const std::string req_line = header_block.substr(0, line_end);
+            std::istringstream rs(req_line);
+            std::string method, full_path;
+            rs >> method >> full_path;
+            const size_t qpos = full_path.find('?');
+            const std::string path = (qpos == std::string::npos) ? full_path : full_path.substr(0, qpos);
+
+            const std::string host_hdr = parse_header_value(header_block, "host");
+            const std::string req_origin = parse_header_value(header_block, "origin");
+            const std::string auth_header = parse_header_value(header_block, "authorization");
+            const std::string csrf_header = parse_header_value(header_block, "x-felsic-token");
+            const bool forwarded_hop = !parse_header_value(header_block, "x-felsic-forwarded").empty();
+            const bool csrf_ok = constant_time_equal(csrf_header, csrf_token_);
+
+            if (loopback_only) {
+              const std::string allowed_origin =
+                  is_allowed_loopback_origin(req_origin, cfg_.host, actual_port) ? req_origin : "";
+              if (!is_allowed_host_header(host_hdr, cfg_.host, actual_port)) {
+                const std::string wire = build_http_response(
+                    403, "Forbidden", "application/json", "{\"error\":\"host_not_allowed\"}");
+                send_all(cs, wire);
+              } else if (!req_origin.empty() && allowed_origin.empty()) {
+                const std::string wire = build_http_response(
+                    403, "Forbidden", "application/json", "{\"error\":\"origin_not_allowed\"}");
+                send_all(cs, wire);
+              } else {
+                const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
+                const std::string wire = build_http_response(
+                    resp.status, resp.status_text, resp.content_type, resp.body, allowed_origin);
+                send_all(cs, wire);
+              }
+            } else {
+              const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
+              const std::string wire = build_http_response(
+                  resp.status, resp.status_text, resp.content_type, resp.body, "*");
+              send_all(cs, wire);
+            }
           }
-          if (!headers_sent) {
-            const std::string err_body = "{\"error\":\"" + json::escape(st_err.empty() ? "strata_stream_failed" : st_err) + "\"}";
-            send_all(cs, build_http_response(st_code, status_text_for(st_code), "application/json", err_body));
-          }
-        } else {
-          const HttpResponse resp = handle_request(method, path, body, auth_header);
-          const std::string wire = build_http_response(resp.status, resp.status_text, resp.content_type, resp.body);
-          send_all(cs, wire);
+        }
+      } catch (...) {
+        static constexpr char kErr500[] =
+            "HTTP/1.1 500 Internal Server Error\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 33\r\n"
+            "Connection: close\r\n\r\n"
+            "{\"error\":\"internal_server_error\"}";
+        size_t sent = 0;
+        const size_t total = sizeof(kErr500) - 1;
+        while (sent < total) {
+#ifdef _WIN32
+          const int n = send(cs, kErr500 + sent, static_cast<int>(total - sent), 0);
+#elif defined(MSG_NOSIGNAL)
+          const ssize_t n = send(cs, kErr500 + sent, total - sent, MSG_NOSIGNAL);
+#else
+          const ssize_t n = send(cs, kErr500 + sent, total - sent, 0);
+#endif
+          if (n <= 0) break;
+          sent += static_cast<size_t>(n);
         }
       }
-
-      close_socket(cs);
     }).detach();
   }
 
   stop();
-#ifdef _WIN32
-  WSACleanup();
-#endif
   return true;
 }
 

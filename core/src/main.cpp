@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/device_manager.hpp"
+#include "felsic/endpoint_registry.hpp"
 #include "felsic/http_server.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
@@ -18,6 +19,9 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -50,6 +54,8 @@ void print_help() {
       << "  --logo-path <path>     Path to felsic-logo.png for Studio UI\n"
       << "  --strata-url <url>     Running Strata OpenAI-compatible HTTP endpoint to proxy\n"
       << "  --strata-api-key <key> Optional Bearer token (or FELSIC_STRATA_API_KEY env var)\n"
+      << "  --endpoint <id=url>    Register a LAN/Workstation OpenAI-compatible endpoint (repeatable)\n"
+      << "  --duplex-url <ws>      Full-Duplex Voice/Vision WebSocket URL (e.g. ws://192.168.1.42:8080/backend)\n"
       << "  --agnes-model <path>   Path to Agnes 3.1 Flash shard-1 GGUF (100% native Felsic chat, zero Strata)\n"
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
@@ -76,6 +82,7 @@ int main(int argc, char** argv) {
   felsic::HttpServerConfig http_cfg;
   felsic::StrataBridgeConfig strata_cfg;
   felsic::MediaEngineConfig media_cfg;
+  std::vector<std::pair<std::string, std::string>> cli_endpoints;
   std::string agnes_model_path;
   double agnes_cache_gb = 6.0;
   int agnes_device = 0;
@@ -109,6 +116,16 @@ int main(int argc, char** argv) {
       strata_cfg.endpoint_url = argv[++i];
     } else if (arg == "--strata-api-key" && i + 1 < argc) {
       strata_cfg.api_key = argv[++i];
+    } else if (arg == "--duplex-url" && i + 1 < argc) {
+      http_cfg.duplex_ws_url = argv[++i];
+    } else if (arg == "--endpoint" && i + 1 < argc) {
+      const std::string spec = argv[++i];
+      const size_t eq = spec.find('=');
+      if (eq == std::string::npos || eq == 0 || eq + 1 >= spec.size()) {
+        std::cerr << "Invalid --endpoint format (expected id=http://host:port): " << spec << "\n";
+        return 1;
+      }
+      cli_endpoints.emplace_back(spec.substr(0, eq), spec.substr(eq + 1));
     } else if (arg == "--agnes-model" && i + 1 < argc) {
       agnes_model_path = argv[++i];
     } else if (arg == "--agnes-cache-gb" && i + 1 < argc) {
@@ -169,6 +186,11 @@ int main(int argc, char** argv) {
       http_cfg.api_token = env_tok;
     }
   }
+  if (http_cfg.duplex_ws_url.empty()) {
+    if (const char* env_dup = std::getenv("FELSIC_DUPLEX_URL")) {
+      http_cfg.duplex_ws_url = env_dup;
+    }
+  }
 
   print_version();
   const bool found = dm.probe();
@@ -217,15 +239,48 @@ int main(int argc, char** argv) {
     if (!agnes.is_loaded() && !strata.is_attached()) {
       strata.auto_attach_local();
     }
+    felsic::EndpointRegistry endpoints;
+    if (strata.is_attached()) {
+      felsic::EndpointSpec ep;
+      ep.id = "strata-local";
+      ep.name = "Strata Endpoint";
+      ep.url = strata.endpoint_url();
+      ep.api_key = strata_cfg.api_key;
+      ep.role = "primary";
+      endpoints.upsert(ep);
+    }
+    for (const auto& [id, url] : cli_endpoints) {
+      felsic::EndpointSpec ep;
+      ep.id = id;
+      ep.name = id;
+      ep.url = url;
+      ep.role = endpoints.empty() ? "primary" : "escalate";
+      std::string ep_err;
+      if (!endpoints.upsert(ep, &ep_err)) {
+        std::cerr << "[felsicd] Ignoring --endpoint " << id << "=" << url
+                  << " (" << ep_err << ")\n";
+      }
+    }
+    std::thread probe_thread;
+    if (!endpoints.empty()) {
+      probe_thread = std::thread([&endpoints]() { endpoints.probe_all(); });
+    }
+
     felsic::MediaEngine media(dm, sched, media_cfg);
     media.start();
-    felsic::HttpServer server(dm, sched, strata, media, http_cfg, agnes.is_loaded() ? &agnes : nullptr);
+    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg, agnes.is_loaded() ? &agnes : nullptr);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     const bool ok = server.run();
     g_server = nullptr;
     media.stop();
+    if (probe_thread.joinable()) {
+      probe_thread.join();
+    }
     return ok ? 0 : 1;
   }
 
