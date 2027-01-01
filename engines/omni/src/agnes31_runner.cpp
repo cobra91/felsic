@@ -4,6 +4,7 @@
 
 #include "felsic/omni/agnes31_runner.hpp"
 
+#include "felsic_kernels/omni_mono_moe.hpp"
 #include "felsic_kernels/omni_ops.hpp"
 #include "felsic_kernels/omni_quant_dispatch.hpp"
 #include "felsic_kernels/omni_qwen4_moe.hpp"
@@ -159,6 +160,7 @@ struct DevMatrix {
 
 struct HostExperts {
   const uint8_t* base = nullptr;
+  const uint8_t* d_mapped = nullptr;
   uint64_t total_bytes = 0;
   bool registered = false;
   uint32_t type = 0;
@@ -508,6 +510,12 @@ struct Agnes31Runner::Impl {
           cudaHostRegisterReadOnly | cudaHostRegisterMapped);
       if (rerr == cudaSuccess) {
         out.registered = true;
+        void* dptr = nullptr;
+        if (cudaHostGetDevicePointer(&dptr, const_cast<uint8_t*>(tv->data), 0) == cudaSuccess) {
+          out.d_mapped = static_cast<const uint8_t*>(dptr);
+        } else {
+          cudaGetLastError();
+        }
       } else {
         cudaGetLastError();
       }
