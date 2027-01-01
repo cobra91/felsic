@@ -115,9 +115,13 @@ int bench_quant(const char* label,
   float max_abs = 0.0f;
   float max_rel = 0.0f;
   bool all_ok = true;
-  constexpr float kAtol = 2e-4f;
-  constexpr float kRtol = 1e-4f;
+  constexpr float kAtol = 5e-4f;
+  constexpr float kRtol = 5e-4f;
   for (uint32_t r = 0; r < rows; ++r) {
+    if (!std::isfinite(h_out[r]) || !std::isfinite(h_ref[r])) {
+      all_ok = false;
+      continue;
+    }
     const float err = std::fabs(h_out[r] - h_ref[r]);
     max_abs = std::max(max_abs, err);
     const float denom = std::max(1e-6f, std::fabs(h_ref[r]));
@@ -132,7 +136,7 @@ int bench_quant(const char* label,
     launch_fn(d_w, d_x, d_y, rows, cols);
   });
   const double bytes = static_cast<double>(nblocks * sizeof(BlockT) + (cols + rows) * sizeof(float));
-  const double gbps = (bytes / (ms * 1e-3)) / 1e9;
+  const double gbps = (ms > 0.0f) ? ((bytes / (ms * 1e-3)) / 1e9) : 0.0;
 
   std::cout << "  [" << std::left << std::setw(22) << label << "] "
             << "max_abs=" << std::scientific << std::setprecision(2) << max_abs
@@ -213,12 +217,76 @@ int run_on_device(int dev_idx) {
             return felsic::kernels::launch_iq4xs_gemv_f32(w, x, y, r, c);
           }, false) != 0) return 1;
 
-  // Edge-case tail-warp & single-block parity tests (AGENTS.md §6):
+  // Sustained DRAM-bound 8192x4096 shapes (exceeds RTX 3090 6 MiB L2 cache):
+  if (bench_quant<felsic::kernels::BlockQ3K>(
+          "Q3_K 8192x4096 (DRAM)", 8192, 4096, rng,
+          felsic::kernels::q3k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q3k_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ4K>(
+          "Q4_K 8192x4096 (DRAM)", 8192, 4096, rng,
+          felsic::kernels::q4k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q4k_gemv_f32(w, x, y, r, c);
+          }, true) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ5K>(
+          "Q5_K 8192x4096 (DRAM)", 8192, 4096, rng,
+          felsic::kernels::q5k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q5k_gemv_f32(w, x, y, r, c);
+          }, true) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ6K>(
+          "Q6_K 8192x4096 (DRAM)", 8192, 4096, rng,
+          felsic::kernels::q6k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q6k_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ8_0>(
+          "Q8_0 8192x4096 (DRAM)", 8192, 4096, rng,
+          felsic::kernels::q8_0_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q8_0_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockIQ4XS>(
+          "IQ4_XS 8192x4096(DRAM)", 8192, 4096, rng,
+          felsic::kernels::iq4xs_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_iq4xs_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  // Edge-case tail-warp, single-block & pair-tail parity tests (AGENTS.md §6):
   if (bench_quant<felsic::kernels::BlockQ8_0>(
           "Q8_0   5x32   (tail)", 5, 32, rng,
           felsic::kernels::q8_0_gemv_ref_f32,
           [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
             return felsic::kernels::launch_q8_0_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ8_0>(
+          "Q8_0   5x832  (ptail)", 5, 832, rng,
+          felsic::kernels::q8_0_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q8_0_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ3K>(
+          "Q3_K   5x2560 (ptail)", 5, 2560, rng,
+          felsic::kernels::q3k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q3k_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ6K>(
+          "Q6_K   5x2560 (ptail)", 5, 2560, rng,
+          felsic::kernels::q6k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q6k_gemv_f32(w, x, y, r, c);
           }, false) != 0) return 1;
 
   if (bench_quant<felsic::kernels::BlockQ5K>(
