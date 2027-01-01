@@ -12,6 +12,7 @@
 #include "felsic/image/safetensors_reader.hpp"
 #include "felsic/image/vae_decoder.hpp"
 #include "felsic/json_utils.hpp"
+#include "felsic/video/h3_config.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -75,7 +76,7 @@ bool load_ae_bn_stats(const std::string& vae_path,
   }
   out_std.resize(128);
   for (size_t i = 0; i < 128; ++i) {
-    out_std[i] = std::sqrt(std::max(var[i], 0.0f) + 1e-4f);
+    out_std[i] = std::sqrt((std::max)(var[i], 0.0f) + 1e-4f);
   }
   return true;
 }
@@ -142,12 +143,38 @@ bool MediaEngine::is_configured() const noexcept {
          file_exists(cfg_.klein_vae_path);
 }
 
+bool MediaEngine::is_h3_image_configured() const noexcept {
+  return file_exists(cfg_.h3_img_dit_path) &&
+         file_exists(cfg_.h3_te_path) &&
+         file_exists(cfg_.h3_img_vae_path);
+}
+
+bool MediaEngine::is_h3_video_configured() const noexcept {
+  return file_exists(cfg_.h3_vid_dit_path) &&
+         file_exists(cfg_.h3_te_path) &&
+         file_exists(cfg_.h3_vid_vae_path);
+}
+
 std::string MediaEngine::status_json() const {
   const std::string dit_name = std::filesystem::path(cfg_.klein_dit_path).filename().string();
   std::ostringstream os;
   os << "{\"backend\":\"native-klein9b (in-process C++/CUDA, zero sd-cli)\""
      << ",\"configured\":" << (is_configured() ? "true" : "false")
      << ",\"klein_dit_model\":\"" << json::escape(dit_name) << "\"}";
+  return os.str();
+}
+
+std::string MediaEngine::h3_status_json() const {
+  const bool img_ok = file_exists(cfg_.h3_img_dit_path) && file_exists(cfg_.h3_te_path) && file_exists(cfg_.h3_img_vae_path);
+  const bool vid_ok = file_exists(cfg_.h3_vid_dit_path) && file_exists(cfg_.h3_te_path) && file_exists(cfg_.h3_vid_vae_path);
+  const std::string img_name = std::filesystem::path(cfg_.h3_img_dit_path).filename().string();
+  const std::string vid_name = std::filesystem::path(cfg_.h3_vid_dit_path).filename().string();
+  std::ostringstream os;
+  os << "{\"backend\":\"minimax-h3-native (zero sd-cli; engines/video + kernels/ in progress)\""
+     << ",\"image_models_present\":" << (img_ok ? "true" : "false")
+     << ",\"video_models_present\":" << (vid_ok ? "true" : "false")
+     << ",\"h3_image_model\":\"" << json::escape(img_name) << "\""
+     << ",\"h3_video_model\":\"" << json::escape(vid_name) << "\"}";
   return os.str();
 }
 
@@ -187,6 +214,12 @@ void MediaEngine::worker_loop() {
 }
 
 void MediaEngine::run_task(const ImageGenTask& task) {
+  if (task.use_h3) {
+    sched_.update_job(task.job_id, JobStatus::Failed,
+                      "h3_native_kernels_in_progress", "", 0);
+    return;
+  }
+
   if (!is_configured()) {
     sched_.update_job(task.job_id, JobStatus::Failed, "klein9b_backend_not_configured", "", 0);
     return;

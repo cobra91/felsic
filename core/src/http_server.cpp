@@ -296,7 +296,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
        << (media_.is_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.status_json() << "},"
-       << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\"planned_phase4\"}"
+       << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\"in_progress\",\"adapter\":" << media_.h3_status_json() << "}"
        << "]}";
     return {200, "OK", "application/json", os.str()};
   }
@@ -336,7 +336,11 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     if (!read_binary_file(full.string(), data)) {
       return {404, "Not Found", "application/json", "{\"error\":\"output_not_found\"}"};
     }
-    return {200, "OK", "image/png", std::move(data)};
+    const std::string ctype =
+        (fname.size() >= 4 && fname.compare(fname.size() - 4, 4, ".mp4") == 0) ? "video/mp4" :
+        (fname.size() >= 5 && fname.compare(fname.size() - 5, 5, ".webm") == 0) ? "video/webm" :
+        "image/png";
+    return {200, "OK", ctype, std::move(data)};
   }
 
   if (method == "POST" && path == "/v1/images/generations") {
@@ -344,6 +348,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     const std::string prompt = json::get_string(body, "prompt");
     if (prompt.empty()) {
       return {400, "Bad Request", "application/json", "{\"error\":\"prompt_required\"}"};
+    }
+
+    const bool use_h3 = (model == "h3-image" || model == "h3" || model == "minimax-h3-image");
+    if (use_h3) {
+      return {501, "Not Implemented", "application/json",
+              "{\"error\":\"h3_native_kernels_in_progress\"}"};
     }
 
     const JobRecord rec = sched_.submit({0, JobKind::Image, model, body});
@@ -354,6 +364,8 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     ImageGenTask task;
     task.job_id = rec.id;
     task.gpu_index = rec.gpu_index;
+    task.use_h3 = false;
+    task.is_video = false;
     task.prompt = prompt;
     task.width = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "width", 512), 256, 1536));
     task.height = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "height", 512), 256, 1536));
@@ -365,7 +377,54 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     return {202, "Accepted", "application/json", Scheduler::record_to_json(rec)};
   }
 
+  if (method == "POST" && path == "/v1/videos/generations") {
+    const std::string prompt = json::get_string(body, "prompt");
+    if (prompt.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"prompt_required\"}"};
+    }
+    return {501, "Not Implemented", "application/json",
+            "{\"error\":\"h3_native_kernels_in_progress\"}"};
+  }
+
   if (method == "POST" && path == "/v1/chat/completions") {
+    const std::string content = json::get_string(body, "content", "");
+    const bool is_img_cmd = (content.rfind("/image ", 0) == 0 || content.rfind("/h3-image ", 0) == 0);
+    const bool is_vid_cmd = (content.rfind("/video ", 0) == 0 || content.rfind("/h3-video ", 0) == 0);
+    if (is_img_cmd || is_vid_cmd) {
+      const bool use_h3_img = (content.rfind("/h3-image ", 0) == 0);
+      const size_t sp = content.find(' ');
+      const std::string media_prompt = (sp != std::string::npos) ? content.substr(sp + 1) : "";
+      if (!media_prompt.empty()) {
+        if (is_vid_cmd || use_h3_img) {
+          return {501, "Not Implemented", "application/json",
+                  "{\"error\":\"h3_native_kernels_in_progress\"}"};
+        }
+        const JobRecord mrec = sched_.submit({0, JobKind::Image, "klein-9b", body});
+        if (mrec.status != JobStatus::Rejected) {
+          ImageGenTask task;
+          task.job_id = mrec.id;
+          task.gpu_index = mrec.gpu_index;
+          task.use_h3 = false;
+          task.is_video = false;
+          task.prompt = media_prompt;
+          task.width = 512;
+          task.height = 512;
+          task.steps = 4;
+          task.seed = 42;
+          media_.enqueue(std::move(task));
+        }
+        std::ostringstream os;
+        os << "{\"id\":\"chatcmpl-crosscall-" << mrec.id << "\",\"object\":\"chat.completion\","
+           << "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
+           << "Generating image on GPU " << mrec.gpu_index << " (job #" << mrec.id << ").\"},"
+           << "\"finish_reason\":\"stop\"}],"
+           << "\"felsic_cross_call\":" << Scheduler::record_to_json(mrec) << "}";
+        return {mrec.status == JobStatus::Rejected ? 409 : 200,
+                mrec.status == JobStatus::Rejected ? "Conflict" : "OK",
+                "application/json", os.str()};
+      }
+    }
+
     const std::string model = json::get_string(body, "model", "strata-llm");
     const JobRecord rec = sched_.submit({0, JobKind::Chat, model, body});
     if (!strata_.is_attached()) {

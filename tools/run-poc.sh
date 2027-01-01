@@ -53,4 +53,19 @@ if [[ -n "${KLEIN_DIT}" && -n "${KLEIN_TE}" && -n "${KLEIN_VAE}" ]]; then
   )
 fi
 
+if [[ -n "${FELSIC_H3_TE:-}" && -f "${FELSIC_H3_TE}" ]]; then
+  H3_ARGS=()
+  if [[ -n "${FELSIC_H3_IMG_DIT:-}" && -f "${FELSIC_H3_IMG_DIT}" && -n "${FELSIC_H3_IMG_VAE:-}" && -f "${FELSIC_H3_IMG_VAE}" ]]; then
+    H3_ARGS+=(--h3-img-dit "${FELSIC_H3_IMG_DIT}" --h3-img-vae "${FELSIC_H3_IMG_VAE}")
+  fi
+  if [[ -n "${FELSIC_H3_VID_DIT:-}" && -f "${FELSIC_H3_VID_DIT}" && -n "${FELSIC_H3_VID_VAE:-}" && -f "${FELSIC_H3_VID_VAE}" ]]; then
+    H3_ARGS+=(--h3-vid-dit "${FELSIC_H3_VID_DIT}" --h3-vid-vae "${FELSIC_H3_VID_VAE}")
+  fi
+  if [[ ${#H3_ARGS[@]} -gt 0 ]]; then
+    ARGS+=(--h3-te "${FELSIC_H3_TE}" "${H3_ARGS[@]}")
+    [[ -n "${FELSIC_H3_AUDIO_VAE:-}" && -f "${FELSIC_H3_AUDIO_VAE}" ]] && ARGS+=(--h3-audio-vae "${FELSIC_H3_AUDIO_VAE}")
+    [[ -n "${FELSIC_FFMPEG:-}" && -f "${FELSIC_FFMPEG}" ]] && ARGS+=(--ffmpeg "${FELSIC_FFMPEG}")
+  fi
+fi
+
 exec "${EXE}" "${ARGS[@]}"

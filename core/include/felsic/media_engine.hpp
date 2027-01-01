@@ -18,21 +18,33 @@
 namespace felsic {
 
 struct MediaEngineConfig {
-  std::string sd_cli_path;      // e.g. sd-cli.exe (Windows) or sd-cli (Linux)
-  std::string klein_dit_path;   // flux-2-klein-9b-Q4_0.gguf
-  std::string klein_te_path;    // flux2-klein-9b-uncensored-q4_k_m.gguf
-  std::string klein_vae_path;   // ae.safetensors
+  std::string sd_cli_path;        // Deprecated / unused (zero sd-cli native runtime)
+  std::string klein_dit_path;     // flux-2-klein-9b-Q4_0.gguf (100% native C++/CUDA)
+  std::string klein_te_path;      // flux2-klein-9b-uncensored-q4_k_m.gguf
+  std::string klein_vae_path;     // ae.safetensors
+  std::string h3_img_dit_path;    // minimax_h3_image_pruned-*.gguf
+  std::string h3_vid_dit_path;    // minimax_h3_fl2va_turbo_8step_*.gguf
+  std::string h3_te_path;         // Qwen3-VL-32B-*-H3-*.gguf
+  std::string h3_img_vae_path;    // minimax_h3_image_vae_fp16.safetensors
+  std::string h3_vid_vae_path;    // minimax_h3_video_vae_fp16.safetensors
+  std::string h3_audio_vae_path;  // minimax_h3_audio_vae_fp32.safetensors
+  std::string ffmpeg_path;        // Optional ffmpeg binary for MP4 transcode
   std::string output_dir = "outputs";
   uint64_t klein_vram_lease_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL; // Conservative 8 GiB budget
+  uint64_t h3_vram_lease_bytes = 12ULL * 1024ULL * 1024ULL * 1024ULL;   // H3 8-step turbo video budget
 };
 
 struct ImageGenTask {
   uint64_t job_id = 0;
   int gpu_index = -1;
+  bool use_h3 = false;
+  bool is_video = false;
   std::string prompt;
   int width = 512;
   int height = 512;
   int steps = 4;
+  int video_frames = 81;
+  int fps = 16;
   double cfg_scale = 1.0;
   int64_t seed = 42;
 };
@@ -43,8 +55,11 @@ public:
   ~MediaEngine();
 
   bool is_configured() const noexcept;
+  bool is_h3_image_configured() const noexcept;
+  bool is_h3_video_configured() const noexcept;
   const std::string& output_dir() const noexcept { return cfg_.output_dir; }
   std::string status_json() const;
+  std::string h3_status_json() const;
 
   void start();
   void stop();

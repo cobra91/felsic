@@ -49,6 +49,13 @@ void print_help() {
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
       << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
+      << "  --h3-img-dit <path>    Path to MiniMax-H3 image DiT GGUF\n"
+      << "  --h3-vid-dit <path>    Path to MiniMax-H3 video DiT GGUF\n"
+      << "  --h3-te <path>         Path to Qwen3-VL-32B H3 text encoder GGUF\n"
+      << "  --h3-img-vae <path>    Path to MiniMax-H3 image VAE SafeTensors\n"
+      << "  --h3-vid-vae <path>    Path to MiniMax-H3 video VAE SafeTensors\n"
+      << "  --h3-audio-vae <path>  Path to MiniMax-H3 audio VAE SafeTensors\n"
+      << "  --ffmpeg <path>        Path to ffmpeg executable (for MP4 encoding)\n"
       << "  --output-dir <dir>     Directory for generated images (default: outputs)\n"
       << "  --mode <mode>          Set execution mode: cross (default) | split\n"
       << "  --help                 Show this help message\n";
@@ -97,6 +104,20 @@ int main(int argc, char** argv) {
       media_cfg.klein_te_path = argv[++i];
     } else if (arg == "--klein-vae" && i + 1 < argc) {
       media_cfg.klein_vae_path = argv[++i];
+    } else if (arg == "--h3-img-dit" && i + 1 < argc) {
+      media_cfg.h3_img_dit_path = argv[++i];
+    } else if (arg == "--h3-vid-dit" && i + 1 < argc) {
+      media_cfg.h3_vid_dit_path = argv[++i];
+    } else if (arg == "--h3-te" && i + 1 < argc) {
+      media_cfg.h3_te_path = argv[++i];
+    } else if (arg == "--h3-img-vae" && i + 1 < argc) {
+      media_cfg.h3_img_vae_path = argv[++i];
+    } else if (arg == "--h3-vid-vae" && i + 1 < argc) {
+      media_cfg.h3_vid_vae_path = argv[++i];
+    } else if (arg == "--h3-audio-vae" && i + 1 < argc) {
+      media_cfg.h3_audio_vae_path = argv[++i];
+    } else if (arg == "--ffmpeg" && i + 1 < argc) {
+      media_cfg.ffmpeg_path = argv[++i];
     } else if (arg == "--output-dir" && i + 1 < argc) {
       media_cfg.output_dir = argv[++i];
     } else if (arg == "--mode" && i + 1 < argc) {

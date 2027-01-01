@@ -16,6 +16,13 @@ param(
   [string]$KleinDit = "C:\Dev\router\sd_models\diffusion_models\flux-2-klein-9b-Q4_0.gguf",
   [string]$KleinTe = "C:\Dev\router\sd_models\text_encoders\flux2-klein-9b-uncensored-q4_k_m.gguf",
   [string]$KleinVae = "C:\Dev\router\sd_models\vae\ae.safetensors",
+  [string]$H3ImgDit = "C:\Dev\router\sd_models\diffusion_models\minimax_h3_image_pruned-UD-Q2_K_XL.gguf",
+  [string]$H3VidDit = "C:\Dev\router\sd_models\diffusion_models\minimax_h3_fl2va_turbo_8step_v1.0-Q4_K_M.gguf",
+  [string]$H3Te = "C:\Dev\router\sd_models\text_encoders\Qwen3-VL-32B-Ultra-Heretic-H3-L0-49-IQ2_XXS.gguf",
+  [string]$H3ImgVae = "C:\Dev\router\sd_models\vae\minimax_h3_image_vae_fp16.safetensors",
+  [string]$H3VidVae = "C:\Dev\router\sd_models\vae\minimax_h3_video_vae_fp16.safetensors",
+  [string]$H3AudioVae = "C:\Dev\router\sd_models\vae\minimax_h3_audio_vae_fp32.safetensors",
+  [string]$Ffmpeg = "C:\Dev\router\ffmpeg\ffmpeg-master-latest-win64-gpl\bin\ffmpeg.exe",
   [string]$OutputDir = ""
 )
 
@@ -60,7 +67,24 @@ if ((Test-Path $KleinDit) -and (Test-Path $KleinTe) -and (Test-Path $KleinVae)) 
     "--klein-vae", $KleinVae
   )
 } else {
-  Write-Warning "Klein 9B models not fully found; starting Studio without image generation backend."
+  Write-Warning "Klein 9B models not fully found; starting Studio without native image backend."
+}
+
+if ((Test-Path $H3Te) -and ((Test-Path $H3ImgDit) -or (Test-Path $H3VidDit))) {
+  Write-Host "Detected MiniMax H3 image/video models (native loader, zero sd-cli)"
+  $argsList += @("--h3-te", $H3Te)
+  if ((Test-Path $H3ImgDit) -and (Test-Path $H3ImgVae)) {
+    $argsList += @("--h3-img-dit", $H3ImgDit, "--h3-img-vae", $H3ImgVae)
+  }
+  if ((Test-Path $H3VidDit) -and (Test-Path $H3VidVae)) {
+    $argsList += @("--h3-vid-dit", $H3VidDit, "--h3-vid-vae", $H3VidVae)
+  }
+  if (Test-Path $H3AudioVae) {
+    $argsList += @("--h3-audio-vae", $H3AudioVae)
+  }
+  if (Test-Path $Ffmpeg) {
+    $argsList += @("--ffmpeg", $Ffmpeg)
+  }
 }
 
 & $Exe @argsList

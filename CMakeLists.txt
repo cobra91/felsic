@@ -29,6 +29,7 @@ add_subdirectory(kernels)
 # 1b. MiniCPM-o 5.5 Omni Engine (AGPL-3.0 + Sec. 7(b), zero MIT code)
 add_subdirectory(engines/omni)
 add_subdirectory(engines/image)
+add_subdirectory(engines/video)
 
 # 2. Optional Strata LLM backend (MIT, third_party/strata/engine)
 if(FELSIC_BUILD_STRATA)
@@ -60,6 +61,7 @@ target_include_directories(felsic_core PUBLIC
 target_link_libraries(felsic_core PUBLIC
   felsic_kernels
   felsic_image
+  felsic_video
   felsic_llm
   Threads::Threads
 )
@@ -94,6 +96,10 @@ if(FELSIC_BUILD_TESTS)
 add_executable(felsic_image_scheduler_test tests/image_scheduler_test.cpp)
 target_link_libraries(felsic_image_scheduler_test PRIVATE felsic_image)
 add_test(NAME felsic_image_scheduler_tests COMMAND felsic_image_scheduler_test)
+
+add_executable(felsic_h3_loader_test tests/h3_loader_test.cpp)
+target_link_libraries(felsic_h3_loader_test PRIVATE felsic_video)
+add_test(NAME felsic_h3_loader_tests COMMAND felsic_h3_loader_test)
 
 add_executable(felsic_klein9b_gen tests/klein9b_gen_cli.cpp)
 target_link_libraries(felsic_klein9b_gen PRIVATE felsic_image)
@@ -130,5 +136,9 @@ target_link_libraries(felsic_klein9b_gen PRIVATE felsic_image)
     add_executable(felsic_kquant_bench tests/kquant_bench.cpp)
     target_link_libraries(felsic_kquant_bench PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_kquant_parity COMMAND felsic_kquant_bench)
+
+    add_executable(felsic_h3_ops_test tests/h3_ops_test.cpp)
+    target_link_libraries(felsic_h3_ops_test PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_h3_ops_parity COMMAND felsic_h3_ops_test)
   endif()
 endif()

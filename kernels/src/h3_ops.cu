@@ -1,0 +1,418 @@
+// Copyright (c) 2026 cobra91. All rights reserved.
+// Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+
+#include "felsic_kernels/h3_ops.hpp"
+
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace felsic::kernels {
+
+namespace {
+
+inline float f16_bits_to_f32_host(uint16_t h) noexcept {
+  const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+  const uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1Fu;
+  const uint32_t mant = static_cast<uint32_t>(h) & 0x3FFu;
+  uint32_t bits = 0;
+  if (exp == 0) {
+    if (mant == 0) {
+      bits = sign;
+    } else {
+      uint32_t m = mant;
+      int e = -14;
+      while ((m & 0x400u) == 0) {
+        m <<= 1;
+        --e;
+      }
+      m &= 0x3FFu;
+      bits = sign | (static_cast<uint32_t>(e + 127) << 23) | (m << 13);
+    }
+  } else if (exp == 31) {
+    bits = sign | 0x7F800000u | (mant << 13);
+  } else {
+    bits = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+  float out = 0.0f;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+inline void get_scale_min_q4k_host(uint32_t j, const uint8_t* q, uint8_t& d, uint8_t& m) noexcept {
+  if (j < 4u) {
+    d = q[j] & 63u;
+    m = q[j + 4u] & 63u;
+  } else {
+    d = static_cast<uint8_t>((q[j + 4u] & 0x0Fu) | ((q[j - 4u] >> 6) << 4));
+    m = static_cast<uint8_t>((q[j + 4u] >> 4) | ((q[j] >> 6) << 4));
+  }
+}
+
+__device__ __forceinline__ float f16_bits_to_f32_dev(uint16_t h) {
+  return __half2float(__ushort_as_half(h));
+}
+
+__device__ __forceinline__ void get_scale_min_q4k_dev(uint32_t j, const uint8_t* q, uint8_t& d, uint8_t& m) {
+  if (j < 4u) {
+    d = q[j] & 63u;
+    m = q[j + 4u] & 63u;
+  } else {
+    d = static_cast<uint8_t>((q[j + 4u] & 0x0Fu) | ((q[j - 4u] >> 6) << 4));
+    m = static_cast<uint8_t>((q[j + 4u] >> 4) | ((q[j] >> 6) << 4));
+  }
+}
+
+__global__ void h3_adaln_table_interp_kernel(const float* __restrict__ table,
+                                             uint32_t num_curves,
+                                             uint32_t table_len,
+                                             float t_norm,
+                                             float* __restrict__ out) {
+  const uint32_t c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= num_curves) return;
+  const float* row = table + static_cast<size_t>(c) * table_len;
+  if (table_len == 1u) {
+    out[c] = row[0];
+    return;
+  }
+  const float tc = fminf(fmaxf(t_norm, 0.0f), 1.0f);
+  const float pos = tc * static_cast<float>(table_len - 1u);
+  const uint32_t i0 = static_cast<uint32_t>(floorf(pos));
+  const uint32_t i1 = (i0 + 1u < table_len) ? (i0 + 1u) : (table_len - 1u);
+  const float frac = pos - static_cast<float>(i0);
+  out[c] = row[i0] + (row[i1] - row[i0]) * frac;
+}
+
+__global__ void h3_rmsnorm_f16_kernel(const float* __restrict__ x,
+                                      const uint16_t* __restrict__ scale_f16,
+                                      float* __restrict__ y,
+                                      uint32_t dim,
+                                      float eps) {
+  const uint32_t row = blockIdx.x;
+  const uint32_t tid = threadIdx.x;
+  const float* xr = x + static_cast<size_t>(row) * dim;
+  float* yr = y + static_cast<size_t>(row) * dim;
+
+  float sum_sq = 0.0f;
+  for (uint32_t i = tid; i < dim; i += blockDim.x) {
+    const float v = xr[i];
+    sum_sq += v * v;
+  }
+
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    sum_sq += __shfl_down_sync(0xFFFFFFFFu, sum_sq, offset);
+  }
+  __shared__ float warp_sums[8];
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  if (lane == 0u) warp_sums[warp] = sum_sq;
+  __syncthreads();
+
+  if (warp == 0u) {
+    const uint32_t num_warps = (blockDim.x + 31u) >> 5;
+    float s = (lane < num_warps) ? warp_sums[lane] : 0.0f;
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      s += __shfl_down_sync(0xFFFFFFFFu, s, offset);
+    }
+    if (lane == 0u) {
+      warp_sums[0] = rsqrtf(s / static_cast<float>(dim) + eps);
+    }
+  }
+  __syncthreads();
+  const float inv_rms = warp_sums[0];
+
+  for (uint32_t i = tid; i < dim; i += blockDim.x) {
+    yr[i] = xr[i] * inv_rms * f16_bits_to_f32_dev(scale_f16[i]);
+  }
+}
+
+__global__ void h3_rope_3d_apply_kernel(const float* __restrict__ x,
+                                        const float* __restrict__ coords,
+                                        const float* __restrict__ inv_freq_t,
+                                        const float* __restrict__ inv_freq_h,
+                                        const float* __restrict__ inv_freq_w,
+                                        float* __restrict__ y,
+                                        uint32_t heads,
+                                        uint32_t dim_t,
+                                        uint32_t dim_h,
+                                        uint32_t dim_w) {
+  const uint32_t tok = blockIdx.y;
+  const uint32_t h = blockIdx.x;
+  if (h >= heads) return;
+
+  const uint32_t head_dim = dim_t + dim_h + dim_w;
+  const uint32_t half_dim = head_dim >> 1;
+  const uint32_t half_t = dim_t >> 1;
+  const uint32_t half_h = dim_h >> 1;
+
+  const float ct = coords[static_cast<size_t>(tok) * 3u + 0u];
+  const float ch = coords[static_cast<size_t>(tok) * 3u + 1u];
+  const float cw = coords[static_cast<size_t>(tok) * 3u + 2u];
+
+  const size_t base = (static_cast<size_t>(tok) * heads + h) * head_dim;
+  const float* xh = x + base;
+  float* yh = y + base;
+
+  for (uint32_t p = threadIdx.x; p < half_dim; p += blockDim.x) {
+    float angle = 0.0f;
+    if (p < half_t) {
+      angle = ct * inv_freq_t[p];
+    } else if (p < half_t + half_h) {
+      angle = ch * inv_freq_h[p - half_t];
+    } else {
+      angle = cw * inv_freq_w[p - half_t - half_h];
+    }
+    const float c = cosf(angle);
+    const float s = sinf(angle);
+    const float x0 = xh[p * 2u];
+    const float x1 = xh[p * 2u + 1u];
+    yh[p * 2u] = x0 * c - x1 * s;
+    yh[p * 2u + 1u] = x0 * s + x1 * c;
+  }
+}
+
+// Warp-per-output (token, row) batched Q4_K GEMM with on-the-fly register dequantization.
+__global__ void h3_q4k_gemm_kernel(const BlockQ4K* __restrict__ w,
+                                   const float* __restrict__ x,
+                                   float* __restrict__ y,
+                                   uint32_t m_tokens,
+                                   uint32_t n_rows,
+                                   uint32_t k_cols) {
+  const uint32_t warp_id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t row = warp_id;
+  const uint32_t tok = blockIdx.y;
+  if (row >= n_rows || tok >= m_tokens) return;
+
+  const uint32_t nb = k_cols / kQkK;
+  const BlockQ4K* wrow = w + static_cast<size_t>(row) * nb;
+  const float* xtok = x + static_cast<size_t>(tok) * k_cols;
+
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < nb; ++b) {
+    const BlockQ4K& blk = wrow[b];
+    const float d = f16_bits_to_f32_dev(blk.d);
+    const float dmin = f16_bits_to_f32_dev(blk.dmin);
+    const float* xb = xtok + static_cast<size_t>(b) * kQkK;
+
+    // 8 groups of 32 weights; each lane handles 1 weight per group -> full coalescing.
+    for (uint32_t g = 0; g < 8u; ++g) {
+      uint8_t sc = 0, mn = 0;
+      get_scale_min_q4k_dev(g, blk.scales, sc, mn);
+      const float d1 = d * static_cast<float>(sc);
+      const float m1 = dmin * static_cast<float>(mn);
+      const uint32_t byte_idx = (g >> 1) * 32u + lane;
+      const uint8_t qbyte = blk.qs[byte_idx];
+      const uint8_t qval = ((g & 1u) == 0u) ? (qbyte & 0x0Fu) : (qbyte >> 4);
+      const float wv = d1 * static_cast<float>(qval) - m1;
+      acc += wv * xb[g * 32u + lane];
+    }
+  }
+
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    acc += __shfl_down_sync(0xFFFFFFFFu, acc, offset);
+  }
+  if (lane == 0u) {
+    y[static_cast<size_t>(tok) * n_rows + row] = acc;
+  }
+}
+
+} // namespace
+
+void h3_adaln_table_interp_ref_f32(const float* table,
+                                   uint32_t num_curves,
+                                   uint32_t table_len,
+                                   float t_norm,
+                                   float* out) noexcept {
+  if (!table || !out || num_curves == 0u || table_len == 0u) return;
+  const float tc = std::clamp(t_norm, 0.0f, 1.0f);
+  for (uint32_t c = 0; c < num_curves; ++c) {
+    const float* row = table + static_cast<size_t>(c) * table_len;
+    if (table_len == 1u) {
+      out[c] = row[0];
+      continue;
+    }
+    const float pos = tc * static_cast<float>(table_len - 1u);
+    const uint32_t i0 = static_cast<uint32_t>(std::floor(pos));
+    const uint32_t i1 = (i0 + 1u < table_len) ? (i0 + 1u) : (table_len - 1u);
+    const float frac = pos - static_cast<float>(i0);
+    out[c] = row[i0] + (row[i1] - row[i0]) * frac;
+  }
+}
+
+void h3_rmsnorm_f16_ref_f32(const float* x,
+                            const uint16_t* scale_f16,
+                            float* y,
+                            uint32_t rows,
+                            uint32_t dim,
+                            float eps) noexcept {
+  if (!x || !scale_f16 || !y || rows == 0u || dim == 0u) return;
+  for (uint32_t r = 0; r < rows; ++r) {
+    const float* xr = x + static_cast<size_t>(r) * dim;
+    float* yr = y + static_cast<size_t>(r) * dim;
+    double sum_sq = 0.0;
+    for (uint32_t i = 0; i < dim; ++i) {
+      sum_sq += static_cast<double>(xr[i]) * static_cast<double>(xr[i]);
+    }
+    const float inv_rms = 1.0f / std::sqrt(static_cast<float>(sum_sq / static_cast<double>(dim)) + eps);
+    for (uint32_t i = 0; i < dim; ++i) {
+      yr[i] = xr[i] * inv_rms * f16_bits_to_f32_host(scale_f16[i]);
+    }
+  }
+}
+
+void h3_rope_3d_apply_ref_f32(const float* x,
+                              const float* coords,
+                              const float* inv_freq_t,
+                              const float* inv_freq_h,
+                              const float* inv_freq_w,
+                              float* y,
+                              uint32_t tokens,
+                              uint32_t heads,
+                              uint32_t dim_t,
+                              uint32_t dim_h,
+                              uint32_t dim_w) noexcept {
+  if (!x || !coords || !y || tokens == 0u || heads == 0u) return;
+  if ((dim_t & 1u) != 0u || (dim_h & 1u) != 0u || (dim_w & 1u) != 0u) return;
+  if ((dim_t > 0u && !inv_freq_t) || (dim_h > 0u && !inv_freq_h) || (dim_w > 0u && !inv_freq_w)) return;
+  const uint32_t head_dim = dim_t + dim_h + dim_w;
+  if (head_dim == 0u) return;
+  const uint32_t half_dim = head_dim >> 1;
+  const uint32_t half_t = dim_t >> 1;
+  const uint32_t half_h = dim_h >> 1;
+  for (uint32_t tok = 0; tok < tokens; ++tok) {
+    const float ct = coords[static_cast<size_t>(tok) * 3u + 0u];
+    const float ch = coords[static_cast<size_t>(tok) * 3u + 1u];
+    const float cw = coords[static_cast<size_t>(tok) * 3u + 2u];
+    for (uint32_t h = 0; h < heads; ++h) {
+      const size_t base = (static_cast<size_t>(tok) * heads + h) * head_dim;
+      for (uint32_t p = 0; p < half_dim; ++p) {
+        float angle = 0.0f;
+        if (p < half_t) {
+          angle = ct * inv_freq_t[p];
+        } else if (p < half_t + half_h) {
+          angle = ch * inv_freq_h[p - half_t];
+        } else {
+          angle = cw * inv_freq_w[p - half_t - half_h];
+        }
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+        const float x0 = x[base + p * 2u];
+        const float x1 = x[base + p * 2u + 1u];
+        y[base + p * 2u] = x0 * c - x1 * s;
+        y[base + p * 2u + 1u] = x0 * s + x1 * c;
+      }
+    }
+  }
+}
+
+void h3_q4k_gemm_ref_f32(const BlockQ4K* w,
+                         const float* x,
+                         float* y,
+                         uint32_t m_tokens,
+                         uint32_t n_rows,
+                         uint32_t k_cols) noexcept {
+  if (!w || !x || !y || m_tokens == 0u || n_rows == 0u || k_cols == 0u || (k_cols % kQkK) != 0u) return;
+  const uint32_t nb = k_cols / kQkK;
+  for (uint32_t tok = 0; tok < m_tokens; ++tok) {
+    const float* xtok = x + static_cast<size_t>(tok) * k_cols;
+    for (uint32_t row = 0; row < n_rows; ++row) {
+      const BlockQ4K* wrow = w + static_cast<size_t>(row) * nb;
+      double acc = 0.0;
+      for (uint32_t b = 0; b < nb; ++b) {
+        const BlockQ4K& blk = wrow[b];
+        const float d = f16_bits_to_f32_host(blk.d);
+        const float dmin = f16_bits_to_f32_host(blk.dmin);
+        const float* xb = xtok + static_cast<size_t>(b) * kQkK;
+        for (uint32_t g = 0; g < 8u; ++g) {
+          uint8_t sc = 0, mn = 0;
+          get_scale_min_q4k_host(g, blk.scales, sc, mn);
+          const float d1 = d * static_cast<float>(sc);
+          const float m1 = dmin * static_cast<float>(mn);
+          for (uint32_t l = 0; l < 32u; ++l) {
+            const uint8_t qbyte = blk.qs[(g >> 1) * 32u + l];
+            const uint8_t qval = ((g & 1u) == 0u) ? (qbyte & 0x0Fu) : (qbyte >> 4);
+            const float wv = d1 * static_cast<float>(qval) - m1;
+            acc += static_cast<double>(wv) * static_cast<double>(xb[g * 32u + l]);
+          }
+        }
+      }
+      y[static_cast<size_t>(tok) * n_rows + row] = static_cast<float>(acc);
+    }
+  }
+}
+
+int launch_h3_adaln_table_interp_f32(const float* d_table,
+                                     uint32_t num_curves,
+                                     uint32_t table_len,
+                                     float t_norm,
+                                     float* d_out,
+                                     void* stream) noexcept {
+  if (!d_table || !d_out || num_curves == 0u || table_len == 0u) return -1;
+  const uint32_t threads = 64u;
+  const uint32_t blocks = (num_curves + threads - 1u) / threads;
+  h3_adaln_table_interp_kernel<<<blocks, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_table, num_curves, table_len, t_norm, d_out);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_rmsnorm_f16_f32(const float* d_x,
+                              const uint16_t* d_scale_f16,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t dim,
+                              float eps,
+                              void* stream) noexcept {
+  if (!d_x || !d_scale_f16 || !d_y || rows == 0u || dim == 0u) return -1;
+  const uint32_t threads = 256u;
+  h3_rmsnorm_f16_kernel<<<rows, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_scale_f16, d_y, dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_rope_3d_apply_f32(const float* d_x,
+                                const float* d_coords,
+                                const float* d_inv_freq_t,
+                                const float* d_inv_freq_h,
+                                const float* d_inv_freq_w,
+                                float* d_y,
+                                uint32_t tokens,
+                                uint32_t heads,
+                                uint32_t dim_t,
+                                uint32_t dim_h,
+                                uint32_t dim_w,
+                                void* stream) noexcept {
+  if (!d_x || !d_coords || !d_y || tokens == 0u || tokens > 65535u || heads == 0u) return -1;
+  if ((dim_t & 1u) != 0u || (dim_h & 1u) != 0u || (dim_w & 1u) != 0u) return -1;
+  if ((dim_t > 0u && !d_inv_freq_t) || (dim_h > 0u && !d_inv_freq_h) || (dim_w > 0u && !d_inv_freq_w)) return -1;
+  const uint32_t head_dim = dim_t + dim_h + dim_w;
+  if (head_dim == 0u) return -1;
+  const dim3 grid(heads, tokens, 1u);
+  const uint32_t threads = (head_dim >> 1) < 128u ? (head_dim >> 1) : 128u;
+  h3_rope_3d_apply_kernel<<<grid, threads > 0u ? threads : 1u, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_coords, d_inv_freq_t, d_inv_freq_h, d_inv_freq_w, d_y, heads, dim_t, dim_h, dim_w);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
+      k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
+  const uint32_t warps_per_block = 4u;
+  const uint32_t threads = warps_per_block * 32u;
+  const dim3 grid((n_rows + warps_per_block - 1u) / warps_per_block, m_tokens, 1u);
+  h3_q4k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_w, d_x, d_y, m_tokens, n_rows, k_cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+} // namespace felsic::kernels

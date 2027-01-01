@@ -1,0 +1,97 @@
+// Copyright (c) 2026 cobra91. All rights reserved.
+// Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+
+#pragma once
+
+#include "felsic_kernels/omni_kquant.hpp"
+
+#include <cstdint>
+
+namespace felsic::kernels {
+
+// CPU FP32 golden reference oracles for MiniMax-H3 operators.
+
+// Linearly interpolates adaln_t_table [num_curves, table_len] (row-major) at t in [0, 1].
+// Clamps t to [0, 1]. Produces out [num_curves].
+void h3_adaln_table_interp_ref_f32(const float* table,
+                                   uint32_t num_curves,
+                                   uint32_t table_len,
+                                   float t_norm,
+                                   float* out) noexcept;
+
+// RMSNorm with IEEE-754 binary16 scale weights: x, y [rows, dim] row-major, scale_f16 [dim].
+void h3_rmsnorm_f16_ref_f32(const float* x,
+                            const uint16_t* scale_f16,
+                            float* y,
+                            uint32_t rows,
+                            uint32_t dim,
+                            float eps = 1e-6f) noexcept;
+
+// 3D RoPE apply for MiniMax-H3 video tokens:
+//   x, y: [tokens, heads, head_dim] row-major
+//   coords: [tokens, 3] integer/float (t, h, w) coordinates
+//   dim_t, dim_h, dim_w: even partition sizes summing to head_dim
+//   inv_freq_t [dim_t/2], inv_freq_h [dim_h/2], inv_freq_w [dim_w/2]
+// Interleaved adjacent pairs (x[2*p], x[2*p+1]) rotated within each axis slice.
+void h3_rope_3d_apply_ref_f32(const float* x,
+                              const float* coords,
+                              const float* inv_freq_t,
+                              const float* inv_freq_h,
+                              const float* inv_freq_w,
+                              float* y,
+                              uint32_t tokens,
+                              uint32_t heads,
+                              uint32_t dim_t,
+                              uint32_t dim_h,
+                              uint32_t dim_w) noexcept;
+
+// Batched Q4_K GEMM: x [m_tokens, k_cols] row-major, w [n_rows, k_cols] BlockQ4K, y [m_tokens, n_rows].
+// Requires k_cols % 256 == 0.
+void h3_q4k_gemm_ref_f32(const BlockQ4K* w,
+                         const float* x,
+                         float* y,
+                         uint32_t m_tokens,
+                         uint32_t n_rows,
+                         uint32_t k_cols) noexcept;
+
+#ifdef FELSIC_KERNELS_CUDA
+// Custom CUDA kernels for MiniMax-H3 (Source-Available — LICENSE-KERNELS).
+
+int launch_h3_adaln_table_interp_f32(const float* d_table,
+                                     uint32_t num_curves,
+                                     uint32_t table_len,
+                                     float t_norm,
+                                     float* d_out,
+                                     void* stream = nullptr) noexcept;
+
+int launch_h3_rmsnorm_f16_f32(const float* d_x,
+                              const uint16_t* d_scale_f16,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t dim,
+                              float eps = 1e-6f,
+                              void* stream = nullptr) noexcept;
+
+int launch_h3_rope_3d_apply_f32(const float* d_x,
+                                const float* d_coords,
+                                const float* d_inv_freq_t,
+                                const float* d_inv_freq_h,
+                                const float* d_inv_freq_w,
+                                float* d_y,
+                                uint32_t tokens,
+                                uint32_t heads,
+                                uint32_t dim_t,
+                                uint32_t dim_h,
+                                uint32_t dim_w,
+                                void* stream = nullptr) noexcept;
+
+int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
+                           const float* d_x,
+                           float* d_y,
+                           uint32_t m_tokens,
+                           uint32_t n_rows,
+                           uint32_t k_cols,
+                           void* stream = nullptr) noexcept;
+#endif
+
+} // namespace felsic::kernels
