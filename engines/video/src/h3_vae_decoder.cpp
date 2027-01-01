@@ -22,15 +22,16 @@ namespace felsic::video {
 
 namespace {
 
+constexpr float kPi = 3.14159265358979323846f;
+
 inline float f16_to_f32(uint16_t h) noexcept {
   const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
   const uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1Fu;
   const uint32_t mant = static_cast<uint32_t>(h) & 0x3FFu;
   uint32_t bits = 0;
   if (exp == 0) {
-    if (mant == 0) {
-      bits = sign;
-    } else {
+    if (mant == 0) bits = sign;
+    else {
       uint32_t m = mant;
       int e = -14;
       while ((m & 0x400u) == 0) { m <<= 1; --e; }
@@ -47,33 +48,37 @@ inline float f16_to_f32(uint16_t h) noexcept {
   return out;
 }
 
+void rmsnorm_no_affine(float* vec, uint32_t rows, uint32_t dim, float eps) noexcept {
+  for (uint32_t r = 0; r < rows; ++r) {
+    float* p = vec + static_cast<size_t>(r) * dim;
+    double ss = 0.0;
+    for (uint32_t i = 0; i < dim; ++i) ss += static_cast<double>(p[i]) * static_cast<double>(p[i]);
+    const float inv = 1.0f / std::sqrt(static_cast<float>(ss / dim) + eps);
+    for (uint32_t i = 0; i < dim; ++i) p[i] *= inv;
+  }
+}
+
 #ifdef FELSIC_KERNELS_CUDA
 struct DevBuf {
   void* ptr = nullptr;
+  size_t cap = 0;
   DevBuf() = default;
   DevBuf(const DevBuf&) = delete;
   DevBuf& operator=(const DevBuf&) = delete;
   ~DevBuf() { if (ptr) cudaFree(ptr); }
   bool alloc(size_t bytes, std::string& err) {
-    if (bytes == 0) {
-      err = "h3_vae_zero_alloc";
-      return false;
-    }
-    if (ptr) { cudaFree(ptr); ptr = nullptr; }
+    if (bytes == 0) { err = "h3_vae_zero_alloc"; return false; }
+    if (ptr && bytes <= cap) return true;
+    if (ptr) { cudaFree(ptr); ptr = nullptr; cap = 0; }
     const cudaError_t st = cudaMalloc(&ptr, bytes);
-    if (st != cudaSuccess) {
-      err = std::string("h3_vae_cuda_malloc_failed:") + cudaGetErrorString(st);
-      return false;
-    }
+    if (st != cudaSuccess) { err = std::string("h3_vae_cuda_malloc_failed:") + cudaGetErrorString(st); return false; }
+    cap = bytes;
     return true;
   }
   bool upload(const void* src, size_t bytes, std::string& err) {
     if (!alloc(bytes, err)) return false;
     const cudaError_t st = cudaMemcpy(ptr, src, bytes, cudaMemcpyHostToDevice);
-    if (st != cudaSuccess) {
-      err = std::string("h3_vae_cuda_memcpy_h2d_failed:") + cudaGetErrorString(st);
-      return false;
-    }
+    if (st != cudaSuccess) { err = std::string("h3_vae_cuda_memcpy_h2d_failed:") + cudaGetErrorString(st); return false; }
     return true;
   }
   template <typename T>
@@ -100,7 +105,9 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
   const uint32_t dim = loader_.hidden_dim();
   const uint32_t in_ch = loader_.x_embed_w().cols;
   const uint32_t proj_out = loader_.proj_out_dim();
-  constexpr uint32_t kHeadDim = 128u;
+  // Exact MiniMax-H3 ViT-VAE spec: dim_head=64 (16 heads for Image dim=1024, 32 heads for Video dim=2048).
+  constexpr uint32_t kHeadDim = 64u;
+  constexpr float kEps = 1e-5f;
   if (dim == 0u || (dim % kHeadDim) != 0u || in_ch == 0u || proj_out == 0u) {
     error = "h3_vae_unsupported_dims";
     return false;
@@ -110,20 +117,25 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     return false;
   }
   const uint32_t reg_cnt = loader_.reg_tokens().cols / dim;
-  const bool has_mask = (loader_.mask_token().bytes == static_cast<uint64_t>(dim) * 2u);
-  const uint32_t suffix_cnt = reg_cnt + (has_mask ? 1u : 0u);
+  // Suffix: register_tokens (4) + 1 zero token (per ViT3DDecoder forward spec).
+  const uint32_t suffix_cnt = reg_cnt + 1u;
   if (suffix_cnt > std::numeric_limits<uint32_t>::max() - num_tokens) {
     error = "h3_vae_seq_len_overflow";
     return false;
   }
   const uint32_t seq_len = num_tokens + suffix_cnt;
   const uint32_t heads = dim / kHeadDim;
+  const bool is_video = (proj_out == 3072u);
+  const uint32_t n_rope_dims = is_video ? 3u : 2u;
+  const uint32_t rope_dim = is_video ? 48u : 32u; // dim_head * (0.75 video / 0.5 image)
+  const uint32_t rope_pairs = rope_dim / 2u;
+  const uint32_t pairs_per_axis = rope_pairs / n_rope_dims; // 8 pairs per axis
+
   if (cudaSetDevice(gpu_index >= 0 ? gpu_index : 0) != cudaSuccess) {
     error = "h3_vae_cuda_set_device_failed";
     return false;
   }
 
-  // 1. Load header tensors (F16) and run post_quant_conv + x_embedder.
   std::vector<uint16_t> pq_w, pq_b, xe_w, xe_b, reg_h, no_w, no_b, po_w, po_b;
   if (!loader_.read_tensor_f16(loader_.post_quant_w(), pq_w, error) ||
       !loader_.read_tensor_f16(loader_.post_quant_b(), pq_b, error) ||
@@ -157,65 +169,63 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
 
   if (kernels::launch_h3_f16_gemm_f32(d_pq_w.as<uint16_t>(), d_pq_b.as<uint16_t>(),
                                       d_lat.as<float>(), d_pq_out.as<float>(),
-                                      num_tokens, in_ch, in_ch) != 0) {
-    error = "h3_vae_post_quant_failed";
+                                      num_tokens, in_ch, in_ch) != 0 ||
+      kernels::launch_h3_f16_gemm_f32(d_xe_w.as<uint16_t>(), d_xe_b.as<uint16_t>(),
+                                      d_pq_out.as<float>(), d_x.as<float>(),
+                                      num_tokens, dim, in_ch) != 0) {
+    error = "h3_vae_embed_failed";
     return false;
   }
 
-  // Write image/video tokens [0 .. num_tokens), then append register_tokens + mask_token suffix.
-  if (kernels::launch_h3_f16_gemm_f32(d_xe_w.as<uint16_t>(), d_xe_b.as<uint16_t>(),
-                                      d_pq_out.as<float>(),
-                                      d_x.as<float>(),
-                                      num_tokens, dim, in_ch) != 0) {
-    error = "h3_vae_x_embed_failed";
-    return false;
-  }
+  // Suffix: register_tokens (4) + 1 zero token.
   std::vector<float> suffix_f32(static_cast<size_t>(suffix_cnt) * dim, 0.0f);
   for (size_t i = 0; i < static_cast<size_t>(reg_cnt) * dim; ++i) suffix_f32[i] = f16_to_f32(reg_h[i]);
-  if (has_mask) {
-    std::vector<uint16_t> mask_h;
-    if (!loader_.read_tensor_f16(loader_.mask_token(), mask_h, error)) return false;
-    for (size_t i = 0; i < dim; ++i) suffix_f32[static_cast<size_t>(reg_cnt) * dim + i] = f16_to_f32(mask_h[i]);
-  }
-  if (suffix_cnt > 0u &&
-      cudaMemcpy(d_x.as<float>() + static_cast<size_t>(num_tokens) * dim,
+  if (cudaMemcpy(d_x.as<float>() + static_cast<size_t>(num_tokens) * dim,
                  suffix_f32.data(), suffix_f32.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
     error = "h3_vae_suffix_copy_failed";
     return false;
   }
 
-  // Build 3D RoPE coords for ViT-VAE tokens (suffix register+mask tokens get (0,0,0)).
-  std::vector<float> vae_coords(static_cast<size_t>(seq_len) * 3u, 0.0f);
+  // Normalized coordinates in [-1, 1] per create_token_ids(), suffix rows remain 0 (no rotation).
+  std::vector<float> coords(static_cast<size_t>(seq_len) * n_rope_dims, 0.0f);
   const uint32_t side = static_cast<uint32_t>(std::round(std::sqrt(static_cast<double>(num_tokens))));
   const uint32_t w_dim = (side > 0u && side * side == num_tokens) ? side : num_tokens;
+  const uint32_t h_dim = num_tokens / w_dim;
   for (uint32_t i = 0; i < num_tokens; ++i) {
-    vae_coords[static_cast<size_t>(i) * 3u + 1u] = static_cast<float>(i / w_dim);
-    vae_coords[static_cast<size_t>(i) * 3u + 2u] = static_cast<float>(i % w_dim);
+    const uint32_t iy = i / w_dim;
+    const uint32_t ix = i % w_dim;
+    const float ny = 2.0f * ((static_cast<float>(iy) + 0.5f) / static_cast<float>(h_dim)) - 1.0f;
+    const float nx = 2.0f * ((static_cast<float>(ix) + 0.5f) / static_cast<float>(w_dim)) - 1.0f;
+    if (is_video) {
+      coords[static_cast<size_t>(i) * 3u + 0u] = 0.0f;
+      coords[static_cast<size_t>(i) * 3u + 1u] = ny;
+      coords[static_cast<size_t>(i) * 3u + 2u] = nx;
+    } else {
+      coords[static_cast<size_t>(i) * 2u + 0u] = ny;
+      coords[static_cast<size_t>(i) * 2u + 1u] = nx;
+    }
   }
-  constexpr uint32_t kRopeAxisPairs = 21u; // 3 * 42 = 126 dims inside head_dim=128
-  std::vector<float> rope_inv(kRopeAxisPairs);
-  for (uint32_t p = 0; p < kRopeAxisPairs; ++p) {
-    rope_inv[p] = 1.0f / std::pow(10000.0f, static_cast<float>(2u * 3u * p) / static_cast<float>(kHeadDim));
+
+  // Exact RotaryEmbeddingND: base=100.0, angle_scale=2*pi, split-half over first rope_dim dims.
+  std::vector<float> inv_freq(pairs_per_axis);
+  for (uint32_t p = 0; p < pairs_per_axis; ++p) {
+    const float exp_v = static_cast<float>(2u * n_rope_dims * p) / static_cast<float>(rope_dim);
+    inv_freq[p] = 1.0f / std::pow(100.0f, exp_v);
   }
-  auto apply_vae_rope_3d = [&](std::vector<float>& vec) {
+  auto apply_vae_rope_split_half = [&](std::vector<float>& vec) {
     for (uint32_t t = 0; t < seq_len; ++t) {
-      const float ct = vae_coords[static_cast<size_t>(t) * 3u + 0u];
-      const float ch = vae_coords[static_cast<size_t>(t) * 3u + 1u];
-      const float cw = vae_coords[static_cast<size_t>(t) * 3u + 2u];
       for (uint32_t h = 0; h < heads; ++h) {
         float* ptr = vec.data() + (static_cast<size_t>(t) * heads + h) * kHeadDim;
-        for (uint32_t axis = 0; axis < 3u; ++axis) {
-          const float pa = (axis == 0u) ? ct : ((axis == 1u) ? ch : cw);
-          const uint32_t base = axis * 42u;
-          for (uint32_t p = 0; p < kRopeAxisPairs; ++p) {
-            const float ang = pa * rope_inv[p];
-            const float c = std::cos(ang);
-            const float s = std::sin(ang);
-            const float x0 = ptr[base + p * 2u];
-            const float x1 = ptr[base + p * 2u + 1u];
-            ptr[base + p * 2u] = x0 * c - x1 * s;
-            ptr[base + p * 2u + 1u] = x0 * s + x1 * c;
-          }
+        for (uint32_t p = 0; p < rope_pairs; ++p) {
+          const uint32_t axis = p / pairs_per_axis;
+          const uint32_t k = p % pairs_per_axis;
+          const float ang = (2.0f * kPi) * coords[static_cast<size_t>(t) * n_rope_dims + axis] * inv_freq[k];
+          const float c = std::cos(ang);
+          const float s = std::sin(ang);
+          const float x0 = ptr[p];
+          const float x1 = ptr[p + rope_pairs];
+          ptr[p] = x0 * c - x1 * s;
+          ptr[p + rope_pairs] = x0 * s + x1 * c;
         }
       }
     }
@@ -229,7 +239,6 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     return false;
   }
 
-  // 2. Run every ViT transformer block (streaming block F16 weights to stay lean on VRAM).
   const auto& blocks = loader_.blocks();
   std::vector<uint16_t> w_buf;
   std::vector<float> qkv_host(static_cast<size_t>(seq_len) * dim * 3u);
@@ -274,24 +283,30 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
       return false;
     }
 
-    // Attention branch
-    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), dn1.as<uint16_t>(), d_norm.as<float>(), seq_len, dim) != 0 ||
-        kernels::launch_h3_f16_gemm_f32(dqw.as<uint16_t>(), dqb.as<uint16_t>(), d_norm.as<float>(), d_qkv.as<float>(), seq_len, dim * 3u, dim) != 0) {
+    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), dn1.as<uint16_t>(), d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
+        kernels::launch_h3_f16_gemm_f32(dqw.as<uint16_t>(), dqb.as<uint16_t>(), d_norm.as<float>(), d_qkv.as<float>(), seq_len, dim * 3u, dim) != 0 ||
+        cudaMemcpy(qkv_host.data(), d_qkv.ptr, qkv_host.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
       error = "h3_vae_block_qkv_failed:" + std::to_string(bi);
       return false;
     }
-    if (cudaMemcpy(qkv_host.data(), d_qkv.ptr, qkv_host.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
-      error = "h3_vae_qkv_d2h_failed";
-      return false;
-    }
+    // Exact ViT3DDecoder spec (minimax_vae.py:320-321):
+    // qkv is [seq_len, heads, 3 * dim_head] -> per-head Q, K, V chunks.
     for (uint32_t t = 0; t < seq_len; ++t) {
-      const float* src = qkv_host.data() + static_cast<size_t>(t) * dim * 3u;
-      std::memcpy(q_host.data() + static_cast<size_t>(t) * dim, src, dim * sizeof(float));
-      std::memcpy(k_host.data() + static_cast<size_t>(t) * dim, src + dim, dim * sizeof(float));
-      std::memcpy(v_host.data() + static_cast<size_t>(t) * dim, src + dim * 2u, dim * sizeof(float));
+      const float* row = qkv_host.data() + static_cast<size_t>(t) * dim * 3u;
+      for (uint32_t h = 0; h < heads; ++h) {
+        const float* hsrc = row + static_cast<size_t>(h) * (3u * kHeadDim);
+        const size_t hdst = static_cast<size_t>(t) * dim + static_cast<size_t>(h) * kHeadDim;
+        std::memcpy(q_host.data() + hdst, hsrc, kHeadDim * sizeof(float));
+        std::memcpy(k_host.data() + hdst, hsrc + kHeadDim, kHeadDim * sizeof(float));
+        std::memcpy(v_host.data() + hdst, hsrc + 2u * kHeadDim, kHeadDim * sizeof(float));
+      }
     }
-    apply_vae_rope_3d(q_host);
-    apply_vae_rope_3d(k_host);
+    // Parameter-free per-head QK-RMSNorm followed by partial split-half ND RoPE.
+    rmsnorm_no_affine(q_host.data(), seq_len * heads, kHeadDim, kEps);
+    rmsnorm_no_affine(k_host.data(), seq_len * heads, kHeadDim, kEps);
+    apply_vae_rope_split_half(q_host);
+    apply_vae_rope_split_half(k_host);
+
     if (cudaMemcpy(d_q.ptr, q_host.data(), q_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemcpy(d_k.ptr, k_host.data(), k_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemcpy(d_v.ptr, v_host.data(), v_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
@@ -303,10 +318,9 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
       return false;
     }
 
-    // SwiGLU FFN branch
     const size_t ff1_bytes = static_cast<size_t>(seq_len) * ff_double * sizeof(float);
     const size_t half_bytes = static_cast<size_t>(seq_len) * ff_mid * sizeof(float);
-    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), dn2.as<uint16_t>(), d_norm.as<float>(), seq_len, dim) != 0 ||
+    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), dn2.as<uint16_t>(), d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
         kernels::launch_h3_f16_gemm_f32(dw1.as<uint16_t>(), db1.as<uint16_t>(), d_norm.as<float>(), d_ff1.as<float>(), seq_len, ff_double, dim) != 0 ||
         cudaMemcpy(ff1_h.data(), d_ff1.ptr, ff1_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
       error = "h3_vae_block_ff1_failed:" + std::to_string(bi);
@@ -328,7 +342,6 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     }
   }
 
-  // 3. Final norm_out + proj_out on image/video tokens [0 .. num_tokens) (dropping suffix register+mask tokens).
   DevBuf d_no_w, d_no_b, d_po_w, d_po_b, d_out;
   if (!d_no_w.upload(no_w.data(), no_w.size() * sizeof(uint16_t), error) ||
       !d_no_b.upload(no_b.data(), no_b.size() * sizeof(uint16_t), error) ||
@@ -337,7 +350,7 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
       !d_out.alloc(static_cast<size_t>(num_tokens) * proj_out * sizeof(float), error) ||
       kernels::launch_h3_layernorm_f16_f32(d_x.as<float>(),
                                            d_no_w.as<uint16_t>(), d_no_b.as<uint16_t>(),
-                                           d_norm.as<float>(), num_tokens, dim) != 0 ||
+                                           d_norm.as<float>(), num_tokens, dim, kEps) != 0 ||
       kernels::launch_h3_f16_gemm_f32(d_po_w.as<uint16_t>(), d_po_b.as<uint16_t>(),
                                       d_norm.as<float>(), d_out.as<float>(),
                                       num_tokens, proj_out, dim) != 0) {

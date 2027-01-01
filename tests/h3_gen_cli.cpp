@@ -58,6 +58,7 @@ int main(int argc, char** argv) {
   float vel_sign = 1.0f;
   bool use_t_asc = false;
   bool use_denorm = false;
+  bool vae_only = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -74,9 +75,10 @@ int main(int argc, char** argv) {
     else if (a == "--vel-sign" && i + 1 < argc) vel_sign = std::stof(argv[++i]);
     else if (a == "--t-asc") use_t_asc = true;
     else if (a == "--denorm") use_denorm = true;
+    else if (a == "--vae-only") vae_only = true;
   }
 
-  if (size < 64 || (size % 32) != 0 || steps == 0) {
+  if (!vae_only && (size < 64 || (size % 32) != 0 || steps == 0)) {
     std::cerr << "Invalid --size (multiple of 32, >=64) or --steps\n";
     return 1;
   }
@@ -84,33 +86,6 @@ int main(int argc, char** argv) {
   const auto t_start = std::chrono::steady_clock::now();
   std::string err;
 
-  // 1. Qwen3-VL-32B text conditioning
-  felsic::image::Qwen3TextEncoderLoader te_loader;
-  if (!te_loader.load_gguf(te_path, err)) {
-    std::cerr << "TE load failed: " << err << "\n";
-    return 1;
-  }
-  const std::string wrapped = "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
-  const auto ids = te_loader.encode(wrapped);
-  if (ids.empty()) {
-    std::cerr << "TE encode empty\n";
-    return 1;
-  }
-  std::vector<float> cond;
-  felsic::video::H3Qwen3VlRunner te(te_loader);
-  const auto t1 = std::chrono::steady_clock::now();
-  if (!te.encode_conditioning_f32(ids, cond, err, gpu)) {
-    std::cerr << "TE forward failed: " << err << "\n";
-    return 1;
-  }
-  const auto t2 = std::chrono::steady_clock::now();
-  double csum = 0.0, csq = 0.0; float cmax = 0.0f;
-  for (float v : cond) { csum += v; csq += double(v)*v; cmax = std::max(cmax, std::fabs(v)); }
-  std::cout << "[H3] Qwen3-VL-32B encoded " << ids.size() << " tokens in "
-            << std::chrono::duration<double>(t2 - t1).count() << " s"
-            << " (mean=" << csum / cond.size() << " std=" << std::sqrt(csq / cond.size()) << " max=" << cmax << ")\n";
-
-  // 2. H3 Image DiT denoising loop
   const uint32_t ph = size / 32u;
   const uint32_t pw = size / 32u;
   const uint32_t vid_tokens = ph * pw;
@@ -118,36 +93,77 @@ int main(int argc, char** argv) {
   std::mt19937 rng(seed);
   std::normal_distribution<float> nd(0.0f, 1.0f);
   std::vector<float> lat(static_cast<size_t>(vid_tokens) * 96u);
-  for (auto& v : lat) v = nd(rng);
-
-  felsic::video::H3DitRunner dit(dit_path, gpu);
-  if (!dit.load_index(err)) {
-    std::cerr << "DiT load_index failed: " << err << "\n";
-    return 1;
+  if (vae_only) {
+    // Smooth spatial gradient across latent tokens to test VAE boundary continuity.
+    for (uint32_t y = 0; y < ph; ++y) {
+      for (uint32_t x = 0; x < pw; ++x) {
+        float* lp = lat.data() + (static_cast<size_t>(y) * pw + x) * 96u;
+        const float gy = static_cast<float>(y) / static_cast<float>(ph);
+        const float gx = static_cast<float>(x) / static_cast<float>(pw);
+        for (uint32_t c = 0; c < 96u; ++c) lp[c] = (c % 2 == 0) ? (gy - 0.5f) : (gx - 0.5f);
+      }
+    }
+    steps = 0;
+  } else {
+    for (auto& v : lat) v = nd(rng);
   }
-  const uint32_t out_dim = dit.video_out_dim();
+
+  std::vector<float> cond;
+  felsic::image::Qwen3TextEncoderLoader te_loader;
+  std::vector<int32_t> ids;
+  if (!vae_only) {
+    if (!te_loader.load_gguf(te_path, err)) { std::cerr << "TE load failed: " << err << "\n"; return 1; }
+    const std::string wrapped = "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+    ids = te_loader.encode(wrapped);
+    if (ids.empty()) { std::cerr << "TE encode empty\n"; return 1; }
+    felsic::video::H3Qwen3VlRunner te(te_loader);
+    const auto t1 = std::chrono::steady_clock::now();
+    if (!te.encode_conditioning_f32(ids, cond, err, gpu)) { std::cerr << "TE forward failed: " << err << "\n"; return 1; }
+    const auto t2 = std::chrono::steady_clock::now();
+    double csum = 0.0, csq = 0.0; float cmax = 0.0f;
+    for (float v : cond) { csum += v; csq += double(v)*v; cmax = std::max(cmax, std::fabs(v)); }
+    std::cout << "[H3] Qwen3-VL-32B encoded " << ids.size() << " tokens in "
+              << std::chrono::duration<double>(t2 - t1).count() << " s"
+              << " (mean=" << csum / cond.size() << " std=" << std::sqrt(csq / cond.size()) << " max=" << cmax << ")\n";
+  }
+
+  // 2. H3 Image DiT denoising loop
+  felsic::video::H3DitRunner dit(dit_path, gpu);
+  uint32_t out_dim = 96u;
+  if (!vae_only) {
+    if (!dit.load_index(err)) { std::cerr << "DiT load_index failed: " << err << "\n"; return 1; }
+    out_dim = dit.video_out_dim();
+  }
   std::vector<float> vel;
+  // Exact MiniMaxH3ImageModel PDD 6-step schedule (model.py:896 passes t = 1.0 - sigma!).
   auto h3_shift = [](float s, float shift) -> float {
     return (shift * s) / (1.0f + (shift - 1.0f) * s);
   };
   for (uint32_t s = 0; s < steps; ++s) {
     const float lin_cur = 1.0f - static_cast<float>(s) / static_cast<float>(steps);
     const float lin_next = 1.0f - static_cast<float>(s + 1u) / static_cast<float>(steps);
-    const float t_cur = use_t_asc ? (1.0f - h3_shift(lin_cur, 12.0f)) : h3_shift(lin_cur, 12.0f);
-    const float t_next = use_t_asc ? (1.0f - h3_shift(lin_next, 12.0f)) : h3_shift(lin_next, 12.0f);
-    const float step_dt = std::fabs(t_next - t_cur);
+    const float sigma_cur = h3_shift(lin_cur, 12.0f);
+    const float sigma_next = h3_shift(lin_next, 12.0f);
+    const float t_emb_val = use_t_asc ? sigma_cur : (1.0f - sigma_cur);
+    const float dt = sigma_next - sigma_cur; // negative: moving from sigma=1 -> 0
     const auto ts0 = std::chrono::steady_clock::now();
     if (!dit.predict_velocity_f32(lat.data(), vid_tokens, nullptr, cond.data(),
-                                  static_cast<uint32_t>(ids.size()), t_cur, vel, err,
+                                  static_cast<uint32_t>(ids.size()), t_emb_val, vel, err,
                                   nullptr, 0, nullptr, max_blocks)) {
       std::cerr << "DiT step " << s << " failed: " << err << "\n";
       return 1;
     }
+    const uint32_t pdd_head = (out_dim == 576u) ? std::min<uint32_t>(s, 5u) : 0u;
     for (uint32_t i = 0; i < vid_tokens; ++i) {
       float* lp = lat.data() + static_cast<size_t>(i) * 96u;
-      const float* vp = vel.data() + static_cast<size_t>(i) * out_dim;
-      for (uint32_t c = 0; c < 96u; ++c) lp[c] += vel_sign * step_dt * vp[c];
+      const float* vp0 = vel.data() + static_cast<size_t>(i) * out_dim;
+      const float* vps = vp0 + static_cast<size_t>(pdd_head) * 96u;
+      for (uint32_t c = 0; c < 96u; ++c) {
+        const float v = (pdd_head == 0u) ? vp0[c] : (vp0[c] + vps[c]);
+        lp[c] += vel_sign * dt * v;
+      }
     }
+    const float t_cur = sigma_cur;
     const auto ts1 = std::chrono::steady_clock::now();
     double vsum = 0.0, vsq = 0.0; float vmax = 0.0f;
     for (float v : vel) { vsum += v; vsq += double(v)*v; vmax = std::max(vmax, std::fabs(v)); }

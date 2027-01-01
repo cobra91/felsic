@@ -136,7 +136,7 @@ void decode_to_f32(const uint8_t* raw, uint32_t ggml_type, size_t n, std::vector
   }
 }
 
-void rmsnorm_cpu(const float* x, const float* w, float* y, size_t rows, uint32_t dim, float eps = 1e-6f) noexcept {
+void rmsnorm_cpu(const float* x, const float* w, float* y, size_t rows, uint32_t dim, float eps = 1e-5f) noexcept {
   for (size_t r = 0; r < rows; ++r) {
     const float* xr = x + r * dim;
     float* yr = y + r * dim;
@@ -474,25 +474,25 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
   }
 
   auto apply_h3_rope_3d = [&](std::vector<float>& vec, uint32_t S) {
+    // Exact rope_freqs spec: per_axis [S, 3, 16] -> half [t_f, h_f, w_f] (48) -> split-half (96 of 128 dims).
+    constexpr uint32_t kHalf = 48u;
     for (uint32_t t = 0; t < S; ++t) {
       const float ct = rope_coords[static_cast<size_t>(t) * 3u + 0u];
       const float ch = rope_coords[static_cast<size_t>(t) * 3u + 1u];
       const float cw = rope_coords[static_cast<size_t>(t) * 3u + 2u];
       for (uint32_t h = 0; h < HEADS; ++h) {
         float* ptr = vec.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
-        // 3 axes of 32 dims (16 pairs each) inside head_dim=128 (last 32 dims unrotated).
-        for (uint32_t axis = 0; axis < 3u; ++axis) {
+        for (uint32_t p = 0; p < kHalf; ++p) {
+          const uint32_t axis = p / 16u;
+          const uint32_t k = p % 16u;
           const float pos_a = (axis == 0u) ? ct : ((axis == 1u) ? ch : cw);
-          const uint32_t base = axis * 32u;
-          for (uint32_t p = 0; p < 16u; ++p) {
-            const float ang = pos_a * inv_freq[p];
-            const float c = std::cos(ang);
-            const float s = std::sin(ang);
-            const float x0 = ptr[base + p * 2u];
-            const float x1 = ptr[base + p * 2u + 1u];
-            ptr[base + p * 2u] = x0 * c - x1 * s;
-            ptr[base + p * 2u + 1u] = x0 * s + x1 * c;
-          }
+          const float ang = pos_a * inv_freq[k];
+          const float c = std::cos(ang);
+          const float s = std::sin(ang);
+          const float x0 = ptr[p];
+          const float x1 = ptr[p + kHalf];
+          ptr[p] = x0 * c - x1 * s;
+          ptr[p + kHalf] = x0 * s + x1 * c;
         }
       }
     }
@@ -595,10 +595,11 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
                              ? max_blocks_override
                              : num_blocks_;
   std::vector<float> mod;
+  // Exact MiniMax-H3 SEG_TAG (model.py:242): video=0, text=1, audio=2.
   auto mod_index = [&](uint32_t t) -> size_t {
     if (t < aud_start) return 0u; // video
-    if (use_aud && t < txt_start) return 1u; // audio
-    return 2u; // text
+    if (use_aud && t < txt_start) return 2u; // audio
+    return 1u; // text
   };
   for (uint32_t bi = 0; bi < n_run; ++bi) {
     const std::string pfx = "blocks." + std::to_string(bi) + ".";
@@ -662,6 +663,8 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
                   vid_final.data(), video_tokens, video_out_dim_, H, out_video_vel)) {
     return false;
   }
+  // Exact MiniMax-H3 velocity sign convention (model.py:848 returns [-video_out, -audio_out]).
+  for (float& v : out_video_vel) v = -v;
   if (use_aud && out_audio_vel) {
     std::vector<float> aud_final(static_cast<size_t>(audio_tokens) * H);
     rmsnorm_cpu(x.data() + static_cast<size_t>(video_tokens) * H, fn.data(), aud_final.data(), audio_tokens, H);
@@ -673,6 +676,7 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
                     aud_final.data(), audio_tokens, AUD_PATCH, H, *out_audio_vel)) {
       return false;
     }
+    for (float& v : *out_audio_vel) v = -v;
   }
   return true;
 #endif
