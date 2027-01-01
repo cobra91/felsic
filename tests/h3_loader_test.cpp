@@ -3,7 +3,9 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/video/h3_config.hpp"
+#include "felsic/video/h3_vae.hpp"
 
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -63,5 +65,70 @@ int main() {
   }
   std::cout << "[PASS] h3_loader_test synthetic GGUF audit (arch=" << ok.architecture
             << " blocks=" << ok.block_count << ")\n";
+
+  // 3. Synthetic 1-block MiniMax-H3 Image ViT-VAE SafeTensors test (portable for CI).
+  const auto tmp_vae = std::filesystem::temp_directory_path() / "felsic_h3_vae_synth.safetensors";
+  {
+    const std::string hdr =
+        "{"
+        "\"post_quant_conv.weight\":{\"dtype\":\"F16\",\"shape\":[2,2],\"data_offsets\":[0,8]},"
+        "\"post_quant_conv.bias\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[8,12]},"
+        "\"decoder.x_embedder.weight\":{\"dtype\":\"F16\",\"shape\":[4,2],\"data_offsets\":[12,28]},"
+        "\"decoder.x_embedder.bias\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[28,36]},"
+        "\"decoder.register_tokens\":{\"dtype\":\"F16\",\"shape\":[1,2,4],\"data_offsets\":[36,52]},"
+        "\"decoder.norm_out.weight\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[52,60]},"
+        "\"decoder.norm_out.bias\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[60,68]},"
+        "\"decoder.proj_out.weight\":{\"dtype\":\"F16\",\"shape\":[6,4],\"data_offsets\":[68,116]},"
+        "\"decoder.proj_out.bias\":{\"dtype\":\"F16\",\"shape\":[6],\"data_offsets\":[116,128]},"
+        "\"decoder.transformer_blocks.0.norm1.weight\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[128,136]},"
+        "\"decoder.transformer_blocks.0.norm2.weight\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[136,144]},"
+        "\"decoder.transformer_blocks.0.scale1\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[144,152]},"
+        "\"decoder.transformer_blocks.0.scale2\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[152,160]},"
+        "\"decoder.transformer_blocks.0.attn.to_qkv.weight\":{\"dtype\":\"F16\",\"shape\":[12,4],\"data_offsets\":[160,256]},"
+        "\"decoder.transformer_blocks.0.attn.to_qkv.bias\":{\"dtype\":\"F16\",\"shape\":[12],\"data_offsets\":[256,280]},"
+        "\"decoder.transformer_blocks.0.attn.to_out.weight\":{\"dtype\":\"F16\",\"shape\":[4,4],\"data_offsets\":[280,312]},"
+        "\"decoder.transformer_blocks.0.attn.to_out.bias\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[312,320]},"
+        "\"decoder.transformer_blocks.0.ff.w1.weight\":{\"dtype\":\"F16\",\"shape\":[8,4],\"data_offsets\":[320,384]},"
+        "\"decoder.transformer_blocks.0.ff.w1.bias\":{\"dtype\":\"F16\",\"shape\":[8],\"data_offsets\":[384,400]},"
+        "\"decoder.transformer_blocks.0.ff.w2.weight\":{\"dtype\":\"F16\",\"shape\":[4,4],\"data_offsets\":[400,432]},"
+        "\"decoder.transformer_blocks.0.ff.w2.bias\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[432,440]}"
+        "}";
+    std::ofstream f(tmp_vae, std::ios::binary | std::ios::trunc);
+    write_le_u64(f, hdr.size());
+    f.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+    std::string zeros(440, '\0');
+    f.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+  }
+  const auto sva = felsic::video::audit_h3_image_vae_safetensors(tmp_vae.string());
+  felsic::video::H3ImageVaeLoader sloader;
+  std::string serr;
+  const bool sload_ok = sloader.load_index(tmp_vae.string(), serr);
+  std::vector<uint16_t> buf;
+  const bool sread_ok = sload_ok && sloader.read_tensor_f16(sloader.blocks()[0].norm1_w, buf, serr) && buf.size() == 4;
+  std::filesystem::remove(tmp_vae, ec);
+  if (!sva.ok || sva.num_blocks != 1 || sva.hidden_dim != 4 || sva.proj_out_dim != 6 ||
+      !sload_ok || !sread_ok) {
+    std::cerr << "FAIL synthetic H3 Image VAE test: audit=" << sva.ok << " load=" << sload_ok
+              << " read=" << sread_ok << " err=" << serr << "\n";
+    return 1;
+  }
+  std::cout << "[PASS] h3_loader_test synthetic Image ViT-VAE audit/index/read\n";
+
+  // 4. Optional real local MiniMax-H3 Image ViT-VAE check via FELSIC_H3_VAE_PATH.
+  if (const char* env_vae = std::getenv("FELSIC_H3_VAE_PATH")) {
+    if (env_vae[0] != '\0' && std::filesystem::exists(env_vae, ec) && !ec) {
+      const auto va = felsic::video::audit_h3_image_vae_safetensors(env_vae);
+      felsic::video::H3ImageVaeLoader loader;
+      std::string verr;
+      if (!va.ok || va.num_blocks != 24 || va.hidden_dim != 1024 || va.proj_out_dim != 768 ||
+          !loader.load_index(env_vae, verr) || loader.num_blocks() != 24) {
+        std::cerr << "FAIL local H3 Image VAE check: " << va.error << " " << verr << "\n";
+        return 1;
+      }
+      std::cout << "[PASS] h3_loader_test local Image ViT-VAE indexed ("
+                << loader.num_blocks() << " blocks, dim=" << loader.hidden_dim()
+                << ", proj_out=" << loader.proj_out_dim() << ")\n";
+    }
+  }
   return 0;
 }

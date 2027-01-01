@@ -4,8 +4,13 @@
 
 add_library(felsic_video STATIC
   src/h3_loader.cpp
+  src/h3_vae.cpp
 )
 
 target_include_directories(felsic_video PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(felsic_video PUBLIC
+  felsic_image
 )
