@@ -16,9 +16,6 @@ namespace felsic::kernels {
 
 namespace {
 
-__device__ __constant__ int8_t kIq4NlDev[16] = {
-    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
-
 __device__ __forceinline__ float fp16_to_f32_d(uint16_t h) {
   __half_raw raw;
   raw.x = h;
@@ -128,7 +125,7 @@ __device__ __forceinline__ float dot_quant_row_smem(uint32_t ggml_type,
       }
       acc += bacc;
     }
-  } else if (ggml_type == 23u) { // IQ4_XS (256 weights / 136 B)
+  } else if (ggml_type == 23u) { // IQ4_XS (256 weights / 136 B) — branchless register LUT (zero const serialization!)
     const uint32_t bpr = cols >> 8;
     const BlockIQ4XS* row = reinterpret_cast<const BlockIQ4XS*>(row_ptr);
     for (uint32_t b = 0; b < bpr; ++b) {
@@ -140,15 +137,25 @@ __device__ __forceinline__ float dot_quant_row_smem(uint32_t ggml_type,
       const int ls = static_cast<int>(((blk->scales_l[ib >> 1] >> (4u * (ib & 1u))) & 0x0Fu) |
                                       (((sh >> (2u * ib)) & 3u) << 4));
       const float dl = d * static_cast<float>(ls - 32);
-      const uint8_t* qp = blk->qs + ib * 16u + sub * 4u;
+      const uint32_t q4 = *reinterpret_cast<const uint32_t*>(blk->qs + ib * 16u + sub * 4u);
       const float* xb = s_x + b * 256u + ib * 32u + sub * 4u;
+      const float4 x_lo = *reinterpret_cast<const float4*>(xb);
+      const float4 x_hi = *reinterpret_cast<const float4*>(xb + 16u);
+      auto iq4nl_reg = [](uint32_t n) -> float {
+        const uint32_t w = (n & 8u)
+            ? ((n & 4u) ? 0x71594535u : 0x26190D01u)
+            : ((n & 4u) ? 0xF6EADDCFu : 0xBFAD9881u);
+        return static_cast<float>(static_cast<int8_t>((w >> ((n & 3u) * 8u)) & 0xFFu));
+      };
       float bacc = 0.0f;
-#pragma unroll
-      for (int l = 0; l < 4; ++l) {
-        const uint8_t qbyte = qp[l];
-        bacc = fmaf(static_cast<float>(kIq4NlDev[qbyte & 0x0Fu]), xb[l], bacc);
-        bacc = fmaf(static_cast<float>(kIq4NlDev[qbyte >> 4]), xb[16u + l], bacc);
-      }
+      bacc = fmaf(iq4nl_reg(q4 & 0x0Fu), x_lo.x, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 4) & 0x0Fu), x_hi.x, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 8) & 0x0Fu), x_lo.y, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 12) & 0x0Fu), x_hi.y, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 16) & 0x0Fu), x_lo.z, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 20) & 0x0Fu), x_hi.z, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 24) & 0x0Fu), x_lo.w, bacc);
+      bacc = fmaf(iq4nl_reg((q4 >> 28) & 0x0Fu), x_hi.w, bacc);
       acc += dl * bacc;
     }
   } else if (ggml_type == 21u) { // IQ3_S (256 weights / 110 B)
