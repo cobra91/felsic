@@ -726,6 +726,25 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
   return static_cast<int>(cudaGetLastError());
 }
 
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
+inline bool device_supports_pdl() noexcept {
+  static int cached[16] = {
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+  int dev = 0;
+  if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) return false;
+  if (cached[dev] < 0) {
+    int major = 0;
+    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess) {
+      cached[dev] = (major >= 9) ? 1 : 0;
+    } else {
+      cudaGetLastError();
+      cached[dev] = 0;
+    }
+  }
+  return cached[dev] == 1;
+}
+#endif
+
 int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
                                                          const uint8_t* const* d_gate_ptrs,
                                                          uint32_t up_type,
@@ -750,7 +769,25 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
   const dim3 grid((inter + kWarps - 1u) / kWarps, top_k);
   const dim3 block(kWarps * 32u);
-  qwen4_grouped_moe_gate_up_swiglu_indirect_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+  const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
+  if (device_supports_pdl()) {
+    cudaLaunchAttribute attrs[1]{};
+    attrs[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+    attrs[0].val.programmaticStreamSerializationAllowed = 1;
+    cudaLaunchConfig_t cfg{};
+    cfg.gridDim = grid;
+    cfg.blockDim = block;
+    cfg.dynamicSmemBytes = smem;
+    cfg.stream = cs;
+    cfg.attrs = attrs;
+    cfg.numAttrs = 1;
+    return static_cast<int>(cudaLaunchKernelEx(
+        &cfg, qwen4_grouped_moe_gate_up_swiglu_indirect_kernel<kWarps>,
+        gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter));
+  }
+#endif
+  qwen4_grouped_moe_gate_up_swiglu_indirect_kernel<kWarps><<<grid, block, smem, cs>>>(
       gate_type, d_gate_ptrs, grb, up_type, d_up_ptrs, urb, d_x, d_act, hidden, inter);
   return static_cast<int>(cudaGetLastError());
 }
@@ -777,7 +814,25 @@ int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
   const dim3 grid((hidden + kWarps - 1u) / kWarps);
   const dim3 block(kWarps * 32u);
-  qwen4_grouped_moe_down_sum_indirect_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+  const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 12000
+  if (device_supports_pdl()) {
+    cudaLaunchAttribute attrs[1]{};
+    attrs[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+    attrs[0].val.programmaticStreamSerializationAllowed = 1;
+    cudaLaunchConfig_t cfg{};
+    cfg.gridDim = grid;
+    cfg.blockDim = block;
+    cfg.dynamicSmemBytes = smem;
+    cfg.stream = cs;
+    cfg.attrs = attrs;
+    cfg.numAttrs = 1;
+    return static_cast<int>(cudaLaunchKernelEx(
+        &cfg, qwen4_grouped_moe_down_sum_indirect_kernel<kWarps>,
+        down_type, d_down_ptrs, drb, d_topk_w, top_k, d_act, d_out, hidden, inter));
+  }
+#endif
+  qwen4_grouped_moe_down_sum_indirect_kernel<kWarps><<<grid, block, smem, cs>>>(
       down_type, d_down_ptrs, drb, d_topk_w, top_k, d_act, d_out, hidden, inter);
   return static_cast<int>(cudaGetLastError());
 }
