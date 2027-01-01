@@ -581,8 +581,8 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
         image::Qwen3TextEncoderLoader te_loader;
         if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
-        const std::string wrapped = "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n";
-        const auto ids = te_loader.encode(wrapped);
+        // MiniMax-H3 Qwen3-VL expects raw prompt tokens (no Klein/chat template wrapper).
+        const auto ids = te_loader.encode(task.prompt);
         if (ids.empty()) { err = "empty_prompt_tokens"; break; }
         video::H3Qwen3VlRunner te(te_loader);
         std::vector<float> cond;
@@ -874,8 +874,8 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
       image::Qwen3TextEncoderLoader te_loader;
       if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
-      const std::string wrapped = "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n";
-      const auto ids = te_loader.encode(wrapped);
+      // MiniMax-H3 Qwen3-VL expects raw prompt tokens (no Klein/chat template wrapper).
+      const auto ids = te_loader.encode(task.prompt);
       if (ids.empty()) { err = "empty_prompt_tokens"; break; }
       video::H3Qwen3VlRunner te(te_loader);
       std::vector<float> cond;
