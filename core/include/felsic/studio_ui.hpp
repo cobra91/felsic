@@ -5510,6 +5510,43 @@ async function refreshCatalog() {
         importCatalogModel(id, btn, msg);
       });
     });
+    // Auto-resume polling for any in-progress catalog download jobs (survives page reload)
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs');
+      if (jr.ok) {
+        const jd = await jr.json();
+        const jobs = Array.isArray(jd.jobs) ? jd.jobs : (Array.isArray(jd) ? jd : []);
+        jobs.forEach(j => {
+          if (!j || (j.status !== 'running' && j.status !== 'queued')) return;
+          if (typeof j.model !== 'string' || !j.model.startsWith('download:')) return;
+          const id = j.model.slice('download:'.length);
+          const btn = grid.querySelector(`button[data-cat-dl="${CSS.escape(id)}"]`);
+          const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+          if (!msg) return;
+          if (btn) btn.disabled = true;
+          msg.textContent = formatDownloadMessage(j.message);
+          const resumePoll = async () => {
+            try {
+              const pr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(j.id));
+              if (!pr.ok) return;
+              const pj = await pr.json();
+              if (pj.status === 'running' || pj.status === 'queued') {
+                msg.textContent = formatDownloadMessage(pj.message);
+                setTimeout(resumePoll, 1500);
+              } else if (pj.status === 'completed') {
+                msg.textContent = i18n('cat_download_done');
+                await refreshModels();
+              } else {
+                const detail = (pj && typeof pj.message === 'string' && pj.message) ? ` (${pj.message})` : '';
+                msg.textContent = i18n('cat_download_err') + detail;
+                if (btn) btn.disabled = false;
+              }
+            } catch (e) {}
+          };
+          setTimeout(resumePoll, 1500);
+        });
+      }
+    } catch (e) {}
   } catch (e) {}
 }
 
@@ -5563,7 +5600,8 @@ async function downloadCatalogModel(id, btn, msg) {
     const MAX_FAILS = 5;
     const pollOnce = async () => {
       try {
-        const jr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(jobId));
+        const jr =)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(jobId));
         if (!jr.ok) throw new Error('HTTP ' + jr.status);
         const j = await jr.json();
         failCount = 0;
@@ -5600,8 +5638,7 @@ async function downloadCatalogModel(id, btn, msg) {
         failCount += 1;
         if (failCount >= MAX_FAILS) {
           if (barWrap) barWrap.remove();
-          if (msg) ms)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(g.textContent = i18n('cat_download_err');
+          if (msg) msg.textContent = i18n('cat_download_err');
           if (btn) btn.disabled = false;
           return;
         }
@@ -5899,7 +5936,8 @@ function captureWebcamFrameDataUrl(maxW = 640, quality = 0.72) {
   const vh = video.videoHeight;
   const scale = vw > maxW ? (maxW / vw) : 1;
   const w = Math.max(1, Math.round(vw * scale));
-  const h = Math.max(1, Math.round(vh * scale));
+  const h = Math.max()FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(1, Math.round(vh * scale));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
@@ -5954,8 +5992,7 @@ async function startWebcam() {
     updateWebcamUi();
     if (cvPopoverOpen && !chatVoice.active) showCvPopStatus(i18n('voice_cam_preview'));
   } catch (e) {
-    if (gen !== chatVoice.camSessionGen) r)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(eturn;
+    if (gen !== chatVoice.camSessionGen) return;
     const msg = 'Webcam error: ' + e.message;
     stopWebcam(true);
     if (cvPopoverOpen) showCvPopStatus(msg, true);
@@ -6255,7 +6292,8 @@ async function startChatVoice() {
 
   try {
     await ensureCvHeadset();
-    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active) return;
+    if (gen !== chatVoice.voiceSessionG)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(en || !chatVoice.active) return;
     const micSel = document.getElementById('cvMicSel');
     const micId = micSel ? micSel.value : '';
     const micStream = await navigator.mediaDevices.getUserMedia({
@@ -6299,8 +6337,7 @@ async function startChatVoice() {
       if (eq) {
         const bars = eq.children;
         const n = chatVoice.micMuted ? 0 : Math.min(1, rms * 13);
-        for (let i = 0; i < bars.length; i++)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW() {
+        for (let i = 0; i < bars.length; i++) {
           bars[i].style.height = Math.max(3, Math.round(3 + n * 11 * (0.5 + 0.5 * Math.sin(Date.now() * 0.012 + i)))) + 'px';
         }
       }
@@ -6545,7 +6582,8 @@ async function onCvEngineChange() {
     wsIn.value = 'ws://127.0.0.1:8080/backend';
     await saveDuplexWsUrl(wsIn.value);
   } else if (v === 'minicpm') {
-    duplexEngineExplicitCustom = false;
+    duplexEngi)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(neExplicitCustom = false;
     const savedMini = getMiniCpmWsUrl();
     if (savedMini) {
       wsIn.value = savedMini;
@@ -6594,8 +6632,7 @@ async function connectMiniCpmO55() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: 'minicpm-o-5.5',
-          name:)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( 'MiniCPM-o 5.5',
+          name: 'MiniCPM-o 5.5',
           url: raw,
           role: 'primary',
           supports_vision: true,
@@ -6832,7 +6869,8 @@ function bindEvents() {
   window.addEventListener('resize', () => { if (cvPopoverOpen) positionCvPopover(); });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && cvPopoverOpen) {
-      e.preventDefault();
+      e.p)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(reventDefault();
       setCvPopoverOpen(false, true);
     }
   });
@@ -6875,8 +6913,7 @@ function bindEvents() {
       const next = btn.dataset.imgModel;
       if (next !== 'klein-9b' && next !== 'h3-image') return;
       selectedImageModel = next;
-      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( (e) {}
+      try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
       applyImageModelDefaults();
       document.querySelectorAll('#imageModelSwitch .seg-btn').forEach(b => {
         const act = b.dataset.imgModel === selectedImageModel;
