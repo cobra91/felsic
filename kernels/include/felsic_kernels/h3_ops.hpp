@@ -310,7 +310,8 @@ int launch_h3_vae_qkv_rope_f32(const float* d_qkv,
 // Batched FP32 GEMM: w [n_rows, k_cols] row-major, optional bias [n_rows] (nullable),
 // x [m_tokens, k_cols] row-major, y [m_tokens, n_rows]. On sm_80+ with m_tokens >= 16, k_cols >= 16,
 // and ceil(m_tokens / 64) <= 65535, uses 3-term Split-TF32 Tensor Core MMA (~20-21 bit mantissa,
-// ~1e-5 relative error); otherwise uses exact FP32 kTm=8 warp tiles.
+// ~1e-5 relative error; assumes finite operands since non-finite cross-terms yield NaN); otherwise
+// uses exact FP32 kTm=8 warp tiles.
 int launch_h3_f32_gemm_f32(const float* d_w,
                            const float* d_bias,
                            const float* d_x,

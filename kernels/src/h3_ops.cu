@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -34,16 +35,35 @@ inline bool is_aligned_2(const void* p) noexcept {
   return (reinterpret_cast<uintptr_t>(p) & 1u) == 0u;
 }
 
+inline bool ranges_overlap(const void* a, size_t na, const void* b, size_t nb) noexcept {
+  if (!a || !b || na == 0u || nb == 0u) return false;
+  const uintptr_t pa = reinterpret_cast<uintptr_t>(a);
+  const uintptr_t pb = reinterpret_cast<uintptr_t>(b);
+  return (pa < pb) ? ((pb - pa) < na) : ((pa - pb) < nb);
+}
+
 template <auto KernelFn>
 bool h3_kernel_has_sm80() noexcept {
   static std::atomic<int8_t> cache[64]{};
   int dev = 0;
-  if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
+  if (cudaGetDevice(&dev) != cudaSuccess) {
     (void)cudaGetLastError();
+    return false;
+  }
+  if (dev < 0 || dev >= 64) {
     return false;
   }
   const int8_t cached = cache[dev].load(std::memory_order_relaxed);
   if (cached != 0) return cached > 0;
+  int sm_major = 0;
+  if (cudaDeviceGetAttribute(&sm_major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+    (void)cudaGetLastError();
+    return false;
+  }
+  if (sm_major < 8) {
+    cache[dev].store(-1, std::memory_order_relaxed);
+    return false;
+  }
   cudaFuncAttributes attr{};
   const cudaError_t err = cudaFuncGetAttributes(&attr, KernelFn);
   if (err != cudaSuccess) {
@@ -53,12 +73,15 @@ bool h3_kernel_has_sm80() noexcept {
     }
     return false;
   }
-  const bool ok = (attr.ptxVersion >= 80) || (attr.ptxVersion == 0 && attr.binaryVersion >= 80);
+  // Require both loaded binary arch >= 80 and PTX virtual arch (compute_XX) >= 80 when present
+  // (guards against sub-80 PTX JIT-compiled on sm_86 where binaryVersion=86 but body compiled #else __trap()).
+  const bool ok = (attr.binaryVersion >= 80) && (attr.ptxVersion == 0 || attr.ptxVersion >= 80);
   cache[dev].store(ok ? 1 : -1, std::memory_order_relaxed);
   return ok;
 }
 
-// Zero-stack-frame 3-part Cody-Waite range reduction + hardware SFU sincos (~1.1e-7 max error on [-1e7, 1e7]).
+// Zero-stack-frame 3-part Cody-Waite range reduction + hardware SFU sincos
+// (validated <= ~1e-6 max error for |angle| <= ~1e4 / coords <= 4007, degrading for very large angles).
 __device__ __forceinline__ void h3_fast_sincosf(float angle, float& s, float& c) {
   constexpr float kInvTwoPi = 0.15915494309189533577f;
   constexpr float kTwoPi0 = 6.28125f;             // 0x1.920000p+2 (8 significant bits)
@@ -121,6 +144,10 @@ __device__ __forceinline__ float4 h3_unpack_f16x4(uint2 packed) {
   const float2 f0 = h3_u32_half2_to_float2(packed.x);
   const float2 f1 = h3_u32_half2_to_float2(packed.y);
   return make_float4(f0.x, f0.y, f1.x, f1.y);
+}
+
+__device__ __forceinline__ uint16_t h3_load_u16_a1(const uint8_t* p) {
+  return static_cast<uint16_t>(static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8));
 }
 
 __device__ __forceinline__ uint32_t h3_load_u32_a1(const uint8_t* p) {
@@ -311,6 +338,15 @@ __global__ void h3_rmsnorm_f16_kernel(const float* __restrict__ x,
   }
 }
 
+// Exact FP32 error-free TwoSum accumulation (double-float, ~48-bit mantissa, 100% full-rate FP32).
+__device__ __forceinline__ void h3_df_add(float& hi, float& lo, float x) {
+  const float t = __fadd_rn(hi, x);
+  const float z = __fsub_rn(t, hi);
+  const float e = __fadd_rn(__fsub_rn(hi, __fsub_rn(t, z)), __fsub_rn(x, z));
+  hi = t;
+  lo = __fadd_rn(lo, e);
+}
+
 __global__ void h3_layernorm_f16_vec4_cached_kernel(const float4* __restrict__ x4,
                                                     const uint16_t* __restrict__ scale_f16,
                                                     const uint16_t* __restrict__ bias_f16,
@@ -327,16 +363,19 @@ __global__ void h3_layernorm_f16_vec4_cached_kernel(const float4* __restrict__ x
   float4* yr = y4 + static_cast<size_t>(row) * dim4;
 
   // Single DRAM read into register cache, then zero-division 2-pass exact centered variance
-  // (FP32 per-thread + FP64 warp/block reduction, immune to offset=1000 & corner spikes).
+  // (double-float TwoSum per-thread at full FP32 rate + FP64 warp/block merge, immune to offset=1000 & spikes).
   float4 cache[kMaxCache];
-  float t_sum = 0.0f;
+  float s_hi = 0.0f, s_lo = 0.0f;
   #pragma unroll
   for (uint32_t c = 0u; c < kMaxCache; ++c) {
     const uint32_t i = tid + c * 256u;
     if (i < dim4) {
       const float4 v = xr[i];
       cache[c] = v;
-      t_sum += (v.x + v.y) + (v.z + v.w);
+      h3_df_add(s_hi, s_lo, v.x);
+      h3_df_add(s_hi, s_lo, v.y);
+      h3_df_add(s_hi, s_lo, v.z);
+      h3_df_add(s_hi, s_lo, v.w);
     }
   }
 
@@ -347,7 +386,7 @@ __global__ void h3_layernorm_f16_vec4_cached_kernel(const float4* __restrict__ x
   const uint32_t lane = tid & 31u;
   const uint32_t warp = tid >> 5;
 
-  const double wsum = h3_warp_sum_f64(static_cast<double>(t_sum));
+  const double wsum = h3_warp_sum_f64(static_cast<double>(s_hi) + static_cast<double>(s_lo));
   if (lane == 0u) smem_sum[warp] = wsum;
   __syncthreads();
   if (warp == 0u) {
@@ -358,7 +397,7 @@ __global__ void h3_layernorm_f16_vec4_cached_kernel(const float4* __restrict__ x
   __syncthreads();
   const float mean = s_mean;
 
-  float t_sq = 0.0f;
+  float v_hi = 0.0f, v_lo = 0.0f;
   #pragma unroll
   for (uint32_t c = 0u; c < kMaxCache; ++c) {
     const uint32_t i = tid + c * 256u;
@@ -368,14 +407,14 @@ __global__ void h3_layernorm_f16_vec4_cached_kernel(const float4* __restrict__ x
       const float d1 = v.y - mean;
       const float d2 = v.z - mean;
       const float d3 = v.w - mean;
-      t_sq = __fmaf_rn(d0, d0, t_sq);
-      t_sq = __fmaf_rn(d1, d1, t_sq);
-      t_sq = __fmaf_rn(d2, d2, t_sq);
-      t_sq = __fmaf_rn(d3, d3, t_sq);
+      h3_df_add(v_hi, v_lo, __fmul_rn(d0, d0));
+      h3_df_add(v_hi, v_lo, __fmul_rn(d1, d1));
+      h3_df_add(v_hi, v_lo, __fmul_rn(d2, d2));
+      h3_df_add(v_hi, v_lo, __fmul_rn(d3, d3));
     }
   }
 
-  const double wvar = h3_warp_sum_f64(static_cast<double>(t_sq));
+  const double wvar = h3_warp_sum_f64(static_cast<double>(v_hi) + static_cast<double>(v_lo));
   if (lane == 0u) smem_var[warp] = wvar;
   __syncthreads();
   if (warp == 0u) {
@@ -427,10 +466,10 @@ __global__ void h3_layernorm_f16_kernel(const float* __restrict__ x,
   const uint32_t warp = tid >> 5;
   const uint32_t num_warps = (blockDim.x + 31u) >> 5;
 
-  // Pass 1: stable mean reduction (FP32 accumulate + FP64 warp/block merge).
-  float sum = 0.0f;
-  for (uint32_t i = tid; i < dim; i += blockDim.x) sum += xr[i];
-  const double wsum = h3_warp_sum_f64(static_cast<double>(sum));
+  // Pass 1: stable mean reduction (double-float TwoSum at full FP32 rate + FP64 warp/block merge).
+  float s_hi = 0.0f, s_lo = 0.0f;
+  for (uint32_t i = tid; i < dim; i += blockDim.x) h3_df_add(s_hi, s_lo, xr[i]);
+  const double wsum = h3_warp_sum_f64(static_cast<double>(s_hi) + static_cast<double>(s_lo));
   if (lane == 0u) smem_sum[warp] = wsum;
   __syncthreads();
   if (warp == 0u) {
@@ -441,13 +480,13 @@ __global__ void h3_layernorm_f16_kernel(const float* __restrict__ x,
   __syncthreads();
   const float mean = s_mean;
 
-  // Pass 2: centered variance reduction (immune to E[X^2] - E[X]^2 cancellation).
-  float sum_sq = 0.0f;
+  // Pass 2: centered variance reduction (double-float TwoSum, immune to cancellation & outliers).
+  float v_hi = 0.0f, v_lo = 0.0f;
   for (uint32_t i = tid; i < dim; i += blockDim.x) {
     const float d = xr[i] - mean;
-    sum_sq = __fmaf_rn(d, d, sum_sq);
+    h3_df_add(v_hi, v_lo, __fmul_rn(d, d));
   }
-  const double wvar = h3_warp_sum_f64(static_cast<double>(sum_sq));
+  const double wvar = h3_warp_sum_f64(static_cast<double>(v_hi) + static_cast<double>(v_lo));
   if (lane == 0u) smem_var[warp] = wvar;
   __syncthreads();
   if (warp == 0u) {
@@ -771,13 +810,13 @@ __host__ __device__ __forceinline__ uint8_t iq2_parity_signs(uint32_t s7) noexce
 }
 
 // Fast M=1 IQ2_XXS GEMV: 8 warps/block (2 rows/warp = 16 rows/block), split 32-bit SMEM codebook,
-// 32 lanes = 8 groups x 4 subs = 1 full 256-weight superblock per pass (zero redundant LUT/sign work).
+// branchless IEEE-754 sign flip, 32 lanes = 1 full 256-weight superblock per pass.
+template <bool XAligned16>
 __global__ void h3_iq2xxs_gemv_m1_kernel(const BlockIQ2XXS* __restrict__ w,
                                          const float* __restrict__ x,
                                          float* __restrict__ y,
                                          uint32_t n_rows,
-                                         uint32_t k_cols,
-                                         bool x_aligned16) {
+                                         uint32_t k_cols) {
   __shared__ uint32_t s_grid_lo[256];
   __shared__ uint32_t s_grid_hi[256];
   const uint32_t tid = threadIdx.x;
@@ -801,6 +840,11 @@ __global__ void h3_iq2xxs_gemv_m1_kernel(const BlockIQ2XXS* __restrict__ w,
   const uint32_t sub = lane & 3u;
   const uint32_t x_off = lane * 8u;
 
+  auto signed_mag = [](uint32_t byte_val, uint32_t sgn_bit) -> float {
+    const float m = sm86::i2f_exact(static_cast<int>(byte_val));
+    return __uint_as_float(__float_as_uint(m) ^ (sgn_bit << 31));
+  };
+
   auto dot8_iq2 = [&](const BlockIQ2XXS& blk, float4 xv0, float4 xv1) -> float {
     const float d = f16_bits_to_f32_dev(blk.d);
     const uint16_t* qg = blk.qs + g * 4u;
@@ -811,30 +855,14 @@ __global__ void h3_iq2xxs_gemv_m1_kernel(const BlockIQ2XXS* __restrict__ w,
     const uint32_t glo = s_grid_lo[idx];
     const uint32_t ghi = s_grid_hi[idx];
     const uint32_t sgn = iq2_parity_signs(aux1 >> (7u * sub));
-    float m0 = sm86::i2f_exact(static_cast<int>(glo & 0xFFu));
-    float m1 = sm86::i2f_exact(static_cast<int>((glo >> 8) & 0xFFu));
-    float m2 = sm86::i2f_exact(static_cast<int>((glo >> 16) & 0xFFu));
-    float m3 = sm86::i2f_exact(static_cast<int>((glo >> 24) & 0xFFu));
-    float m4 = sm86::i2f_exact(static_cast<int>(ghi & 0xFFu));
-    float m5 = sm86::i2f_exact(static_cast<int>((ghi >> 8) & 0xFFu));
-    float m6 = sm86::i2f_exact(static_cast<int>((ghi >> 16) & 0xFFu));
-    float m7 = sm86::i2f_exact(static_cast<int>((ghi >> 24) & 0xFFu));
-    if (sgn & 1u) m0 = -m0;
-    if (sgn & 2u) m1 = -m1;
-    if (sgn & 4u) m2 = -m2;
-    if (sgn & 8u) m3 = -m3;
-    if (sgn & 16u) m4 = -m4;
-    if (sgn & 32u) m5 = -m5;
-    if (sgn & 64u) m6 = -m6;
-    if (sgn & 128u) m7 = -m7;
-    float dot = m0 * xv0.x;
-    dot = __fmaf_rn(m1, xv0.y, dot);
-    dot = __fmaf_rn(m2, xv0.z, dot);
-    dot = __fmaf_rn(m3, xv0.w, dot);
-    dot = __fmaf_rn(m4, xv1.x, dot);
-    dot = __fmaf_rn(m5, xv1.y, dot);
-    dot = __fmaf_rn(m6, xv1.z, dot);
-    dot = __fmaf_rn(m7, xv1.w, dot);
+    float dot = signed_mag(glo & 0xFFu, sgn & 1u) * xv0.x;
+    dot = __fmaf_rn(signed_mag((glo >> 8) & 0xFFu, (sgn >> 1) & 1u), xv0.y, dot);
+    dot = __fmaf_rn(signed_mag((glo >> 16) & 0xFFu, (sgn >> 2) & 1u), xv0.z, dot);
+    dot = __fmaf_rn(signed_mag((glo >> 24) & 0xFFu, (sgn >> 3) & 1u), xv0.w, dot);
+    dot = __fmaf_rn(signed_mag(ghi & 0xFFu, (sgn >> 4) & 1u), xv1.x, dot);
+    dot = __fmaf_rn(signed_mag((ghi >> 8) & 0xFFu, (sgn >> 5) & 1u), xv1.y, dot);
+    dot = __fmaf_rn(signed_mag((ghi >> 16) & 0xFFu, (sgn >> 6) & 1u), xv1.z, dot);
+    dot = __fmaf_rn(signed_mag((ghi >> 24) & 0xFFu, (sgn >> 7) & 1u), xv1.w, dot);
     return db * dot;
   };
 
@@ -843,9 +871,9 @@ __global__ void h3_iq2xxs_gemv_m1_kernel(const BlockIQ2XXS* __restrict__ w,
   for (uint32_t b = 0; b < nb; ++b) {
     const float* xp = x + static_cast<size_t>(b) * kQkK + x_off;
     float4 xv0, xv1;
-    if (x_aligned16) {
-      xv0 = *reinterpret_cast<const float4*>(xp);
-      xv1 = *reinterpret_cast<const float4*>(xp + 4u);
+    if constexpr (XAligned16) {
+      xv0 = __ldg(reinterpret_cast<const float4*>(xp));
+      xv1 = __ldg(reinterpret_cast<const float4*>(xp + 4u));
     } else {
       xv0 = make_float4(xp[0], xp[1], xp[2], xp[3]);
       xv1 = make_float4(xp[4], xp[5], xp[6], xp[7]);
@@ -894,7 +922,7 @@ __global__ void h3_iq2xxs_gemm_kernel(const BlockIQ2XXS* __restrict__ w,
   float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockIQ2XXS& blk = wrow[b];
-    const float d = f16_bits_to_f32_dev(blk.d);
+    const float d = f16_bits_to_f32_dev(h3_load_u16_a1(reinterpret_cast<const uint8_t*>(&blk.d)));
     const uint32_t k_base = b * kQkK;
 
     for (uint32_t g = 0; g < 8u; ++g) {
@@ -926,15 +954,15 @@ __global__ void h3_iq2xxs_gemm_kernel(const BlockIQ2XXS* __restrict__ w,
   }
 }
 
-// Fast M=1 Q2_K GEMV: 4 warps/block (2 rows/warp = 8 rows/block), 16 lanes = 1 full 64B BlockQ2K::qs
-// (2 superblocks in parallel per warp pass, coalesced 32-bit scales & {d, dmin} loads).
+// Fast M=1 Q2_K GEMV: 4 warps/block (2 rows/warp = 8 rows/block -> 512 blocks at N=4096),
+// 16 lanes = 1 full 64B BlockQ2K::qs (2 superblocks in parallel per warp pass, templated
+// alignment + 32-bit packed {d, dmin} and 2x32-bit packed scales loads, zero inner branches).
+template <bool WAligned4, bool XAligned16>
 __global__ void h3_q2k_gemv_m1_kernel(const BlockQ2K* __restrict__ w,
                                       const float* __restrict__ x,
                                       float* __restrict__ y,
                                       uint32_t n_rows,
-                                      uint32_t k_cols,
-                                      bool x_aligned16,
-                                      bool w_aligned4) {
+                                      uint32_t k_cols) {
   const uint32_t warp_id = threadIdx.x >> 5;
   const uint32_t lane = threadIdx.x & 31u;
   const uint32_t row0 = (blockIdx.x * 4u + warp_id) * 2u;
@@ -956,12 +984,31 @@ __global__ void h3_q2k_gemv_m1_kernel(const BlockQ2K* __restrict__ w,
   auto dot16_q2k = [&](const BlockQ2K& blk,
                        float4 xv0, float4 xv1, float4 xv2, float4 xv3,
                        float xs0, float xs1, float xs2, float xs3) -> float {
-    const float d = f16_bits_to_f32_dev(blk.d);
-    const float dmin = f16_bits_to_f32_dev(blk.dmin);
-    const uint32_t qw = w_aligned4 ? *reinterpret_cast<const uint32_t*>(blk.qs + q_off)
-                                   : sm86::load_u32_a2(blk.qs + q_off);
-    const uint8_t* sb = blk.scales + h * 8u + sub;
-    const uint8_t sc0 = sb[0], sc1 = sb[2], sc2 = sb[4], sc3 = sb[6];
+    float d, dmin;
+    uint32_t qw;
+    uint32_t sw0, sw1;
+    if constexpr (WAligned4) {
+      static_assert(offsetof(BlockQ2K, d) % 4 == 0 && offsetof(BlockQ2K, dmin) == offsetof(BlockQ2K, d) + 2,
+                    "BlockQ2K {d, dmin} must be contiguous and 4-byte aligned for packed uint32 load");
+      const float2 dd = h3_u32_half2_to_float2(__ldg(reinterpret_cast<const uint32_t*>(&blk.d)));
+      d = dd.x;
+      dmin = dd.y;
+      qw = __ldg(reinterpret_cast<const uint32_t*>(blk.qs + q_off));
+      const uint32_t* sp = reinterpret_cast<const uint32_t*>(blk.scales + h * 8u);
+      sw0 = __ldg(sp + 0u);
+      sw1 = __ldg(sp + 1u);
+    } else {
+      d = f16_bits_to_f32_dev(blk.d);
+      dmin = f16_bits_to_f32_dev(blk.dmin);
+      qw = sm86::load_u32_a2(blk.qs + q_off);
+      sw0 = sm86::load_u32_a2(blk.scales + h * 8u);
+      sw1 = sm86::load_u32_a2(blk.scales + h * 8u + 4u);
+    }
+    const uint32_t sh_sub = sub * 8u;
+    const uint32_t sc0 = (sw0 >> sh_sub) & 0xFFu;
+    const uint32_t sc1 = (sw0 >> (16u + sh_sub)) & 0xFFu;
+    const uint32_t sc2 = (sw1 >> sh_sub) & 0xFFu;
+    const uint32_t sc3 = (sw1 >> (16u + sh_sub)) & 0xFFu;
 
     float sum_d = 0.0f;
     float sum_m = 0.0f;
@@ -1009,11 +1056,11 @@ __global__ void h3_q2k_gemv_m1_kernel(const BlockQ2K* __restrict__ w,
   for (uint32_t b = sb_off; b < nb; b += 2u) {
     const float* xb = x + static_cast<size_t>(b) * kQkK + h * 128u + l0;
     float4 xv0, xv1, xv2, xv3;
-    if (x_aligned16) {
-      xv0 = *reinterpret_cast<const float4*>(xb + 0u);
-      xv1 = *reinterpret_cast<const float4*>(xb + 32u);
-      xv2 = *reinterpret_cast<const float4*>(xb + 64u);
-      xv3 = *reinterpret_cast<const float4*>(xb + 96u);
+    if constexpr (XAligned16) {
+      xv0 = __ldg(reinterpret_cast<const float4*>(xb + 0u));
+      xv1 = __ldg(reinterpret_cast<const float4*>(xb + 32u));
+      xv2 = __ldg(reinterpret_cast<const float4*>(xb + 64u));
+      xv3 = __ldg(reinterpret_cast<const float4*>(xb + 96u));
     } else {
       xv0 = make_float4(xb[0], xb[1], xb[2], xb[3]);
       xv1 = make_float4(xb[32], xb[33], xb[34], xb[35]);
@@ -1059,8 +1106,8 @@ __global__ void h3_q2k_gemm_kernel(const BlockQ2K* __restrict__ w,
   float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockQ2K& blk = wrow[b];
-    const float d = f16_bits_to_f32_dev(blk.d);
-    const float dmin = f16_bits_to_f32_dev(blk.dmin);
+    const float d = f16_bits_to_f32_dev(h3_load_u16_a1(reinterpret_cast<const uint8_t*>(&blk.d)));
+    const float dmin = f16_bits_to_f32_dev(h3_load_u16_a1(reinterpret_cast<const uint8_t*>(&blk.dmin)));
     const uint32_t k_base = b * kQkK;
 
     for (uint32_t h = 0; h < 2u; ++h) {
@@ -1114,7 +1161,7 @@ __global__ void h3_q3k_gemm_kernel(const BlockQ3K* __restrict__ w,
   float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockQ3K& blk = wrow[b];
-    const float d = f16_bits_to_f32_dev(blk.d);
+    const float d = f16_bits_to_f32_dev(h3_load_u16_a1(reinterpret_cast<const uint8_t*>(&blk.d)));
     const uint32_t k_base = b * kQkK;
     const uint8_t hm = blk.hmask[lane];
     const uint32_t sub = lane >> 4;
@@ -1166,8 +1213,8 @@ __global__ void h3_q4k_gemm_kernel(const BlockQ4K* __restrict__ w,
   float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockQ4K& blk = wrow[b];
-    const float d = f16_bits_to_f32_dev(blk.d);
-    const float dmin = f16_bits_to_f32_dev(blk.dmin);
+    const float d = f16_bits_to_f32_dev(h3_load_u16_a1(reinterpret_cast<const uint8_t*>(&blk.d)));
+    const float dmin = f16_bits_to_f32_dev(h3_load_u16_a1(reinterpret_cast<const uint8_t*>(&blk.dmin)));
     const uint32_t k_base = b * kQkK;
 
     for (uint32_t g = 0; g < 8u; ++g) {
@@ -1619,8 +1666,9 @@ int launch_h3_rope_3d_apply_f32(const float* d_x,
 
 // ---- Ampere+ PTX MMA (m16n8k16 BF16->FP32) tiled F16 / BF16 / IQ2_XXS GEMMs ----
 // F16/BF16:
-//   M <= 64 -> BM=64,  BN=32, BK=64, 8 warps (256 threads), 24 KiB SMEM (swz8), 128 blocks at N=4096
-//   M >  64 -> BM=128, BN=64, BK=32, 8 warps (256 threads), 24 KiB SMEM (swz4), 2x W reuse
+//   M <= 64        -> BM=64,  BN=32, BK=64, 8 warps (256 threads), 24 KiB SMEM (swz8), optional Split-K=2/4
+//   64 < M <= 256  -> BM=64,  BN=64, BK=32, 4 warps (128 threads), 3-stage cp.async W for BF16
+//   M > 256        -> BM=128, BN=64, BK=32, 8 warps (256 threads), 24 KiB SMEM (swz4), 2x W reuse
 // Quantized IQ2_XXS / Q2_K / Q3_K / Q4_K (M >= 16):
 //   BM=64, BN=32, BK=32, 8 warps (256 threads), 12-14 KiB SMEM (swz4), 4 weights/thread.
 namespace {
@@ -1720,7 +1768,7 @@ __device__ __forceinline__ void h3_mma_step_bf16_k32(
 }
 #endif
 
-template <uint32_t kWarpNPairs>
+template <uint32_t kWarpNPairs, bool UseSplitK = false>
 __device__ __forceinline__ void h3_epilogue_direct(
     const float acc[2][kWarpNPairs * 2u][4],
     float* __restrict__ y,
@@ -1736,12 +1784,13 @@ __device__ __forceinline__ void h3_epilogue_direct(
   constexpr uint32_t kWarpNTiles = kWarpNPairs * 2u;
   const uint32_t gid = lane >> 2;
   const uint32_t tid_g = lane & 3u;
+  const bool apply_bias = (!UseSplitK) || (blockIdx.z == 0u);
   #pragma unroll
   for (uint32_t ni = 0u; ni < kWarpNTiles; ++ni) {
     const uint32_t c0 = row_base + wn * (kWarpNPairs * 16u) + ni * 8u + tid_g * 2u;
     const uint32_t c1 = c0 + 1u;
     float b0 = 0.0f, b1 = 0.0f;
-    if (bias_16) {
+    if (bias_16 && apply_bias) {
       if (c0 < n_rows) b0 = bias_is_bf16 ? bf16_bits_to_f32_dev(bias_16[c0]) : f16_bits_to_f32_dev(bias_16[c0]);
       if (c1 < n_rows) b1 = bias_is_bf16 ? bf16_bits_to_f32_dev(bias_16[c1]) : f16_bits_to_f32_dev(bias_16[c1]);
     }
@@ -1750,18 +1799,28 @@ __device__ __forceinline__ void h3_epilogue_direct(
       const uint32_t r0 = tok_base + wm * 32u + mi * 16u + gid;
       const uint32_t r1 = r0 + 8u;
       if (r0 < m_tokens) {
-        if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[mi][ni][0] + b0;
-        if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[mi][ni][1] + b1;
+        if constexpr (UseSplitK) {
+          if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c0], acc[mi][ni][0] + b0);
+          if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c1], acc[mi][ni][1] + b1);
+        } else {
+          if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[mi][ni][0] + b0;
+          if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[mi][ni][1] + b1;
+        }
       }
       if (r1 < m_tokens) {
-        if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[mi][ni][2] + b0;
-        if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[mi][ni][3] + b1;
+        if constexpr (UseSplitK) {
+          if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c0], acc[mi][ni][2] + b0);
+          if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c1], acc[mi][ni][3] + b1);
+        } else {
+          if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[mi][ni][2] + b0;
+          if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[mi][ni][3] + b1;
+        }
       }
     }
   }
 }
 
-template <uint32_t kBM, uint32_t kWarpNPairs, uint32_t kThreads>
+template <uint32_t kBM, uint32_t kWarpNPairs, uint32_t kThreads, bool UseSplitK = false>
 __global__ void h3_f16_gemm_tc_kernel(const uint16_t* __restrict__ w_f16,
                                       const uint16_t* __restrict__ bias_f16,
                                       const float* __restrict__ x,
@@ -1785,6 +1844,16 @@ __global__ void h3_f16_gemm_tc_kernel(const uint16_t* __restrict__ w_f16,
   const uint32_t tok_base = tile_m * kBM;
   const uint32_t row_base = tile_n * kBN;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  const uint32_t total_tiles = (k_cols + 31u) >> 5;
+  uint32_t t_start = 0u;
+  uint32_t t_end = total_tiles;
+  if constexpr (UseSplitK) {
+    const uint32_t t_per = (total_tiles + gridDim.z - 1u) / gridDim.z;
+    t_start = blockIdx.z * t_per;
+    t_end = (t_start + t_per < total_tiles) ? (t_start + t_per) : total_tiles;
+    if (t_start >= t_end) return;
+  }
 
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
@@ -1812,7 +1881,7 @@ __global__ void h3_f16_gemm_tc_kernel(const uint16_t* __restrict__ w_f16,
       if (gr < n_rows) {
         const uint16_t* wp = w_f16 + static_cast<size_t>(gr) * k_cols + gk;
         if (w_fast8 && gk + 8u <= k_cols) {
-          const uint4 raw = *reinterpret_cast<const uint4*>(wp);
+          const uint4 raw = __ldg(reinterpret_cast<const uint4*>(wp));
           const float2 f0 = h3_u32_half2_to_float2(raw.x);
           const float2 f1 = h3_u32_half2_to_float2(raw.y);
           const float2 f2 = h3_u32_half2_to_float2(raw.z);
@@ -1833,16 +1902,15 @@ __global__ void h3_f16_gemm_tc_kernel(const uint16_t* __restrict__ w_f16,
     }
   };
 
-  const uint32_t num_tiles = (k_cols + 31u) >> 5;
-  h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[0], x, tok_base, 0u, m_tokens, k_cols, tid, x_fast4);
-  load_w_tile(0u, 0u);
+  h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+  load_w_tile(0u, t_start * 32u);
   __syncthreads();
 
-  for (uint32_t t = 0u; t < num_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     h3_mma_step_bf16_k32<kBM, kWarpNPairs>(acc, s_x[cur], s_w[cur], wm, wn, lane);
-    if (t + 1u < num_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t k_next = (t + 1u) * 32u;
       h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[next], x, tok_base, k_next, m_tokens, k_cols, tid, x_fast4);
       load_w_tile(next, k_next);
@@ -1850,7 +1918,7 @@ __global__ void h3_f16_gemm_tc_kernel(const uint16_t* __restrict__ w_f16,
     }
   }
 
-  h3_epilogue_direct<kWarpNPairs>(acc, y, bias_f16, false, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
+  h3_epilogue_direct<kWarpNPairs, UseSplitK>(acc, y, bias_f16, false, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
 #else
   (void)w_f16; (void)bias_f16; (void)x; (void)y; (void)m_tokens; (void)n_rows; (void)k_cols;
   (void)x_fast4; (void)w_fast8;
@@ -1858,7 +1926,7 @@ __global__ void h3_f16_gemm_tc_kernel(const uint16_t* __restrict__ w_f16,
 #endif
 }
 
-template <bool WFastCpAsync, uint32_t kBM, uint32_t kWarpNPairs, uint32_t kThreads>
+template <bool WFastCpAsync, uint32_t kBM, uint32_t kWarpNPairs, uint32_t kThreads, bool UseSplitK = false>
 __global__ void h3_bf16_gemm_tc_kernel(const uint16_t* __restrict__ w_bf16,
                                        const uint16_t* __restrict__ bias_bf16,
                                        const float* __restrict__ x,
@@ -1873,14 +1941,25 @@ __global__ void h3_bf16_gemm_tc_kernel(const uint16_t* __restrict__ w_bf16,
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
   constexpr uint32_t kBN = kWarpNPairs * 32u;
   constexpr uint32_t kWSteps = (kBN * 4u) / kThreads;
+  constexpr uint32_t kWStages = (WFastCpAsync && kBM == 64u) ? 3u : 2u;
   __shared__ alignas(16) __nv_bfloat16 s_x[2][kBM][32];
-  __shared__ alignas(16) __nv_bfloat16 s_w[2][kBN][32];
+  __shared__ alignas(16) __nv_bfloat16 s_w[kWStages][kBN][32];
 
   uint32_t tile_m = 0u, tile_n = 0u;
   h3_swizzle_grid_m8(tile_m, tile_n);
   const uint32_t tok_base = tile_m * kBM;
   const uint32_t row_base = tile_n * kBN;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  const uint32_t total_tiles = (k_cols + 31u) >> 5;
+  uint32_t t_start = 0u;
+  uint32_t t_end = total_tiles;
+  if constexpr (UseSplitK) {
+    const uint32_t t_per = (total_tiles + gridDim.z - 1u) / gridDim.z;
+    t_start = blockIdx.z * t_per;
+    t_end = (t_start + t_per < total_tiles) ? (t_start + t_per) : total_tiles;
+    if (t_start >= t_end) return;
+  }
 
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
@@ -1930,29 +2009,62 @@ __global__ void h3_bf16_gemm_tc_kernel(const uint16_t* __restrict__ w_bf16,
     if constexpr (WFastCpAsync) sm86::cp_async_commit();
   };
 
-  const uint32_t num_tiles = (k_cols + 31u) >> 5;
-  issue_w_tile(0u, 0u);
-  h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[0], x, tok_base, 0u, m_tokens, k_cols, tid, x_fast4);
-  if constexpr (WFastCpAsync) sm86::cp_async_wait<0>();
-  __syncthreads();
-
-  for (uint32_t t = 0u; t < num_tiles; ++t) {
-    const uint32_t cur = t & 1u;
-    const uint32_t next = cur ^ 1u;
-    if constexpr (WFastCpAsync) {
-      if (t + 1u < num_tiles) issue_w_tile(next, (t + 1u) * 32u);
+  const uint32_t n_iters = t_end - t_start;
+  if constexpr (kWStages == 3u) {
+    issue_w_tile(0u, t_start * 32u);
+    if (n_iters > 1u) issue_w_tile(1u, (t_start + 1u) * 32u);
+    h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+    if (n_iters > 1u) {
+      sm86::cp_async_wait<1>();
+    } else {
+      sm86::cp_async_wait<0>();
     }
-    h3_mma_step_bf16_k32<kBM, kWarpNPairs>(acc, s_x[cur], s_w[cur], wm, wn, lane);
-    if (t + 1u < num_tiles) {
-      const uint32_t k_next = (t + 1u) * 32u;
-      if constexpr (!WFastCpAsync) issue_w_tile(next, k_next);
-      h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[next], x, tok_base, k_next, m_tokens, k_cols, tid, x_fast4);
-      if constexpr (WFastCpAsync) sm86::cp_async_wait<0>();
-      __syncthreads();
+    __syncthreads();
+    uint32_t w_cur = 0u;
+    for (uint32_t it = 0u; it < n_iters; ++it) {
+      const uint32_t x_cur = it & 1u;
+      const uint32_t x_next = x_cur ^ 1u;
+      const uint32_t w_next = (w_cur + 1u == 3u) ? 0u : (w_cur + 1u);
+      const uint32_t w_pref = (w_next + 1u == 3u) ? 0u : (w_next + 1u);
+      if (it + 2u < n_iters) {
+        issue_w_tile(w_pref, (t_start + it + 2u) * 32u);
+      }
+      h3_mma_step_bf16_k32<kBM, kWarpNPairs>(acc, s_x[x_cur], s_w[w_cur], wm, wn, lane);
+      if (it + 1u < n_iters) {
+        h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[x_next], x, tok_base, (t_start + it + 1u) * 32u, m_tokens, k_cols, tid, x_fast4);
+        if (it + 2u < n_iters) {
+          sm86::cp_async_wait<1>();
+        } else {
+          sm86::cp_async_wait<0>();
+        }
+        __syncthreads();
+      }
+      w_cur = w_next;
+    }
+  } else {
+    issue_w_tile(0u, t_start * 32u);
+    h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+    if constexpr (WFastCpAsync) sm86::cp_async_wait<0>();
+    __syncthreads();
+
+    for (uint32_t it = 0u; it < n_iters; ++it) {
+      const uint32_t cur = it & 1u;
+      const uint32_t next = cur ^ 1u;
+      if constexpr (WFastCpAsync) {
+        if (it + 1u < n_iters) issue_w_tile(next, (t_start + it + 1u) * 32u);
+      }
+      h3_mma_step_bf16_k32<kBM, kWarpNPairs>(acc, s_x[cur], s_w[cur], wm, wn, lane);
+      if (it + 1u < n_iters) {
+        const uint32_t k_next = (t_start + it + 1u) * 32u;
+        if constexpr (!WFastCpAsync) issue_w_tile(next, k_next);
+        h3_load_x_tile_bf16_k32<kBM, kThreads>(s_x[next], x, tok_base, k_next, m_tokens, k_cols, tid, x_fast4);
+        if constexpr (WFastCpAsync) sm86::cp_async_wait<0>();
+        __syncthreads();
+      }
     }
   }
 
-  h3_epilogue_direct<kWarpNPairs>(acc, y, bias_bf16, true, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
+  h3_epilogue_direct<kWarpNPairs, UseSplitK>(acc, y, bias_bf16, true, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
 #else
   (void)w_bf16; (void)bias_bf16; (void)x; (void)y; (void)m_tokens; (void)n_rows; (void)k_cols; (void)x_fast4;
   __trap();
@@ -1983,6 +2095,7 @@ __device__ __forceinline__ void h3_mma_step_bf16_8w_64x32x32(
   }
 }
 
+template <bool UseSplitK>
 __device__ __forceinline__ void h3_epilogue_8w_64x32_nobias(
     const float acc[2][4],
     float* __restrict__ y,
@@ -2002,18 +2115,30 @@ __device__ __forceinline__ void h3_epilogue_8w_64x32_nobias(
     const uint32_t c0 = row_base + wn * 16u + ni * 8u + tid_g * 2u;
     const uint32_t c1 = c0 + 1u;
     if (r0 < m_tokens) {
-      if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[ni][0];
-      if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[ni][1];
+      if constexpr (UseSplitK) {
+        if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c0], acc[ni][0]);
+        if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c1], acc[ni][1]);
+      } else {
+        if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[ni][0];
+        if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[ni][1];
+      }
     }
     if (r1 < m_tokens) {
-      if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[ni][2];
-      if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[ni][3];
+      if constexpr (UseSplitK) {
+        if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c0], acc[ni][2]);
+        if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c1], acc[ni][3]);
+      } else {
+        if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[ni][2];
+        if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[ni][3];
+      }
     }
   }
 }
 #endif
 
-// BM=64, BN=32, BK=32, 8 warps (256 threads): 1 X chunk/thread, 8 threads/row = 4 weights/thread!
+// BM=64, BN=32, BK=32, 8 warps (256 threads) + optional Split-K along superblocks:
+// 1 X chunk/thread, 8 threads/row = 4 weights/thread, Split-K saturates 82 SMs without extra X/W traffic!
+template <bool UseSplitK>
 __global__ void h3_iq2xxs_gemm_tc_kernel(const BlockIQ2XXS* __restrict__ w,
                                          const float* __restrict__ x,
                                          float* __restrict__ y,
@@ -2037,6 +2162,16 @@ __global__ void h3_iq2xxs_gemm_tc_kernel(const BlockIQ2XXS* __restrict__ w,
   const uint32_t tok_base = tile_m * 64u;
   const uint32_t row_base = tile_n * 32u;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  const uint32_t nb = k_cols / kQkK;
+  uint32_t b_start = 0u;
+  uint32_t b_end = nb;
+  if constexpr (UseSplitK) {
+    const uint32_t b_per = (nb + gridDim.z - 1u) / gridDim.z;
+    b_start = blockIdx.z * b_per;
+    b_end = (b_start + b_per < nb) ? (b_start + b_per) : nb;
+    if (b_start >= b_end) return;
+  }
   __syncthreads();
 
   const uint32_t warp_id = tid >> 5;
@@ -2046,7 +2181,6 @@ __global__ void h3_iq2xxs_gemm_tc_kernel(const BlockIQ2XXS* __restrict__ w,
 
   float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
 
-  const uint32_t nb = k_cols / kQkK;
   const uint32_t w_rn = tid >> 3;          // 0..31
   const uint32_t w_eigth = tid & 7u;       // 0..7
   const uint32_t sub = w_eigth >> 1;       // 0..3
@@ -2068,10 +2202,10 @@ __global__ void h3_iq2xxs_gemm_tc_kernel(const BlockIQ2XXS* __restrict__ w,
       float w1 = db * sm86::i2f_exact(static_cast<int>((gw >> 8) & 0xFFu));
       float w2 = db * sm86::i2f_exact(static_cast<int>((gw >> 16) & 0xFFu));
       float w3 = db * sm86::i2f_exact(static_cast<int>((gw >> 24) & 0xFFu));
-      if (sgn & 1u) w0 = -w0;
-      if (sgn & 2u) w1 = -w1;
-      if (sgn & 4u) w2 = -w2;
-      if (sgn & 8u) w3 = -w3;
+      w0 = __uint_as_float(__float_as_uint(w0) ^ ((sgn & 1u) << 31));
+      w1 = __uint_as_float(__float_as_uint(w1) ^ (((sgn >> 1) & 1u) << 31));
+      w2 = __uint_as_float(__float_as_uint(w2) ^ (((sgn >> 2) & 1u) << 31));
+      w3 = __uint_as_float(__float_as_uint(w3) ^ (((sgn >> 3) & 1u) << 31));
       packed = h3_pack4_bf16(w0, w1, w2, w3);
     } else {
       packed = make_uint2(0u, 0u);
@@ -2079,17 +2213,18 @@ __global__ void h3_iq2xxs_gemm_tc_kernel(const BlockIQ2XXS* __restrict__ w,
     *reinterpret_cast<uint2*>(&s_w[stage][w_rn][h3_swz4(w_rn, sub) * 8u + half4 * 4u]) = packed;
   };
 
-  const uint32_t total_tiles = nb * 8u;
-  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[0].d) : 0.0f;
-  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, 0u, m_tokens, k_cols, tid, x_fast4);
-  dequant_w_tile(0u, 0u, 0u, d_cur);
+  const uint32_t t_start = b_start * 8u;
+  const uint32_t t_end = b_end * 8u;
+  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[b_start].d) : 0.0f;
+  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+  dequant_w_tile(0u, b_start, 0u, d_cur);
   __syncthreads();
 
-  for (uint32_t t = 0u; t < total_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     h3_mma_step_bf16_8w_64x32x32(acc, s_x[cur], s_w[cur], wm, wn, lane);
-    if (t + 1u < total_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t tn = t + 1u;
       const uint32_t b_next = tn >> 3;
       const uint32_t g_next = tn & 7u;
@@ -2100,16 +2235,16 @@ __global__ void h3_iq2xxs_gemm_tc_kernel(const BlockIQ2XXS* __restrict__ w,
     }
   }
 
-  h3_epilogue_8w_64x32_nobias(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
+  h3_epilogue_8w_64x32_nobias<UseSplitK>(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
 #else
   (void)w; (void)x; (void)y; (void)m_tokens; (void)n_rows; (void)k_cols; (void)x_fast4;
   __trap();
 #endif
 }
 
-// Specialized high-BW M<=64 dense F16/BF16 kernels: BM=64, BN=32, BK=64, 8 warps (256 threads,
-// 4x2 warps -> 16x16 per warp = 8 acc regs/thread), 24 KiB SMEM -> 2 blocks/SM = 16 warps/SM,
-// full 128-byte coalesced cacheline W loads (1 cp.async per thread!), 128 blocks at N=4096!
+// High-BW M<=64 dense F16/BF16 kernels: BM=64, BN=32, BK=64, 8 warps (256 threads) + optional Split-K.
+// At 64x4096x4096 with Split-K=2 -> 256 blocks saturate all 82 SMs on RTX 3090 with zero extra X/W traffic!
+template <bool UseSplitK>
 __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16,
                                               const uint16_t* __restrict__ bias_f16,
                                               const float* __restrict__ x,
@@ -2129,11 +2264,21 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
   const uint32_t row_base = tile_n * 32u;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
 
+  const uint32_t total_tiles = (k_cols + 63u) >> 6;
+  uint32_t t_start = 0u;
+  uint32_t t_end = total_tiles;
+  if constexpr (UseSplitK) {
+    const uint32_t t_per = (total_tiles + gridDim.z - 1u) / gridDim.z;
+    t_start = blockIdx.z * t_per;
+    t_end = (t_start + t_per < total_tiles) ? (t_start + t_per) : total_tiles;
+    if (t_start >= t_end) return;
+  }
+
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
   const uint32_t lane = tid & 31u;
-  const uint32_t wm = warp_id >> 1;  // 0..3 -> 16 rows/warp
-  const uint32_t wn = warp_id & 1u;  // 0..1 -> 16 cols/warp
+  const uint32_t wm = warp_id >> 1;
+  const uint32_t wn = warp_id & 1u;
 
   float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
 
@@ -2149,8 +2294,8 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
       if (gt < m_tokens) {
         const float* xp = x + static_cast<size_t>(gt) * k_cols + gk;
         if (x_fast4 && gk + 8u <= k_cols) {
-          const float4 a = *reinterpret_cast<const float4*>(xp);
-          const float4 b = *reinterpret_cast<const float4*>(xp + 4u);
+          const float4 a = __ldg(reinterpret_cast<const float4*>(xp));
+          const float4 b = __ldg(reinterpret_cast<const float4*>(xp + 4u));
           packed = h3_pack8_bf16(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
         } else {
           float v[8];
@@ -2174,7 +2319,7 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
     if (gr < n_rows) {
       const uint16_t* wp = w_f16 + static_cast<size_t>(gr) * k_cols + gk;
       if (w_fast8 && gk + 8u <= k_cols) {
-        const uint4 raw = *reinterpret_cast<const uint4*>(wp);
+        const uint4 raw = __ldg(reinterpret_cast<const uint4*>(wp));
         const float2 f0 = h3_u32_half2_to_float2(raw.x);
         const float2 f1 = h3_u32_half2_to_float2(raw.y);
         const float2 f2 = h3_u32_half2_to_float2(raw.z);
@@ -2197,13 +2342,12 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
   const uint32_t b_row = wn * 16u + ((lane >> 4) * 8u) + (lane & 7u);
   const uint32_t b_c_off = (lane >> 3) & 1u;
 
-  const uint32_t num_tiles = (k_cols + 63u) >> 6;
-  load_x(0u, 0u);
-  load_w(0u, 0u);
+  load_x(0u, t_start * 64u);
+  load_w(0u, t_start * 64u);
   __syncthreads();
 
-  for (uint32_t t = 0u; t < num_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     #pragma unroll
     for (uint32_t ks = 0u; ks < 4u; ++ks) {
@@ -2214,7 +2358,7 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
       sm86::mma_bf16_m16n8k16(acc[0], ra, &rb[0], acc[0]);
       sm86::mma_bf16_m16n8k16(acc[1], ra, &rb[2], acc[1]);
     }
-    if (t + 1u < num_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t k_next = (t + 1u) * 64u;
       load_x(next, k_next);
       load_w(next, k_next);
@@ -2226,19 +2370,30 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
   const uint32_t tid_g = lane & 3u;
   const uint32_t r0 = tok_base + wm * 16u + gid;
   const uint32_t r1 = r0 + 8u;
+  const bool apply_bias = (!UseSplitK) || (blockIdx.z == 0u);
   #pragma unroll
   for (uint32_t ni = 0u; ni < 2u; ++ni) {
     const uint32_t c0 = row_base + wn * 16u + ni * 8u + tid_g * 2u;
     const uint32_t c1 = c0 + 1u;
-    const float b0 = (bias_f16 && c0 < n_rows) ? f16_bits_to_f32_dev(bias_f16[c0]) : 0.0f;
-    const float b1 = (bias_f16 && c1 < n_rows) ? f16_bits_to_f32_dev(bias_f16[c1]) : 0.0f;
+    const float b0 = (bias_f16 && apply_bias && c0 < n_rows) ? f16_bits_to_f32_dev(bias_f16[c0]) : 0.0f;
+    const float b1 = (bias_f16 && apply_bias && c1 < n_rows) ? f16_bits_to_f32_dev(bias_f16[c1]) : 0.0f;
     if (r0 < m_tokens) {
-      if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[ni][0] + b0;
-      if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[ni][1] + b1;
+      if constexpr (UseSplitK) {
+        if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c0], acc[ni][0] + b0);
+        if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c1], acc[ni][1] + b1);
+      } else {
+        if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[ni][0] + b0;
+        if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[ni][1] + b1;
+      }
     }
     if (r1 < m_tokens) {
-      if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[ni][2] + b0;
-      if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[ni][3] + b1;
+      if constexpr (UseSplitK) {
+        if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c0], acc[ni][2] + b0);
+        if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c1], acc[ni][3] + b1);
+      } else {
+        if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[ni][2] + b0;
+        if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[ni][3] + b1;
+      }
     }
   }
 #else
@@ -2248,7 +2403,7 @@ __global__ void h3_f16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_f16
 #endif
 }
 
-template <bool WFastCpAsync>
+template <bool WFastCpAsync, bool UseSplitK>
 __global__ void h3_bf16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_bf16,
                                                const uint16_t* __restrict__ bias_bf16,
                                                const float* __restrict__ x,
@@ -2266,6 +2421,16 @@ __global__ void h3_bf16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_bf
   const uint32_t tok_base = tile_m * 64u;
   const uint32_t row_base = tile_n * 32u;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  const uint32_t total_tiles = (k_cols + 63u) >> 6;
+  uint32_t t_start = 0u;
+  uint32_t t_end = total_tiles;
+  if constexpr (UseSplitK) {
+    const uint32_t t_per = (total_tiles + gridDim.z - 1u) / gridDim.z;
+    t_start = blockIdx.z * t_per;
+    t_end = (t_start + t_per < total_tiles) ? (t_start + t_per) : total_tiles;
+    if (t_start >= t_end) return;
+  }
 
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
@@ -2287,8 +2452,8 @@ __global__ void h3_bf16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_bf
       if (gt < m_tokens) {
         const float* xp = x + static_cast<size_t>(gt) * k_cols + gk;
         if (x_fast4 && gk + 8u <= k_cols) {
-          const float4 a = *reinterpret_cast<const float4*>(xp);
-          const float4 b = *reinterpret_cast<const float4*>(xp + 4u);
+          const float4 a = __ldg(reinterpret_cast<const float4*>(xp));
+          const float4 b = __ldg(reinterpret_cast<const float4*>(xp + 4u));
           packed = h3_pack8_bf16(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
         } else {
           float v[8];
@@ -2336,17 +2501,16 @@ __global__ void h3_bf16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_bf
   const uint32_t b_row = wn * 16u + ((lane >> 4) * 8u) + (lane & 7u);
   const uint32_t b_c_off = (lane >> 3) & 1u;
 
-  const uint32_t num_tiles = (k_cols + 63u) >> 6;
-  issue_w(0u, 0u);
-  load_x(0u, 0u);
+  issue_w(0u, t_start * 64u);
+  load_x(0u, t_start * 64u);
   if constexpr (WFastCpAsync) sm86::cp_async_wait<0>();
   __syncthreads();
 
-  for (uint32_t t = 0u; t < num_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     if constexpr (WFastCpAsync) {
-      if (t + 1u < num_tiles) issue_w(next, (t + 1u) * 64u);
+      if (t + 1u < t_end) issue_w(next, (t + 1u) * 64u);
     }
     #pragma unroll
     for (uint32_t ks = 0u; ks < 4u; ++ks) {
@@ -2357,7 +2521,7 @@ __global__ void h3_bf16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_bf
       sm86::mma_bf16_m16n8k16(acc[0], ra, &rb[0], acc[0]);
       sm86::mma_bf16_m16n8k16(acc[1], ra, &rb[2], acc[1]);
     }
-    if (t + 1u < num_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t k_next = (t + 1u) * 64u;
       if constexpr (!WFastCpAsync) issue_w(next, k_next);
       load_x(next, k_next);
@@ -2370,19 +2534,30 @@ __global__ void h3_bf16_gemm_tc_m64_k64_kernel(const uint16_t* __restrict__ w_bf
   const uint32_t tid_g = lane & 3u;
   const uint32_t r0 = tok_base + wm * 16u + gid;
   const uint32_t r1 = r0 + 8u;
+  const bool apply_bias = (!UseSplitK) || (blockIdx.z == 0u);
   #pragma unroll
   for (uint32_t ni = 0u; ni < 2u; ++ni) {
     const uint32_t c0 = row_base + wn * 16u + ni * 8u + tid_g * 2u;
     const uint32_t c1 = c0 + 1u;
-    const float b0 = (bias_bf16 && c0 < n_rows) ? bf16_bits_to_f32_dev(bias_bf16[c0]) : 0.0f;
-    const float b1 = (bias_bf16 && c1 < n_rows) ? bf16_bits_to_f32_dev(bias_bf16[c1]) : 0.0f;
+    const float b0 = (bias_bf16 && apply_bias && c0 < n_rows) ? bf16_bits_to_f32_dev(bias_bf16[c0]) : 0.0f;
+    const float b1 = (bias_bf16 && apply_bias && c1 < n_rows) ? bf16_bits_to_f32_dev(bias_bf16[c1]) : 0.0f;
     if (r0 < m_tokens) {
-      if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[ni][0] + b0;
-      if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[ni][1] + b1;
+      if constexpr (UseSplitK) {
+        if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c0], acc[ni][0] + b0);
+        if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c1], acc[ni][1] + b1);
+      } else {
+        if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[ni][0] + b0;
+        if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[ni][1] + b1;
+      }
     }
     if (r1 < m_tokens) {
-      if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[ni][2] + b0;
-      if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[ni][3] + b1;
+      if constexpr (UseSplitK) {
+        if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c0], acc[ni][2] + b0);
+        if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c1], acc[ni][3] + b1);
+      } else {
+        if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[ni][2] + b0;
+        if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[ni][3] + b1;
+      }
     }
   }
 #else
@@ -2402,18 +2577,43 @@ int launch_h3_f16_gemm_f32(const uint16_t* d_w_f16,
                            uint32_t k_cols,
                            void* stream) noexcept {
   if (!d_w_f16 || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u || k_cols == 0u) return -1;
+  cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
   if (m_tokens >= 16u && k_cols >= 32u) {
     const bool x_fast4 = is_aligned_16(d_x) && ((k_cols & 3u) == 0u);
     const bool w_fast8 = is_aligned_16(d_w_f16) && ((k_cols & 7u) == 0u);
-    if (m_tokens <= 64u && h3_kernel_has_sm80<h3_f16_gemm_tc_m64_k64_kernel>()) {
-      const dim3 grid(1u + (n_rows - 1u) / 32u, 1u + (m_tokens - 1u) / 64u, 1u);
-      h3_f16_gemm_tc_m64_k64_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+    if (m_tokens <= 64u) {
+      const uint32_t tiles_n32 = 1u + (n_rows - 1u) / 32u;
+      const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+      const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+      const size_t w_bytes = static_cast<size_t>(n_rows) * k_cols * sizeof(uint16_t);
+      const size_t b_bytes = d_bias_f16 ? static_cast<size_t>(n_rows) * sizeof(uint16_t) : 0u;
+      const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                            !ranges_overlap(d_y, y_bytes, d_w_f16, w_bytes) &&
+                            !ranges_overlap(d_y, y_bytes, d_bias_f16, b_bytes);
+      const uint32_t sk = (no_alias && tiles_n32 <= 160u && k_cols >= 1024u) ? 4u
+                        : ((no_alias && tiles_n32 <= 160u && k_cols >= 256u) ? 2u : 1u);
+      if (sk > 1u && h3_kernel_has_sm80<h3_f16_gemm_tc_m64_k64_kernel<true>>()) {
+        const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+        if (me != cudaSuccess) return static_cast<int>(me);
+        const dim3 grid(tiles_n32, 1u, sk);
+        h3_f16_gemm_tc_m64_k64_kernel<true><<<grid, 256u, 0, cu_s>>>(
+            d_w_f16, d_bias_f16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4, w_fast8);
+        return static_cast<int>(cudaGetLastError());
+      }
+      if (h3_kernel_has_sm80<h3_f16_gemm_tc_m64_k64_kernel<false>>()) {
+        const dim3 grid(tiles_n32, 1u, 1u);
+        h3_f16_gemm_tc_m64_k64_kernel<false><<<grid, 256u, 0, cu_s>>>(
+            d_w_f16, d_bias_f16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4, w_fast8);
+        return static_cast<int>(cudaGetLastError());
+      }
+    } else if (m_tokens <= 256u && h3_kernel_has_sm80<h3_f16_gemm_tc_kernel<64u, 2u, 128u, false>>()) {
+      const dim3 grid(1u + (n_rows - 1u) / 64u, 1u + (m_tokens - 1u) / 64u, 1u);
+      h3_f16_gemm_tc_kernel<64u, 2u, 128u, false><<<grid, 128u, 0, cu_s>>>(
           d_w_f16, d_bias_f16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4, w_fast8);
       return static_cast<int>(cudaGetLastError());
-    }
-    if (m_tokens > 64u && h3_kernel_has_sm80<h3_f16_gemm_tc_kernel<128u, 2u, 256u>>()) {
+    } else if (m_tokens > 256u && h3_kernel_has_sm80<h3_f16_gemm_tc_kernel<128u, 2u, 256u, false>>()) {
       const dim3 grid(1u + (n_rows - 1u) / 64u, 1u + (m_tokens - 1u) / 128u, 1u);
-      h3_f16_gemm_tc_kernel<128u, 2u, 256u><<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      h3_f16_gemm_tc_kernel<128u, 2u, 256u, false><<<grid, 256u, 0, cu_s>>>(
           d_w_f16, d_bias_f16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4, w_fast8);
       return static_cast<int>(cudaGetLastError());
     }
@@ -2421,7 +2621,7 @@ int launch_h3_f16_gemm_f32(const uint16_t* d_w_f16,
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
-  h3_f16_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+  h3_f16_gemm_kernel<<<grid, threads, 0, cu_s>>>(
       d_w_f16, d_bias_f16, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
 }
@@ -2435,30 +2635,70 @@ int launch_h3_bf16_gemm_f32(const uint16_t* d_w_bf16,
                             uint32_t k_cols,
                             void* stream) noexcept {
   if (!d_w_bf16 || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u || k_cols == 0u) return -1;
+  cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
   const bool w_cp_async = is_aligned_16(d_w_bf16) && ((k_cols & 7u) == 0u);
   if (m_tokens >= 16u && k_cols >= 32u) {
     const bool x_fast4 = is_aligned_16(d_x) && ((k_cols & 3u) == 0u);
     if (m_tokens <= 64u) {
-      const dim3 grid(1u + (n_rows - 1u) / 32u, 1u + (m_tokens - 1u) / 64u, 1u);
-      if (w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_m64_k64_kernel<true>>()) {
-        h3_bf16_gemm_tc_m64_k64_kernel<true><<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      const uint32_t tiles_n32 = 1u + (n_rows - 1u) / 32u;
+      const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+      const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+      const size_t w_bytes = static_cast<size_t>(n_rows) * k_cols * sizeof(uint16_t);
+      const size_t b_bytes = d_bias_bf16 ? static_cast<size_t>(n_rows) * sizeof(uint16_t) : 0u;
+      const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                            !ranges_overlap(d_y, y_bytes, d_w_bf16, w_bytes) &&
+                            !ranges_overlap(d_y, y_bytes, d_bias_bf16, b_bytes);
+      const uint32_t sk = (no_alias && tiles_n32 <= 160u && k_cols >= 1024u) ? 4u
+                        : ((no_alias && tiles_n32 <= 160u && k_cols >= 256u) ? 2u : 1u);
+      if (sk > 1u) {
+        const dim3 grid(tiles_n32, 1u, sk);
+        if (w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_m64_k64_kernel<true, true>>()) {
+          const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+          if (me != cudaSuccess) return static_cast<int>(me);
+          h3_bf16_gemm_tc_m64_k64_kernel<true, true><<<grid, 256u, 0, cu_s>>>(
+              d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
+          return static_cast<int>(cudaGetLastError());
+        }
+        if (!w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_m64_k64_kernel<false, true>>()) {
+          const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+          if (me != cudaSuccess) return static_cast<int>(me);
+          h3_bf16_gemm_tc_m64_k64_kernel<false, true><<<grid, 256u, 0, cu_s>>>(
+              d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
+          return static_cast<int>(cudaGetLastError());
+        }
+      }
+      const dim3 grid(tiles_n32, 1u, 1u);
+      if (w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_m64_k64_kernel<true, false>>()) {
+        h3_bf16_gemm_tc_m64_k64_kernel<true, false><<<grid, 256u, 0, cu_s>>>(
             d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
         return static_cast<int>(cudaGetLastError());
       }
-      if (!w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_m64_k64_kernel<false>>()) {
-        h3_bf16_gemm_tc_m64_k64_kernel<false><<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      if (!w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_m64_k64_kernel<false, false>>()) {
+        h3_bf16_gemm_tc_m64_k64_kernel<false, false><<<grid, 256u, 0, cu_s>>>(
+            d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
+        return static_cast<int>(cudaGetLastError());
+      }
+    } else if (m_tokens <= 256u) {
+      const dim3 grid(1u + (n_rows - 1u) / 64u, 1u + (m_tokens - 1u) / 64u, 1u);
+      if (w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_kernel<true, 64u, 2u, 128u, false>>()) {
+        h3_bf16_gemm_tc_kernel<true, 64u, 2u, 128u, false><<<grid, 128u, 0, cu_s>>>(
+            d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
+        return static_cast<int>(cudaGetLastError());
+      }
+      if (!w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_kernel<false, 64u, 2u, 128u, false>>()) {
+        h3_bf16_gemm_tc_kernel<false, 64u, 2u, 128u, false><<<grid, 128u, 0, cu_s>>>(
             d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
         return static_cast<int>(cudaGetLastError());
       }
     } else {
       const dim3 grid(1u + (n_rows - 1u) / 64u, 1u + (m_tokens - 1u) / 128u, 1u);
-      if (w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_kernel<true, 128u, 2u, 256u>>()) {
-        h3_bf16_gemm_tc_kernel<true, 128u, 2u, 256u><<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      if (w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_kernel<true, 128u, 2u, 256u, false>>()) {
+        h3_bf16_gemm_tc_kernel<true, 128u, 2u, 256u, false><<<grid, 256u, 0, cu_s>>>(
             d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
         return static_cast<int>(cudaGetLastError());
       }
-      if (!w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_kernel<false, 128u, 2u, 256u>>()) {
-        h3_bf16_gemm_tc_kernel<false, 128u, 2u, 256u><<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      if (!w_cp_async && h3_kernel_has_sm80<h3_bf16_gemm_tc_kernel<false, 128u, 2u, 256u, false>>()) {
+        h3_bf16_gemm_tc_kernel<false, 128u, 2u, 256u, false><<<grid, 256u, 0, cu_s>>>(
             d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols, x_fast4);
         return static_cast<int>(cudaGetLastError());
       }
@@ -2467,7 +2707,7 @@ int launch_h3_bf16_gemm_f32(const uint16_t* d_w_bf16,
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
-  h3_bf16_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+  h3_bf16_gemm_kernel<<<grid, threads, 0, cu_s>>>(
       d_w_bf16, d_bias_bf16, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
 }
@@ -2481,33 +2721,55 @@ int launch_h3_iq2xxs_gemm_f32(const BlockIQ2XXS* d_w,
                               void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
+  cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
   const bool w_a2 = is_aligned_2(d_w);
   if (m_tokens == 1u && w_a2) {
     const uint32_t rows_per_block = 16u;  // 8 warps * 2 rows/warp
     const uint32_t blocks = 1u + (n_rows - 1u) / rows_per_block;
-    h3_iq2xxs_gemv_m1_kernel<<<blocks, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
-        d_w, d_x, d_y, n_rows, k_cols, is_aligned_16(d_x));
+    if (is_aligned_16(d_x)) {
+      h3_iq2xxs_gemv_m1_kernel<true><<<blocks, 256u, 0, cu_s>>>(d_w, d_x, d_y, n_rows, k_cols);
+    } else {
+      h3_iq2xxs_gemv_m1_kernel<false><<<blocks, 256u, 0, cu_s>>>(d_w, d_x, d_y, n_rows, k_cols);
+    }
     return static_cast<int>(cudaGetLastError());
   }
-  if (m_tokens >= 16u && w_a2 && h3_kernel_has_sm80<h3_iq2xxs_gemm_tc_kernel>()) {
-    const dim3 grid(1u + (n_rows - 1u) / 32u, 1u + (m_tokens - 1u) / 64u, 1u);
-    h3_iq2xxs_gemm_tc_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
-        d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x));
-    return static_cast<int>(cudaGetLastError());
+  if (m_tokens >= 16u && w_a2) {
+    const uint32_t tiles_n = 1u + (n_rows - 1u) / 32u;
+    const uint32_t tiles_m = 1u + (m_tokens - 1u) / 64u;
+    const uint32_t nb = k_cols / kQkK;
+    const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+    const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+    const size_t w_bytes = static_cast<size_t>(n_rows) * nb * sizeof(BlockIQ2XXS);
+    const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                          !ranges_overlap(d_y, y_bytes, d_w, w_bytes);
+    const bool small_grid = static_cast<uint64_t>(tiles_n) * tiles_m <= 160ULL;
+    const uint32_t sk = (no_alias && small_grid && nb >= 8u) ? 4u
+                      : ((no_alias && small_grid && nb >= 4u) ? 2u : 1u);
+    if (sk > 1u && h3_kernel_has_sm80<h3_iq2xxs_gemm_tc_kernel<true>>()) {
+      const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+      if (me != cudaSuccess) return static_cast<int>(me);
+      const dim3 grid(tiles_n, tiles_m, sk);
+      h3_iq2xxs_gemm_tc_kernel<true><<<grid, 256u, 0, cu_s>>>(d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x));
+      return static_cast<int>(cudaGetLastError());
+    }
+    if (h3_kernel_has_sm80<h3_iq2xxs_gemm_tc_kernel<false>>()) {
+      const dim3 grid(tiles_n, tiles_m, 1u);
+      h3_iq2xxs_gemm_tc_kernel<false><<<grid, 256u, 0, cu_s>>>(d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x));
+      return static_cast<int>(cudaGetLastError());
+    }
   }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, 1u + (m_tokens - 1u) / 8u, 1u);
-  h3_iq2xxs_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+  h3_iq2xxs_gemm_kernel<<<grid, threads, 0, cu_s>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
 }
 
-// ---- Ampere+ PTX MMA (m16n8k16 BF16->FP32) tiled K-quant GEMMs (BM=64, BN=32, BK=32, 8 warps) ----
-// 256 threads: 1 X chunk/thread, 8 threads/row = 4 weights/thread (1 uint32 load -> 1 uint2 SMEM store!),
-// 12 KiB SMEM -> 3-4 blocks/SM (24-32 warps/SM), 8 acc regs/thread, 0 spills!
+// ---- Ampere+ PTX MMA (m16n8k16 BF16->FP32) tiled K-quant GEMMs (BM=64, BN=32, BK=32, 8 warps + Split-K) ----
 namespace {
 
+template <bool UseSplitK>
 __global__ void h3_q2k_gemm_tc_kernel(const BlockQ2K* __restrict__ w,
                                       const float* __restrict__ x,
                                       float* __restrict__ y,
@@ -2526,6 +2788,16 @@ __global__ void h3_q2k_gemm_tc_kernel(const BlockQ2K* __restrict__ w,
   const uint32_t row_base = tile_n * 32u;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
 
+  const uint32_t nb = k_cols / kQkK;
+  uint32_t b_start = 0u;
+  uint32_t b_end = nb;
+  if constexpr (UseSplitK) {
+    const uint32_t b_per = (nb + gridDim.z - 1u) / gridDim.z;
+    b_start = blockIdx.z * b_per;
+    b_end = (b_start + b_per < nb) ? (b_start + b_per) : nb;
+    if (b_start >= b_end) return;
+  }
+
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
   const uint32_t lane = tid & 31u;
@@ -2534,7 +2806,6 @@ __global__ void h3_q2k_gemm_tc_kernel(const BlockQ2K* __restrict__ w,
 
   float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
 
-  const uint32_t nb = k_cols / kQkK;
   const uint32_t w_rn = tid >> 3;          // 0..31
   const uint32_t w_eigth = tid & 7u;       // 0..7 -> 4 weights/thread!
   const uint32_t w_qtr = w_eigth >> 1;     // 0..3
@@ -2555,7 +2826,7 @@ __global__ void h3_q2k_gemm_tc_kernel(const BlockQ2K* __restrict__ w,
       const float ml = -dmin_cur * sm86::i2f_exact(static_cast<int>(sc_byte >> 4));
       const uint32_t shift = sh * 2u;
       const uint8_t* qp = blk.qs + h * 32u + tk0;
-      const uint32_t q0 = ((w_aligned4 ? *reinterpret_cast<const uint32_t*>(qp) : sm86::load_u32_a2(qp)) >> shift) & 0x03030303u;
+      const uint32_t q0 = ((w_aligned4 ? __ldg(reinterpret_cast<const uint32_t*>(qp)) : sm86::load_u32_a2(qp)) >> shift) & 0x03030303u;
       const float w0 = __fmaf_rn(dl, sm86::i2f_exact(static_cast<int>(q0 & 3u)), ml);
       const float w1 = __fmaf_rn(dl, sm86::i2f_exact(static_cast<int>((q0 >> 8) & 3u)), ml);
       const float w2 = __fmaf_rn(dl, sm86::i2f_exact(static_cast<int>((q0 >> 16) & 3u)), ml);
@@ -2567,18 +2838,19 @@ __global__ void h3_q2k_gemm_tc_kernel(const BlockQ2K* __restrict__ w,
     *reinterpret_cast<uint2*>(&s_w[stage][w_rn][h3_swz4(w_rn, w_qtr) * 8u + half4 * 4u]) = packed;
   };
 
-  const uint32_t total_tiles = nb * 8u;
-  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[0].d) : 0.0f;
-  float dmin_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[0].dmin) : 0.0f;
-  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, 0u, m_tokens, k_cols, tid, x_fast4);
-  dequant_w_tile(0u, 0u, 0u, d_cur, dmin_cur);
+  const uint32_t t_start = b_start * 8u;
+  const uint32_t t_end = b_end * 8u;
+  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[b_start].d) : 0.0f;
+  float dmin_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[b_start].dmin) : 0.0f;
+  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+  dequant_w_tile(0u, b_start, 0u, d_cur, dmin_cur);
   __syncthreads();
 
-  for (uint32_t t = 0u; t < total_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     h3_mma_step_bf16_8w_64x32x32(acc, s_x[cur], s_w[cur], wm, wn, lane);
-    if (t + 1u < total_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t tn = t + 1u;
       const uint32_t b_next = tn >> 3;
       const uint32_t s_next = tn & 7u;
@@ -2592,13 +2864,14 @@ __global__ void h3_q2k_gemm_tc_kernel(const BlockQ2K* __restrict__ w,
     }
   }
 
-  h3_epilogue_8w_64x32_nobias(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
+  h3_epilogue_8w_64x32_nobias<UseSplitK>(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
 #else
   (void)w; (void)x; (void)y; (void)m_tokens; (void)n_rows; (void)k_cols; (void)x_fast4; (void)w_aligned4;
   __trap();
 #endif
 }
 
+template <bool UseSplitK>
 __global__ void h3_q3k_gemm_tc_kernel(const BlockQ3K* __restrict__ w,
                                       const float* __restrict__ x,
                                       float* __restrict__ y,
@@ -2616,6 +2889,16 @@ __global__ void h3_q3k_gemm_tc_kernel(const BlockQ3K* __restrict__ w,
   const uint32_t row_base = tile_n * 32u;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
 
+  const uint32_t nb = k_cols / kQkK;
+  uint32_t b_start = 0u;
+  uint32_t b_end = nb;
+  if constexpr (UseSplitK) {
+    const uint32_t b_per = (nb + gridDim.z - 1u) / gridDim.z;
+    b_start = blockIdx.z * b_per;
+    b_end = (b_start + b_per < nb) ? (b_start + b_per) : nb;
+    if (b_start >= b_end) return;
+  }
+
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
   const uint32_t lane = tid & 31u;
@@ -2624,7 +2907,6 @@ __global__ void h3_q3k_gemm_tc_kernel(const BlockQ3K* __restrict__ w,
 
   float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
 
-  const uint32_t nb = k_cols / kQkK;
   const uint32_t w_rn = tid >> 3;
   const uint32_t w_eigth = tid & 7u;
   const uint32_t w_qtr = w_eigth >> 1;
@@ -2657,17 +2939,18 @@ __global__ void h3_q3k_gemm_tc_kernel(const BlockQ3K* __restrict__ w,
     *reinterpret_cast<uint2*>(&s_w[stage][w_rn][h3_swz4(w_rn, w_qtr) * 8u + half4 * 4u]) = packed;
   };
 
-  const uint32_t total_tiles = nb * 8u;
-  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[0].d) : 0.0f;
-  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, 0u, m_tokens, k_cols, tid, x_fast4);
-  dequant_w_tile(0u, 0u, 0u, d_cur);
+  const uint32_t t_start = b_start * 8u;
+  const uint32_t t_end = b_end * 8u;
+  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[b_start].d) : 0.0f;
+  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+  dequant_w_tile(0u, b_start, 0u, d_cur);
   __syncthreads();
 
-  for (uint32_t t = 0u; t < total_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     h3_mma_step_bf16_8w_64x32x32(acc, s_x[cur], s_w[cur], wm, wn, lane);
-    if (t + 1u < total_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t tn = t + 1u;
       const uint32_t b_next = tn >> 3;
       const uint32_t bit_next = tn & 7u;
@@ -2678,13 +2961,14 @@ __global__ void h3_q3k_gemm_tc_kernel(const BlockQ3K* __restrict__ w,
     }
   }
 
-  h3_epilogue_8w_64x32_nobias(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
+  h3_epilogue_8w_64x32_nobias<UseSplitK>(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
 #else
   (void)w; (void)x; (void)y; (void)m_tokens; (void)n_rows; (void)k_cols; (void)x_fast4;
   __trap();
 #endif
 }
 
+template <bool UseSplitK>
 __global__ void h3_q4k_gemm_tc_kernel(const BlockQ4K* __restrict__ w,
                                       const float* __restrict__ x,
                                       float* __restrict__ y,
@@ -2703,6 +2987,16 @@ __global__ void h3_q4k_gemm_tc_kernel(const BlockQ4K* __restrict__ w,
   const uint32_t row_base = tile_n * 32u;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
 
+  const uint32_t nb = k_cols / kQkK;
+  uint32_t b_start = 0u;
+  uint32_t b_end = nb;
+  if constexpr (UseSplitK) {
+    const uint32_t b_per = (nb + gridDim.z - 1u) / gridDim.z;
+    b_start = blockIdx.z * b_per;
+    b_end = (b_start + b_per < nb) ? (b_start + b_per) : nb;
+    if (b_start >= b_end) return;
+  }
+
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
   const uint32_t lane = tid & 31u;
@@ -2711,7 +3005,6 @@ __global__ void h3_q4k_gemm_tc_kernel(const BlockQ4K* __restrict__ w,
 
   float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
 
-  const uint32_t nb = k_cols / kQkK;
   const uint32_t w_rn = tid >> 3;
   const uint32_t w_eigth = tid & 7u;
   const uint32_t w_qtr = w_eigth >> 1;
@@ -2730,7 +3023,7 @@ __global__ void h3_q4k_gemm_tc_kernel(const BlockQ4K* __restrict__ w,
       const float m1 = -dmin_cur * sm86::i2f_exact(static_cast<int>(mn));
       const uint32_t shift = (g & 1u) * 4u;
       const uint8_t* qp = blk.qs + (g >> 1) * 32u + tk0;
-      const uint32_t r0 = w_aligned4 ? *reinterpret_cast<const uint32_t*>(qp) : sm86::load_u32_a2(qp);
+      const uint32_t r0 = w_aligned4 ? __ldg(reinterpret_cast<const uint32_t*>(qp)) : sm86::load_u32_a2(qp);
       const uint32_t q0 = (r0 >> shift) & 0x0F0F0F0Fu;
       const float w0 = __fmaf_rn(d1, sm86::i2f_exact(static_cast<int>(q0 & 0xFu)), m1);
       const float w1 = __fmaf_rn(d1, sm86::i2f_exact(static_cast<int>((q0 >> 8) & 0xFu)), m1);
@@ -2743,18 +3036,19 @@ __global__ void h3_q4k_gemm_tc_kernel(const BlockQ4K* __restrict__ w,
     *reinterpret_cast<uint2*>(&s_w[stage][w_rn][h3_swz4(w_rn, w_qtr) * 8u + half4 * 4u]) = packed;
   };
 
-  const uint32_t total_tiles = nb * 8u;
-  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[0].d) : 0.0f;
-  float dmin_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[0].dmin) : 0.0f;
-  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, 0u, m_tokens, k_cols, tid, x_fast4);
-  dequant_w_tile(0u, 0u, 0u, d_cur, dmin_cur);
+  const uint32_t t_start = b_start * 8u;
+  const uint32_t t_end = b_end * 8u;
+  float d_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[b_start].d) : 0.0f;
+  float dmin_cur = w_row_ptr ? f16_bits_to_f32_dev(w_row_ptr[b_start].dmin) : 0.0f;
+  h3_load_x_tile_bf16_k32<64u, 256u>(s_x[0], x, tok_base, t_start * 32u, m_tokens, k_cols, tid, x_fast4);
+  dequant_w_tile(0u, b_start, 0u, d_cur, dmin_cur);
   __syncthreads();
 
-  for (uint32_t t = 0u; t < total_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     h3_mma_step_bf16_8w_64x32x32(acc, s_x[cur], s_w[cur], wm, wn, lane);
-    if (t + 1u < total_tiles) {
+    if (t + 1u < t_end) {
       const uint32_t tn = t + 1u;
       const uint32_t b_next = tn >> 3;
       const uint32_t g_next = tn & 7u;
@@ -2768,7 +3062,7 @@ __global__ void h3_q4k_gemm_tc_kernel(const BlockQ4K* __restrict__ w,
     }
   }
 
-  h3_epilogue_8w_64x32_nobias(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
+  h3_epilogue_8w_64x32_nobias<UseSplitK>(acc, y, tok_base, row_base, m_tokens, n_rows, wm, wn, lane);
 #else
   (void)w; (void)x; (void)y; (void)m_tokens; (void)n_rows; (void)k_cols; (void)x_fast4; (void)w_aligned4;
   __trap();
@@ -2786,24 +3080,55 @@ int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
                            void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
+  cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
   const bool w_a2 = is_aligned_2(d_w);
   if (m_tokens == 1u && w_a2) {
-    const uint32_t rows_per_block = 8u;  // 4 warps * 2 rows/warp
+    const uint32_t rows_per_block = 8u;  // 4 warps * 2 rows/warp -> 512 blocks at N=4096
     const uint32_t blocks = 1u + (n_rows - 1u) / rows_per_block;
-    h3_q2k_gemv_m1_kernel<<<blocks, 128u, 0, static_cast<cudaStream_t>(stream)>>>(
-        d_w, d_x, d_y, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
+    const bool wa4 = is_aligned_4(d_w);
+    const bool xa16 = is_aligned_16(d_x);
+    if (wa4 && xa16) {
+      h3_q2k_gemv_m1_kernel<true, true><<<blocks, 128u, 0, cu_s>>>(d_w, d_x, d_y, n_rows, k_cols);
+    } else if (wa4) {
+      h3_q2k_gemv_m1_kernel<true, false><<<blocks, 128u, 0, cu_s>>>(d_w, d_x, d_y, n_rows, k_cols);
+    } else if (xa16) {
+      h3_q2k_gemv_m1_kernel<false, true><<<blocks, 128u, 0, cu_s>>>(d_w, d_x, d_y, n_rows, k_cols);
+    } else {
+      h3_q2k_gemv_m1_kernel<false, false><<<blocks, 128u, 0, cu_s>>>(d_w, d_x, d_y, n_rows, k_cols);
+    }
     return static_cast<int>(cudaGetLastError());
   }
-  if (m_tokens >= 16u && w_a2 && h3_kernel_has_sm80<h3_q2k_gemm_tc_kernel>()) {
-    const dim3 grid(1u + (n_rows - 1u) / 32u, 1u + (m_tokens - 1u) / 64u, 1u);
-    h3_q2k_gemm_tc_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
-        d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
-    return static_cast<int>(cudaGetLastError());
+  if (m_tokens >= 16u && w_a2) {
+    const uint32_t tiles_n = 1u + (n_rows - 1u) / 32u;
+    const uint32_t tiles_m = 1u + (m_tokens - 1u) / 64u;
+    const uint32_t nb = k_cols / kQkK;
+    const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+    const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+    const size_t w_bytes = static_cast<size_t>(n_rows) * nb * sizeof(BlockQ2K);
+    const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                          !ranges_overlap(d_y, y_bytes, d_w, w_bytes);
+    const bool small_grid = static_cast<uint64_t>(tiles_n) * tiles_m <= 160ULL;
+    const uint32_t sk = (no_alias && small_grid && nb >= 8u) ? 4u
+                      : ((no_alias && small_grid && nb >= 4u) ? 2u : 1u);
+    if (sk > 1u && h3_kernel_has_sm80<h3_q2k_gemm_tc_kernel<true>>()) {
+      const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+      if (me != cudaSuccess) return static_cast<int>(me);
+      const dim3 grid(tiles_n, tiles_m, sk);
+      h3_q2k_gemm_tc_kernel<true><<<grid, 256u, 0, cu_s>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
+      return static_cast<int>(cudaGetLastError());
+    }
+    if (h3_kernel_has_sm80<h3_q2k_gemm_tc_kernel<false>>()) {
+      const dim3 grid(tiles_n, tiles_m, 1u);
+      h3_q2k_gemm_tc_kernel<false><<<grid, 256u, 0, cu_s>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
+      return static_cast<int>(cudaGetLastError());
+    }
   }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, 1u + (m_tokens - 1u) / 8u, 1u);
-  h3_q2k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+  h3_q2k_gemm_kernel<<<grid, threads, 0, cu_s>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
 }
@@ -2817,16 +3142,38 @@ int launch_h3_q3k_gemm_f32(const BlockQ3K* d_w,
                            void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
-  if (m_tokens >= 16u && is_aligned_2(d_w) && h3_kernel_has_sm80<h3_q3k_gemm_tc_kernel>()) {
-    const dim3 grid(1u + (n_rows - 1u) / 32u, 1u + (m_tokens - 1u) / 64u, 1u);
-    h3_q3k_gemm_tc_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
-        d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x));
-    return static_cast<int>(cudaGetLastError());
+  cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
+  if (m_tokens >= 16u && is_aligned_2(d_w)) {
+    const uint32_t tiles_n = 1u + (n_rows - 1u) / 32u;
+    const uint32_t tiles_m = 1u + (m_tokens - 1u) / 64u;
+    const uint32_t nb = k_cols / kQkK;
+    const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+    const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+    const size_t w_bytes = static_cast<size_t>(n_rows) * nb * sizeof(BlockQ3K);
+    const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                          !ranges_overlap(d_y, y_bytes, d_w, w_bytes);
+    const bool small_grid = static_cast<uint64_t>(tiles_n) * tiles_m <= 160ULL;
+    const uint32_t sk = (no_alias && small_grid && nb >= 8u) ? 4u
+                      : ((no_alias && small_grid && nb >= 4u) ? 2u : 1u);
+    if (sk > 1u && h3_kernel_has_sm80<h3_q3k_gemm_tc_kernel<true>>()) {
+      const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+      if (me != cudaSuccess) return static_cast<int>(me);
+      const dim3 grid(tiles_n, tiles_m, sk);
+      h3_q3k_gemm_tc_kernel<true><<<grid, 256u, 0, cu_s>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x));
+      return static_cast<int>(cudaGetLastError());
+    }
+    if (h3_kernel_has_sm80<h3_q3k_gemm_tc_kernel<false>>()) {
+      const dim3 grid(tiles_n, tiles_m, 1u);
+      h3_q3k_gemm_tc_kernel<false><<<grid, 256u, 0, cu_s>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x));
+      return static_cast<int>(cudaGetLastError());
+    }
   }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, 1u + (m_tokens - 1u) / 8u, 1u);
-  h3_q3k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+  h3_q3k_gemm_kernel<<<grid, threads, 0, cu_s>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
 }
@@ -2840,16 +3187,38 @@ int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
                            void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
-  if (m_tokens >= 16u && is_aligned_2(d_w) && h3_kernel_has_sm80<h3_q4k_gemm_tc_kernel>()) {
-    const dim3 grid(1u + (n_rows - 1u) / 32u, 1u + (m_tokens - 1u) / 64u, 1u);
-    h3_q4k_gemm_tc_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
-        d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
-    return static_cast<int>(cudaGetLastError());
+  cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
+  if (m_tokens >= 16u && is_aligned_2(d_w)) {
+    const uint32_t tiles_n = 1u + (n_rows - 1u) / 32u;
+    const uint32_t tiles_m = 1u + (m_tokens - 1u) / 64u;
+    const uint32_t nb = k_cols / kQkK;
+    const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+    const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+    const size_t w_bytes = static_cast<size_t>(n_rows) * nb * sizeof(BlockQ4K);
+    const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                          !ranges_overlap(d_y, y_bytes, d_w, w_bytes);
+    const bool small_grid = static_cast<uint64_t>(tiles_n) * tiles_m <= 160ULL;
+    const uint32_t sk = (no_alias && small_grid && nb >= 8u) ? 4u
+                      : ((no_alias && small_grid && nb >= 4u) ? 2u : 1u);
+    if (sk > 1u && h3_kernel_has_sm80<h3_q4k_gemm_tc_kernel<true>>()) {
+      const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+      if (me != cudaSuccess) return static_cast<int>(me);
+      const dim3 grid(tiles_n, tiles_m, sk);
+      h3_q4k_gemm_tc_kernel<true><<<grid, 256u, 0, cu_s>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
+      return static_cast<int>(cudaGetLastError());
+    }
+    if (h3_kernel_has_sm80<h3_q4k_gemm_tc_kernel<false>>()) {
+      const dim3 grid(tiles_n, tiles_m, 1u);
+      h3_q4k_gemm_tc_kernel<false><<<grid, 256u, 0, cu_s>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, is_aligned_16(d_x), is_aligned_4(d_w));
+      return static_cast<int>(cudaGetLastError());
+    }
   }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, 1u + (m_tokens - 1u) / 8u, 1u);
-  h3_q4k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+  h3_q4k_gemm_kernel<<<grid, threads, 0, cu_s>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
 }
@@ -3278,20 +3647,17 @@ int launch_h3_vae_qkv_rope_f32(const float* d_qkv,
 
 namespace {
 
-// Ampere+ 3-term Split-TF32 Tensor Core FP32 GEMM (BM=64, BN=32 for M<=64 or BN=64 for M>64, BK=16, 4 warps).
+// Ampere+ 3-term Split-TF32 Tensor Core FP32 GEMM (BM=64, BN=32 for M<=64 with optional Split-K, or BN=64 for M>64; BK=16, 4 warps).
 // Computes a_hi*b_hi + a_hi*b_lo + a_lo*b_hi (~20-21 bit mantissa, ~1e-5 relative error vs FP64 ref).
+// Assumes finite operands (documented in h3_ops.hpp).
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
 __device__ __forceinline__ void h3_split_tf32(float v, uint32_t& hi, uint32_t& lo) {
   hi = sm86::f32_to_tf32(v);
-  const float vf_hi = __uint_as_float(hi & 0xFFFFE000u);
-  // Compute residual unconditionally (asm volatile cannot be speculated across a branch)
-  // then branchlessly zero lo if hi is Inf/NaN so Inf - Inf cannot inject NaN into lo.
-  const uint32_t lo_raw = sm86::f32_to_tf32(v - vf_hi);
-  lo = ((hi & 0x7F800000u) == 0x7F800000u) ? 0u : lo_raw;
+  lo = sm86::f32_to_tf32(v - __uint_as_float(hi & 0xFFFFE000u));
 }
 #endif
 
-template <bool FastCpAsync, uint32_t kWarpNTiles>
+template <bool FastCpAsync, uint32_t kWarpNTiles, bool UseSplitK = false>
 __global__ void h3_f32_gemm_tf32_tc_kernel(const float* __restrict__ w,
                                            const float* __restrict__ bias,
                                            const float* __restrict__ x,
@@ -3310,6 +3676,16 @@ __global__ void h3_f32_gemm_tf32_tc_kernel(const float* __restrict__ w,
   const uint32_t tok_base = tile_m * 64u;
   const uint32_t row_base = tile_n * kBN;
   if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  const uint32_t total_tiles = (k_cols + 15u) >> 4;
+  uint32_t t_start = 0u;
+  uint32_t t_end = total_tiles;
+  if constexpr (UseSplitK) {
+    const uint32_t t_per = (total_tiles + gridDim.z - 1u) / gridDim.z;
+    t_start = blockIdx.z * t_per;
+    t_end = (t_start + t_per < total_tiles) ? (t_start + t_per) : total_tiles;
+    if (t_start >= t_end) return;
+  }
 
   const uint32_t tid = threadIdx.x;
   const uint32_t warp_id = tid >> 5;
@@ -3381,18 +3757,15 @@ __global__ void h3_f32_gemm_tf32_tc_kernel(const float* __restrict__ w,
     if constexpr (FastCpAsync) sm86::cp_async_commit();
   };
 
-  const uint32_t num_tiles = (k_cols + 15u) >> 4;
-  issue_tile(0u, 0u);
+  issue_tile(0u, t_start * 16u);
   if constexpr (FastCpAsync) sm86::cp_async_wait<0>();
   __syncthreads();
 
-  for (uint32_t t = 0u; t < num_tiles; ++t) {
-    const uint32_t cur = t & 1u;
+  for (uint32_t t = t_start; t < t_end; ++t) {
+    const uint32_t cur = (t - t_start) & 1u;
     const uint32_t next = cur ^ 1u;
     if constexpr (FastCpAsync) {
-      if (t + 1u < num_tiles) {
-        issue_tile(next, (t + 1u) * 16u);
-      }
+      if (t + 1u < t_end) issue_tile(next, (t + 1u) * 16u);
     }
 
     #pragma unroll
@@ -3425,32 +3798,41 @@ __global__ void h3_f32_gemm_tf32_tc_kernel(const float* __restrict__ w,
       }
     }
 
-    if (t + 1u < num_tiles) {
-      if constexpr (!FastCpAsync) {
-        issue_tile(next, (t + 1u) * 16u);
-      }
+    if (t + 1u < t_end) {
+      if constexpr (!FastCpAsync) issue_tile(next, (t + 1u) * 16u);
       if constexpr (FastCpAsync) sm86::cp_async_wait<0>();
       __syncthreads();
     }
   }
 
+  const bool apply_bias = (!UseSplitK) || (blockIdx.z == 0u);
   #pragma unroll
   for (uint32_t ni = 0u; ni < kWarpNTiles; ++ni) {
     const uint32_t c0 = row_base + wn * (kWarpNTiles * 8u) + ni * 8u + tid_g * 2u;
     const uint32_t c1 = c0 + 1u;
-    const float b0 = (bias && c0 < n_rows) ? bias[c0] : 0.0f;
-    const float b1 = (bias && c1 < n_rows) ? bias[c1] : 0.0f;
+    const float b0 = (bias && apply_bias && c0 < n_rows) ? bias[c0] : 0.0f;
+    const float b1 = (bias && apply_bias && c1 < n_rows) ? bias[c1] : 0.0f;
     #pragma unroll
     for (uint32_t mi = 0u; mi < 2u; ++mi) {
       const uint32_t r0 = tok_base + wm * 32u + mi * 16u + gid;
       const uint32_t r1 = r0 + 8u;
       if (r0 < m_tokens) {
-        if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[mi][ni][0] + b0;
-        if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[mi][ni][1] + b1;
+        if constexpr (UseSplitK) {
+          if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c0], acc[mi][ni][0] + b0);
+          if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r0) * n_rows + c1], acc[mi][ni][1] + b1);
+        } else {
+          if (c0 < n_rows) y[static_cast<size_t>(r0) * n_rows + c0] = acc[mi][ni][0] + b0;
+          if (c1 < n_rows) y[static_cast<size_t>(r0) * n_rows + c1] = acc[mi][ni][1] + b1;
+        }
       }
       if (r1 < m_tokens) {
-        if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[mi][ni][2] + b0;
-        if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[mi][ni][3] + b1;
+        if constexpr (UseSplitK) {
+          if (c0 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c0], acc[mi][ni][2] + b0);
+          if (c1 < n_rows) atomicAdd(&y[static_cast<size_t>(r1) * n_rows + c1], acc[mi][ni][3] + b1);
+        } else {
+          if (c0 < n_rows) y[static_cast<size_t>(r1) * n_rows + c0] = acc[mi][ni][2] + b0;
+          if (c1 < n_rows) y[static_cast<size_t>(r1) * n_rows + c1] = acc[mi][ni][3] + b1;
+        }
       }
     }
   }
@@ -3547,27 +3929,53 @@ int launch_h3_f32_gemm_f32(const float* d_w,
     const uint32_t tiles_m = 1u + (m_tokens - 1u) / 64u;
     if (tiles_m <= 65535u) {
       const bool fast_cp = is_aligned_16(d_w) && is_aligned_16(d_x) && ((k_cols & 3u) == 0u);
+      cudaStream_t cu_s = static_cast<cudaStream_t>(stream);
       if (m_tokens <= 64u) {
-        const dim3 grid(1u + (n_rows - 1u) / 32u, tiles_m, 1u);
-        if (fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<true, 2u>>()) {
-          h3_f32_gemm_tf32_tc_kernel<true, 2u><<<grid, 128u, 0, static_cast<cudaStream_t>(stream)>>>(
+        const uint32_t tiles_n32 = 1u + (n_rows - 1u) / 32u;
+        const size_t y_bytes = static_cast<size_t>(m_tokens) * n_rows * sizeof(float);
+        const size_t x_bytes = static_cast<size_t>(m_tokens) * k_cols * sizeof(float);
+        const size_t w_bytes = static_cast<size_t>(n_rows) * k_cols * sizeof(float);
+        const size_t b_bytes = d_bias ? static_cast<size_t>(n_rows) * sizeof(float) : 0u;
+        const bool no_alias = !ranges_overlap(d_y, y_bytes, d_x, x_bytes) &&
+                              !ranges_overlap(d_y, y_bytes, d_w, w_bytes) &&
+                              !ranges_overlap(d_y, y_bytes, d_bias, b_bytes);
+        const uint32_t sk = (no_alias && tiles_n32 <= 160u && k_cols >= 512u) ? 4u
+                          : ((no_alias && tiles_n32 <= 160u && k_cols >= 128u) ? 2u : 1u);
+        if (sk > 1u) {
+          const dim3 grid(tiles_n32, tiles_m, sk);
+          if (fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<true, 2u, true>>()) {
+            const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+            if (me != cudaSuccess) return static_cast<int>(me);
+            h3_f32_gemm_tf32_tc_kernel<true, 2u, true><<<grid, 128u, 0, cu_s>>>(d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
+            return static_cast<int>(cudaGetLastError());
+          }
+          if (!fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<false, 2u, true>>()) {
+            const cudaError_t me = cudaMemsetAsync(d_y, 0, y_bytes, cu_s);
+            if (me != cudaSuccess) return static_cast<int>(me);
+            h3_f32_gemm_tf32_tc_kernel<false, 2u, true><<<grid, 128u, 0, cu_s>>>(d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
+            return static_cast<int>(cudaGetLastError());
+          }
+        }
+        const dim3 grid(tiles_n32, tiles_m, 1u);
+        if (fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<true, 2u, false>>()) {
+          h3_f32_gemm_tf32_tc_kernel<true, 2u, false><<<grid, 128u, 0, cu_s>>>(
               d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
           return static_cast<int>(cudaGetLastError());
         }
-        if (!fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<false, 2u>>()) {
-          h3_f32_gemm_tf32_tc_kernel<false, 2u><<<grid, 128u, 0, static_cast<cudaStream_t>(stream)>>>(
+        if (!fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<false, 2u, false>>()) {
+          h3_f32_gemm_tf32_tc_kernel<false, 2u, false><<<grid, 128u, 0, cu_s>>>(
               d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
           return static_cast<int>(cudaGetLastError());
         }
       } else {
         const dim3 grid(1u + (n_rows - 1u) / 64u, tiles_m, 1u);
-        if (fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<true, 4u>>()) {
-          h3_f32_gemm_tf32_tc_kernel<true, 4u><<<grid, 128u, 0, static_cast<cudaStream_t>(stream)>>>(
+        if (fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<true, 4u, false>>()) {
+          h3_f32_gemm_tf32_tc_kernel<true, 4u, false><<<grid, 128u, 0, cu_s>>>(
               d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
           return static_cast<int>(cudaGetLastError());
         }
-        if (!fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<false, 4u>>()) {
-          h3_f32_gemm_tf32_tc_kernel<false, 4u><<<grid, 128u, 0, static_cast<cudaStream_t>(stream)>>>(
+        if (!fast_cp && h3_kernel_has_sm80<h3_f32_gemm_tf32_tc_kernel<false, 4u, false>>()) {
+          h3_f32_gemm_tf32_tc_kernel<false, 4u, false><<<grid, 128u, 0, cu_s>>>(
               d_w, d_bias, d_x, d_y, m_tokens, n_rows, k_cols);
           return static_cast<int>(cudaGetLastError());
         }
