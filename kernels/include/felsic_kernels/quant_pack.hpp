@@ -6,46 +6,17 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "felsic_kernels/h3_ops.hpp"
+#include "felsic_kernels/klein9b_ops.hpp"
 #include "felsic_kernels/omni_kquant.hpp"
+#include "felsic_kernels/omni_quant_dispatch.hpp"
 
 namespace felsic::kernels {
 
-static constexpr uint32_t kQk32 = 32;
 static constexpr uint32_t kQk64 = 64;
 
-// Standard quantized wire layouts (little-endian, packed to exact byte widths).
+// Additional low-bit wire layouts (NVFP4, MXFP4, IQ4_NL; Q4_0/Q8_0/Q8_1/K-quants/IQ4_XS come from canonical headers above).
 #pragma pack(push, 1)
-
-struct BlockQ8_0 {
-  uint16_t d;           // FP16 scale
-  int8_t qs[32];        // 32 int8 quants
-};
-
-struct BlockQ8_1 {
-  uint16_t d;           // FP16 scale
-  uint16_t s;           // FP16 d * sum(qs)
-  int8_t qs[32];        // 32 int8 quants
-};
-
-struct BlockQ4_0 {
-  uint16_t d;           // FP16 scale
-  uint8_t qs[16];       // low nibbles = 0..15, high nibbles = 16..31 (bias -8)
-};
-
-struct BlockQ2K {
-  uint8_t scales[16];   // 4-bit scale (lo) and 4-bit min (hi) per 16 values
-  uint8_t qs[64];       // 2-bit quants (256 values)
-  uint16_t d;           // FP16 super-scale
-  uint16_t dmin;        // FP16 super-min
-};
-
-struct BlockQ5K {
-  uint16_t d;           // FP16 super-scale
-  uint16_t dmin;        // FP16 super-min
-  uint8_t scales[12];   // 8x 6-bit scale + 6-bit min
-  uint8_t qh[32];       // 5th bit of 256 quants
-  uint8_t qs[128];      // low 4 bits of 256 quants
-};
 
 struct BlockNVFP4 {
   uint8_t scales[4];    // 4x UE4M3 scales (1 per 16 values, 1/2 factor folded for doubled E2M1)
@@ -62,24 +33,11 @@ struct BlockIQ4NL {
   uint8_t qs[16];       // low nibbles = 0..15, high nibbles = 16..31 (indexed into IQ4_NL codebook)
 };
 
-struct BlockIQ4XS {
-  uint16_t d;           // FP16 super-scale
-  uint16_t scales_h;    // high 2 bits of 8x 6-bit sub-block scales
-  uint8_t scales_l[4];  // low 4 bits of 8x 6-bit sub-block scales
-  uint8_t qs[128];      // 8x16 bytes of IQ4_NL indices
-};
-
 #pragma pack(pop)
 
-static_assert(sizeof(BlockQ8_0) == 34, "BlockQ8_0 must be 34 bytes");
-static_assert(sizeof(BlockQ8_1) == 36, "BlockQ8_1 must be 36 bytes");
-static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
-static_assert(sizeof(BlockQ2K) == 84, "BlockQ2K must be 84 bytes");
-static_assert(sizeof(BlockQ5K) == 176, "BlockQ5K must be 176 bytes");
 static_assert(sizeof(BlockNVFP4) == 36, "BlockNVFP4 must be 36 bytes");
 static_assert(sizeof(BlockMXFP4) == 17, "BlockMXFP4 must be 17 bytes");
 static_assert(sizeof(BlockIQ4NL) == 18, "BlockIQ4NL must be 18 bytes");
-static_assert(sizeof(BlockIQ4XS) == 136, "BlockIQ4XS must be 136 bytes");
 
 // 16B-aligned VRAM split-repacked views (eliminates unaligned 34B/36B/176B global loads on sm_86).
 struct SplitQ8_0View {

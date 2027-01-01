@@ -545,23 +545,60 @@ int main() {
               << std::setprecision(1) << tflops_nv << " TFLOPS\n";
     if (e_nv > 2e-3f) return 1;
 
+    // Fused Per-Row/Per-Token INT8 IMMA.16832 G=K Prefill GEMM (both BN=128 and narrow BN=64 paths!)
+    {
+      std::vector<int8_t> wi8(M * K), xi8(N * K);
+      std::vector<float> sw(M), sx(N);
+      for (auto& v : wi8) v = static_cast<int8_t>(i8_dist(rng));
+      for (auto& v : xi8) v = static_cast<int8_t>(i8_dist(rng));
+      for (auto& v : sw) v = pos_dist(rng) * 0.05f;
+      for (auto& v : sx) v = pos_dist(rng) * 0.05f;
+      DevBuf<int8_t> dwi8(wi8), dxi8(xi8);
+      DevBuf<float> dsw(sw), dsx(sx);
+      std::vector<float> ref_gk(16 * M), g_gk, ref_gk64(64 * M), g_gk64;
+      gemm_int8_gk_ref(wi8.data(), sw.data(), xi8.data(), sx.data(), ref_gk.data(), M, K, 16);
+      if (launch_gemm_int8_imma_gk(dwi8.ptr, dsw.ptr, dxi8.ptr, dsx.ptr, dy.ptr, M, K, N) != 0) return 1;
+      dy.to_host(g_gk); g_gk.resize(16 * M);
+      const float e_gk128 = rel_l2_diff(g_gk, ref_gk);
+      // Narrow BN=64 path check (n_tok = 64)
+      gemm_int8_gk_ref(wi8.data(), sw.data(), xi8.data(), sx.data(), ref_gk64.data(), M, K, 64);
+      if (launch_gemm_int8_imma_gk(dwi8.ptr, dsw.ptr, dxi8.ptr, dsx.ptr, dy.ptr, M, K, 64) != 0) return 1;
+      dy.to_host(g_gk64); g_gk64.resize(64 * M);
+      const float e_gk64 = rel_l2_diff(g_gk64, ref_gk64);
+      const float ms_gk = bench_median_ms([&] {
+        launch_gemm_int8_imma_gk(dwi8.ptr, dsw.ptr, dxi8.ptr, dsx.ptr, dy.ptr, M, K, N);
+      });
+      const double tops_gk = (2.0 * M * K * N) / (ms_gk * 1e-3) / 1e12;
+      std::cout << "  [GEMM INT8 IMMA G=K 2Kx256]     rel128=" << std::scientific << std::setprecision(2) << e_gk128
+                << " rel64=" << e_gk64 << " | median=" << std::fixed << std::setprecision(4) << ms_gk
+                << " ms | " << std::setprecision(1) << tops_gk << " TOPS\n";
+      if (e_gk128 > 1e-5f || e_gk64 > 1e-5f) return 1;
+    }
+
     // Sustained Full-GPU Prefill GEMM Benchmark (4096 x 4096 x 512 -> saturates all 46 SMs!)
     {
       const uint32_t Mf = 4096, Kf = 4096, Nf = 512;
-      DevBuf<int8_t> d_wq(Mf * Kf);
+      DevBuf<int8_t> d_wq(Mf * Kf), d_xi8(Nf * Kf);
       DevBuf<uint16_t> d_wd(Mf * (Kf / 32));
       DevBuf<BlockQ8_1> d_xq(Nf * (Kf / 32));
+      DevBuf<float> d_swf(Mf), d_sxf(Nf);
       DevBuf<uint16_t> d_wbf(Mf * Kf), d_xbf(Nf * Kf);
       DevBuf<uint8_t> d_nvq(Mf * (Kf / 2)), d_nvs(Mf * (Kf / 16));
       DevBuf<float> d_yf(Nf * Mf);
       CUDA_CHECK(cudaMemset(d_wq.ptr, 1, Mf * Kf));
+      CUDA_CHECK(cudaMemset(d_xi8.ptr, 1, Nf * Kf));
       CUDA_CHECK(cudaMemset(d_wd.ptr, 0x3C, Mf * (Kf / 32) * 2));
       CUDA_CHECK(cudaMemset(d_xq.ptr, 1, Nf * (Kf / 32) * sizeof(BlockQ8_1)));
+      CUDA_CHECK(cudaMemset(d_swf.ptr, 0x3C, Mf * 4));
+      CUDA_CHECK(cudaMemset(d_sxf.ptr, 0x3C, Nf * 4));
       CUDA_CHECK(cudaMemset(d_wbf.ptr, 0x3F, Mf * Kf * 2));
       CUDA_CHECK(cudaMemset(d_xbf.ptr, 0x3F, Nf * Kf * 2));
       CUDA_CHECK(cudaMemset(d_nvq.ptr, 0x22, Mf * (Kf / 2)));
       CUDA_CHECK(cudaMemset(d_nvs.ptr, 0x38, Mf * (Kf / 16)));
 
+      const float ms_gk4k = bench_median_ms([&] {
+        launch_gemm_int8_imma_gk(d_wq.ptr, d_swf.ptr, d_xi8.ptr, d_sxf.ptr, d_yf.ptr, Mf, Kf, Nf);
+      });
       const float ms_i4k = bench_median_ms([&] {
         launch_gemm_split_q8_0_imma(d_wq.ptr, d_wd.ptr, d_xq.ptr, d_yf.ptr, Mf, Kf, Nf);
       });
@@ -572,10 +609,12 @@ int main() {
         launch_gemm_split_nvfp4_hmma(d_nvq.ptr, d_nvs.ptr, d_xbf.ptr, d_yf.ptr, Mf, Kf, Nf);
       });
       const double ops = 2.0 * Mf * Kf * Nf;
-      std::cout << "  [GEMM Full-SM 4Kx4Kx512 TC]     IMMA=" << std::fixed << std::setprecision(1)
-                << (ops / (ms_i4k * 1e-3) / 1e12) << " TOPS (" << std::setprecision(3) << ms_i4k
-                << " ms) | BF16=" << std::setprecision(1) << (ops / (ms_b4k * 1e-3) / 1e12)
-                << " TFLOPS (" << std::setprecision(3) << ms_b4k << " ms) | NVFP4="
+      std::cout << "  [GEMM Full-SM 4Kx4Kx512 TC]     INT8_GK=" << std::fixed << std::setprecision(1)
+                << (ops / (ms_gk4k * 1e-3) / 1e12) << " TOPS (" << std::setprecision(3) << ms_gk4k
+                << " ms) | SplitQ8=" << std::setprecision(1) << (ops / (ms_i4k * 1e-3) / 1e12)
+                << " TOPS (" << std::setprecision(3) << ms_i4k << " ms) | BF16="
+                << std::setprecision(1) << (ops / (ms_b4k * 1e-3) / 1e12) << " TFLOPS ("
+                << std::setprecision(3) << ms_b4k << " ms) | NVFP4="
                 << std::setprecision(1) << (ops / (ms_n4k * 1e-3) / 1e12) << " TFLOPS ("
                 << std::setprecision(3) << ms_n4k << " ms)\n";
     }
@@ -799,7 +838,7 @@ int main() {
     std::vector<float> mw = {0.6f, 0.4f, 0.7f, 0.3f, 0.55f, 0.45f, 0.8f, 0.2f};
     std::vector<float> ref_moe(Tm * Hm), g_moe;
     moe_grouped_split_q8_0_ref(h_gp.data(), h_gdp.data(), h_up.data(), h_udp.data(), h_dp.data(), h_ddp.data(),
-                               mxq.data(), midx.data(), mw.data(), ref_moe.data(), Tm, Km, Hm, Fm, 7.0f);
+                               mxq.data(), midx.data(), mw.data(), ref_moe.data(), Tm, Km, Em, Hm, Fm, 7.0f);
     DevBuf<BlockQ8_1> dmxq(mxq), dmid(Tm * Km * (Fm / 32));
     DevBuf<int32_t> dmidx(midx);
     DevBuf<float> dmw(mw), dmy(Tm * Hm);
@@ -807,7 +846,7 @@ int main() {
         const_cast<const int8_t* const*>(dgp.ptr), const_cast<const uint16_t* const*>(dgdp.ptr),
         const_cast<const int8_t* const*>(dup.ptr), const_cast<const uint16_t* const*>(dudp.ptr),
         const_cast<const int8_t* const*>(ddp.ptr), const_cast<const uint16_t* const*>(dddp.ptr),
-        dmxq.ptr, dmidx.ptr, dmw.ptr, dmid.ptr, dmy.ptr, Tm, Km, Hm, Fm, 7.0f);
+        dmxq.ptr, dmidx.ptr, dmw.ptr, dmid.ptr, dmy.ptr, Tm, Km, Em, Hm, Fm, 7.0f);
     dmy.to_host(g_moe);
     for (uint32_t e = 0; e < Em; ++e) {
       cudaFree(d_gp_h[e]); cudaFree(d_up_h[e]); cudaFree(d_dp_h[e]);
@@ -835,11 +874,11 @@ int main() {
 
     std::vector<float> ref_mla(H * dl), g_mla;
     const float sc = 1.0f / std::sqrt(static_cast<float>(dl + dr));
-    mla_decode_ref_f32(qn.data(), qr.data(), kv.data(), sinks.data(), pos.data(), ref_mla.data(), H, n_act, dl, dr, sc);
+    mla_decode_ref_f32(qn.data(), qr.data(), kv.data(), sinks.data(), pos.data(), ref_mla.data(), H, n_act, cap, dl, dr, sc);
     DevBuf<float> dqn(qn), dqr(qr), dkv(kv), dsk(sinks), dpo(H * nsp * dl), dpml(H * nsp * 2), dmo(H * dl);
     DevBuf<int32_t> dpos(pos);
     if (launch_mla_decode_splitkv_f32(dqn.ptr, dqr.ptr, dkv.ptr, dsk.ptr, dpos.ptr, dpo.ptr, dpml.ptr, dmo.ptr,
-                                      H, n_act, dl, dr, sc, nsp) != 0) return 1;
+                                      H, n_act, cap, dl, dr, sc, nsp) != 0) return 1;
     dmo.to_host(g_mla);
     const float e_mla = max_abs_diff(g_mla, ref_mla);
 
@@ -980,20 +1019,25 @@ int main() {
     do128.to_host(g_fa128);
     const float e_fa128 = max_abs_diff(g_fa128, ref_fa128);
 
-    // Sustained FlashAttn2 TC D=256 T=512 (16Q/2KV -> 256 CTAs saturating all 46 SMs!)
+    // Sustained FlashAttn2 TC D=128 & D=256 T=512 (16Q/2KV -> saturating all 46 SMs!)
     const uint32_t S512 = 512, Hq5 = 16, Hkv5 = 2, D256 = 256;
     DevBuf<uint16_t> dq5(S512 * Hq5 * D256), dk5(S512 * Hkv5 * D256), dv5(S512 * Hkv5 * D256);
     DevBuf<float> do5(S512 * Hq5 * D256);
     CUDA_CHECK(cudaMemset(dq5.ptr, 0x38, S512 * Hq5 * D256 * 2));
     CUDA_CHECK(cudaMemset(dk5.ptr, 0x38, S512 * Hkv5 * D256 * 2));
     CUDA_CHECK(cudaMemset(dv5.ptr, 0x38, S512 * Hkv5 * D256 * 2));
+    const float ms_fa128_512 = bench_median_ms([&] {
+      launch_flash_attn_gqa_f16_tc(dq5.ptr, dk5.ptr, dv5.ptr, nullptr, do5.ptr, S512, S512, 0, Hq5, Hkv5, 128u, 0);
+    });
+    const double tflops_fa128_512 = (2.0 * Hq5 * S512 * S512 * 128.0) / (ms_fa128_512 * 1e-3) / 1e12;
     const float ms_fa512 = bench_median_ms([&] {
       launch_flash_attn_gqa_f16_tc(dq5.ptr, dk5.ptr, dv5.ptr, nullptr, do5.ptr, S512, S512, 0, Hq5, Hkv5, D256, 0);
     });
     const double tflops_fa512 = (2.0 * Hq5 * S512 * S512 * D256) / (ms_fa512 * 1e-3) / 1e12;
-    std::cout << "  [Edge: Odd R=37/T=5 + FA128/512] f16q=" << f16_qdiff << " odd=" << std::scientific << std::setprecision(2)
-              << e_odd << " fa128=" << e_fa128 << " | FA256 T=512: " << std::fixed << std::setprecision(4)
-              << ms_fa512 << " ms (" << std::setprecision(1) << tflops_fa512 << " TFLOPS) -> PASS\n";
+    std::cout << "  [Edge: Odd R=37/T=5 + FA128/256] f16q=" << f16_qdiff << " odd=" << std::scientific << std::setprecision(2)
+              << e_odd << " fa128=" << e_fa128 << " | FA128: " << std::fixed << std::setprecision(4)
+              << ms_fa128_512 << " ms (" << std::setprecision(1) << tflops_fa128_512 << " TFLOPS) | FA256: "
+              << std::setprecision(4) << ms_fa512 << " ms (" << std::setprecision(1) << tflops_fa512 << " TFLOPS) -> PASS\n";
     if (f16_qdiff > 0 || e_odd > 1e-4f || e_fa128 > 2e-3f) return 1;
 
     // 7c. Reviewer Hardening Edge Cases:
@@ -1132,6 +1176,192 @@ int main() {
 
       std::cout << "  [Edge: Hardening (a-f)]         pvtc256=" << std::scientific << std::setprecision(2) << e_pv2
                 << " odd_v=" << gtok_odd[0] << " -> PASS\n";
+    }
+
+    // 7d. PR #41 Bot Review Regression Suite:
+    //  (g) Exhaustive 16-nibble (0..15) FP4 E2M1 & IQ4_NL LUT parity (verifies __byte_perm bit-3 masking!)
+    //  (h) MLA OOB positions[] (-1 and >= kv_capacity) & kv_capacity==0 launcher rejection
+    //  (i) MoE OOB expert indices[] (-1 and >= num_experts) zero-OOB safety
+    //  (j) HC4 non-multiple-of-4 (D=37) scalar fallback exact parity
+    {
+      // (g) Exhaustive 16-nibble (0..15) packed across both low & high nibbles!
+      std::vector<BlockMXFP4> wmx_all(1);
+      std::vector<BlockIQ4NL> wiq_all(1);
+      wmx_all[0].e = 127u;  // scale = 1.0
+      wiq_all[0].d = f32_to_fp16(1.0f);
+      for (int i = 0; i < 16; ++i) {
+        const uint8_t packed = static_cast<uint8_t>((i & 0x0F) | (((15 - i) & 0x0F) << 4));
+        wmx_all[0].qs[i] = packed;
+        wiq_all[0].qs[i] = packed;
+      }
+      // Distinct unit-scaled Q8_1 activations so every single nibble contributes uniquely!
+      std::vector<BlockQ8_1> x_uniq(1);
+      x_uniq[0].d = f32_to_fp16(1.0f);
+      x_uniq[0].s = f32_to_fp16(0.0f);
+      for (int i = 0; i < 32; ++i) x_uniq[0].qs[i] = static_cast<int8_t>((i % 2 == 0) ? (i + 1) : -(i + 1));
+      std::vector<float> r_mx_all(1), r_iq_all(1), g_mx_all, g_iq_all;
+      mmvq_mxfp4_q8_1_ref(wmx_all.data(), x_uniq.data(), r_mx_all.data(), 1, 32, 1);
+      mmvq_iq4_nl_q8_1_ref(wiq_all.data(), x_uniq.data(), r_iq_all.data(), 1, 32, 1);
+      DevBuf<BlockMXFP4> d_wmx_all(wmx_all);
+      DevBuf<BlockIQ4NL> d_wiq_all(wiq_all);
+      DevBuf<BlockQ8_1> d_xu(x_uniq);
+      DevBuf<float> d_yo1(1);
+      if (launch_mmvq_mxfp4_q8_1(d_wmx_all.ptr, d_xu.ptr, d_yo1.ptr, 1, 32, 1) != 0) return 1;
+      d_yo1.to_host(g_mx_all);
+      if (launch_mmvq_iq4_nl_q8_1(d_wiq_all.ptr, d_xu.ptr, d_yo1.ptr, 1, 32, 1) != 0) return 1;
+      d_yo1.to_host(g_iq_all);
+      const float e_nib = (std::max)(max_abs_diff(g_mx_all, r_mx_all), max_abs_diff(g_iq_all, r_iq_all));
+      if (e_nib > 1e-4f) return 1;
+
+      // (h) MLA OOB positions[] (-1 and >= cap) + kv_capacity==0 launcher rejection
+      const uint32_t Hm = 2, cap_m = 16, n_act_m = 4, dlm = 64, drm = 32, nspm = 2;
+      std::vector<float> mqn(Hm * dlm, 0.2f), mqr(Hm * drm, 0.2f), mkv(cap_m * (dlm + drm), 0.3f);
+      std::vector<int32_t> mpos = {-1, 3, 16, 999};  // only slot 3 is valid!
+      std::vector<float> ref_moob(Hm * dlm), g_moob;
+      mla_decode_ref_f32(mqn.data(), mqr.data(), mkv.data(), nullptr, mpos.data(), ref_moob.data(),
+                         Hm, n_act_m, cap_m, dlm, drm, 0.1f);
+      DevBuf<float> dmqn(mqn), dmqr(mqr), dmkv(mkv), dmpo(Hm * nspm * dlm), dmpml(Hm * nspm * 2), dmoob(Hm * dlm);
+      DevBuf<int32_t> dmpos(mpos);
+      if (launch_mla_decode_splitkv_f32(dmqn.ptr, dmqr.ptr, dmkv.ptr, nullptr, dmpos.ptr, dmpo.ptr, dmpml.ptr,
+                                        dmoob.ptr, Hm, n_act_m, 0u, dlm, drm, 0.1f, nspm) == 0) return 1;
+      if (launch_mla_decode_splitkv_f32(dmqn.ptr, dmqr.ptr, dmkv.ptr, nullptr, dmpos.ptr, dmpo.ptr, dmpml.ptr,
+                                        dmoob.ptr, Hm, n_act_m, cap_m, dlm, drm, 0.1f, nspm) != 0) return 1;
+      dmoob.to_host(g_moob);
+      const float e_moob = max_abs_diff(g_moob, ref_moob);
+      if (!std::isfinite(e_moob) || e_moob > 1e-5f) return 1;
+
+      // (i) MoE OOB expert indices[] (-1 and >= num_experts) zero-OOB safety
+      const uint32_t Em2 = 2, Hm2 = 64, Fm2 = 32;
+      std::vector<int8_t> wg0(Fm2 * Hm2, 1), wu0(Fm2 * Hm2, 1), wd0(Hm2 * Fm2, 1);
+      std::vector<uint16_t> wgd0(Fm2 * 2, f32_to_fp16(0.1f)), wud0(Fm2 * 2, f32_to_fp16(0.1f)), wdd0(Hm2, f32_to_fp16(0.1f));
+      DevBuf<int8_t> dwg0(wg0), dwu0(wu0), dwd0(wd0);
+      DevBuf<uint16_t> dwgd0(wgd0), dwud0(wud0), dwdd0(wdd0);
+      std::vector<int8_t*> gp2 = {dwg0.ptr, dwg0.ptr}, up2 = {dwu0.ptr, dwu0.ptr}, dp2 = {dwd0.ptr, dwd0.ptr};
+      std::vector<uint16_t*> gdp2 = {dwgd0.ptr, dwgd0.ptr}, udp2 = {dwud0.ptr, dwud0.ptr}, ddp2 = {dwdd0.ptr, dwdd0.ptr};
+      DevBuf<int8_t*> dgp2(gp2), dup2(up2), ddp2_b(dp2);
+      DevBuf<uint16_t*> dgdp2(gdp2), dudp2(udp2), dddp2(ddp2);
+      std::vector<BlockQ8_1> mxq2(2);
+      mxq2[0].d = f32_to_fp16(0.5f); mxq2[1].d = f32_to_fp16(0.5f);
+      for (int i = 0; i < 32; ++i) { mxq2[0].qs[i] = 2; mxq2[1].qs[i] = 2; }
+      std::vector<int32_t> oob_idx = {-1, 2};  // both out of [0, Em2=2)!
+      std::vector<float> oob_w = {0.5f, 0.5f};
+      DevBuf<BlockQ8_1> dmxq2(mxq2), dmid2(2);
+      DevBuf<int32_t> doob_i(oob_idx);
+      DevBuf<float> doob_w(oob_w), doob_y(Hm2);
+      if (launch_moe_grouped_split_q8_0(
+              const_cast<const int8_t* const*>(dgp2.ptr), const_cast<const uint16_t* const*>(dgdp2.ptr),
+              const_cast<const int8_t* const*>(dup2.ptr), const_cast<const uint16_t* const*>(dudp2.ptr),
+              const_cast<const int8_t* const*>(ddp2_b.ptr), const_cast<const uint16_t* const*>(dddp2.ptr),
+              dmxq2.ptr, doob_i.ptr, doob_w.ptr, dmid2.ptr, doob_y.ptr, 1u, 2u, Em2, Hm2, Fm2, 0.0f) != 0) return 1;
+      std::vector<float> g_moe_oob;
+      doob_y.to_host(g_moe_oob);
+      for (float v : g_moe_oob) if (v != 0.0f) return 1;
+
+      // (j) HC4 non-multiple-of-4 (D=37) scalar fallback exact parity
+      const uint32_t Thc2 = 3, Dhc2 = 37;
+      std::vector<float> st2(Thc2 * 4 * Dhc2), hp2(Thc2 * 4), hr2(Thc2 * 16), hpo2(Thc2 * 4), br2(Thc2 * Dhc2);
+      for (auto& v : st2) v = dist(rng);
+      for (auto& v : hp2) v = dist(rng);
+      for (auto& v : hr2) v = dist(rng);
+      for (auto& v : hpo2) v = dist(rng);
+      for (auto& v : br2) v = dist(rng);
+      std::vector<float> rpre2(Thc2 * Dhc2), rpost2(Thc2 * 4 * Dhc2), gpre2, gpost2;
+      hc4_pre_mix_ref_f32(st2.data(), hp2.data(), rpre2.data(), Thc2, Dhc2);
+      hc4_post_residual_ref_f32(st2.data(), br2.data(), hr2.data(), hpo2.data(), rpost2.data(), Thc2, Dhc2);
+      DevBuf<float> dst2(st2), dhp2(hp2), dhr2(hr2), dhpo2(hpo2), dbr2(br2), dopre2(Thc2 * Dhc2), dopost2(Thc2 * 4 * Dhc2);
+      if (launch_hc4_pre_mix_f32(dst2.ptr, dhp2.ptr, dopre2.ptr, Thc2, Dhc2) != 0) return 1;
+      if (launch_hc4_post_residual_f32(dst2.ptr, dbr2.ptr, dhr2.ptr, dhpo2.ptr, dopost2.ptr, Thc2, Dhc2) != 0) return 1;
+      dopre2.to_host(gpre2); dopost2.to_host(gpost2);
+      const float e_hc_odd = (std::max)(max_abs_diff(gpre2, rpre2), max_abs_diff(gpost2, rpost2));
+      if (e_hc_odd > 1e-5f) return 1;
+
+      std::cout << "  [Edge: Bot Regressions (g-j)]   nib16=" << std::scientific << std::setprecision(2) << e_nib
+                << " mla_oob=" << e_moob << " hc4_d37=" << e_hc_odd << " -> PASS\n";
+
+      // (k) INT8 IMMA G=K: |acc| > 2^22 (full int32 range!), odd rows=37, odd n_tok={5, 133}, cols={64, 128} + guards!
+      {
+        const uint32_t Rk = 37, Nk1 = 5, Nk2 = 133, Kbig = 512;
+        std::vector<int8_t> wk(Rk * Kbig, 127), xk(Nk2 * Kbig, 127);  // acc = 512 * 127 * 127 = 8,257,536 > 2^22!
+        std::vector<float> swk(Rk, 1e-4f), sxk(Nk2, 1e-4f);
+        DevBuf<int8_t> dwk(wk), dxk(xk);
+        DevBuf<float> dswk(swk), dsxk(sxk), dyk(Nk2 * Rk);
+        std::vector<float> ref_big(Nk2 * Rk), g_big;
+        gemm_int8_gk_ref(wk.data(), swk.data(), xk.data(), sxk.data(), ref_big.data(), Rk, Kbig, Nk2);
+        if (launch_gemm_int8_imma_gk(dwk.ptr, dswk.ptr, dxk.ptr, dsxk.ptr, dyk.ptr, Rk, Kbig, Nk2) != 0) return 1;
+        dyk.to_host(g_big);
+        const float e_big = rel_l2_diff(g_big, ref_big);
+        if (e_big > 1e-6f) return 1;
+
+        for (uint32_t Kstep : {64u, 128u}) {
+          std::vector<int8_t> ws(Rk * Kstep), xs(Nk1 * Kstep);
+          for (auto& v : ws) v = static_cast<int8_t>(i8_dist(rng));
+          for (auto& v : xs) v = static_cast<int8_t>(i8_dist(rng));
+          DevBuf<int8_t> dws(ws), dxs(xs);
+          DevBuf<float> dys(Nk1 * Rk);
+          std::vector<float> rs(Nk1 * Rk), gs;
+          gemm_int8_gk_ref(ws.data(), swk.data(), xs.data(), sxk.data(), rs.data(), Rk, Kstep, Nk1);
+          if (launch_gemm_int8_imma_gk(dws.ptr, dswk.ptr, dxs.ptr, dsxk.ptr, dys.ptr, Rk, Kstep, Nk1) != 0) return 1;
+          dys.to_host(gs);
+          if (rel_l2_diff(gs, rs) > 1e-5f) return 1;
+        }
+        // Launcher guards: null, cols % 64 != 0, unaligned ptrs
+        if (launch_gemm_int8_imma_gk(nullptr, dswk.ptr, dxk.ptr, dsxk.ptr, dyk.ptr, Rk, 64, 5) == 0) return 1;
+        if (launch_gemm_int8_imma_gk(dwk.ptr, dswk.ptr, dxk.ptr, dsxk.ptr, dyk.ptr, Rk, 96, 5) == 0) return 1;
+        if (launch_gemm_int8_imma_gk(dwk.ptr + 1, dswk.ptr, dxk.ptr, dsxk.ptr, dyk.ptr, Rk, 64, 5) == 0) return 1;
+      }
+
+      // (l) SplitQ8_0 IMMA T=5 odd rows=37 & odd nb (cols=32 -> n_tiles=1, cols=96 -> n_tiles=2 half-tail!)
+      for (uint32_t C_odd : {32u, 96u}) {
+        const uint32_t R_odd = 37, T_odd = 5, nb_odd = C_odd / 32u;
+        std::vector<int8_t> wq_o(R_odd * C_odd);
+        std::vector<uint16_t> wd_o(R_odd * nb_odd);
+        std::vector<float> xf_o(T_odd * C_odd);
+        for (auto& v : wq_o) v = static_cast<int8_t>(i8_dist(rng));
+        for (auto& v : wd_o) v = f32_to_fp16(pos_dist(rng));
+        for (auto& v : xf_o) v = dist(rng);
+        std::vector<BlockQ8_1> xq_o(T_odd * nb_odd);
+        quantize_f32_to_q8_1_ref(xf_o.data(), xq_o.data(), T_odd, C_odd);
+        std::vector<float> ref_im_o(T_odd * R_odd), g_im_o;
+        mmvq_split_q8_0_q8_1_ref(wq_o.data(), wd_o.data(), xq_o.data(), ref_im_o.data(), R_odd, C_odd, T_odd);
+        DevBuf<int8_t> dwq_o(wq_o);
+        DevBuf<uint16_t> dwd_o(wd_o);
+        DevBuf<BlockQ8_1> dxq_o(xq_o);
+        DevBuf<float> dy_o(T_odd * R_odd);
+        if (launch_mmvq_split_q8_0_imma(dwq_o.ptr, dwd_o.ptr, dxq_o.ptr, dy_o.ptr, R_odd, C_odd, T_odd) != 0) return 1;
+        dy_o.to_host(g_im_o);
+        if (rel_l2_diff(g_im_o, ref_im_o) > 1e-5f) return 1;
+      }
+
+      // (m) RadixGumbel: Pass-1 compaction (>1024 in Pass-0 bin), >1024 exact ties fallback, & top_k==0 top_p<1 fallback!
+      {
+        const uint32_t Vt = 4096;
+        // 1) > 1024 elements in same top-11-bit bin [3.5, 4.0) narrowing on Pass 1
+        std::vector<float> lg_p1(Vt);
+        for (uint32_t i = 0; i < Vt; ++i) lg_p1[i] = 3.5f + 0.499f * (static_cast<float>(i) / static_cast<float>(Vt));
+        // 2) > 1024 exact ties (forces full-vocab fallback!)
+        std::vector<float> lg_tie(Vt, 1.0f);
+        for (uint32_t i = 0; i < 1500; ++i) lg_tie[i * 2] = 5.0f;
+        DevBuf<float> dl_p1(lg_p1), dl_tie(lg_tie);
+        DevBuf<int32_t> dt_o(1);
+        std::vector<int32_t> gt_o;
+
+        const int32_t r_p1 = sample_radix_gumbel_ref_f32(lg_p1.data(), Vt, 0.8f, 32, 0.9f, 555ULL, 3ULL);
+        if (launch_sample_radix_gumbel_f32(dl_p1.ptr, Vt, 0.8f, 32, 0.9f, 555ULL, 3ULL, dt_o.ptr) != 0) return 1;
+        dt_o.to_host(gt_o);
+        if (gt_o[0] != r_p1) return 1;
+
+        const int32_t r_tie = sample_radix_gumbel_ref_f32(lg_tie.data(), Vt, 0.9f, 64, 0.85f, 777ULL, 5ULL);
+        if (launch_sample_radix_gumbel_f32(dl_tie.ptr, Vt, 0.9f, 64, 0.85f, 777ULL, 5ULL, dt_o.ptr) != 0) return 1;
+        dt_o.to_host(gt_o);
+        if (gt_o[0] != r_tie) return 1;
+
+        const int32_t r_tp = sample_radix_gumbel_ref_f32(lg_p1.data(), Vt, 0.7f, 0, 0.5f, 999ULL, 9ULL);
+        if (launch_sample_radix_gumbel_f32(dl_p1.ptr, Vt, 0.7f, 0, 0.5f, 999ULL, 9ULL, dt_o.ptr) != 0) return 1;
+        dt_o.to_host(gt_o);
+        if (gt_o[0] != r_tp) return 1;
+      }
+
+      std::cout << "  [Edge: Review Regressions (k-m)] int8_i32_gt2p22 + imma_odd_nb + radix_p1/ties/top_p -> PASS\n";
     }
   }
 

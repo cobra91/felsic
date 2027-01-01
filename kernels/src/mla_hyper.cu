@@ -34,6 +34,7 @@ __global__ void __launch_bounds__(128) mla_decode_splitkv_stage1_kernel(
     float* __restrict__ partial_ml,
     uint32_t num_heads,
     uint32_t n_active,
+    uint32_t kv_capacity,
     uint32_t d_latent,
     uint32_t d_rope,
     float scale,
@@ -71,7 +72,9 @@ __global__ void __launch_bounds__(128) mla_decode_splitkv_stage1_kernel(
   float l_val = (sp == 0u && sinks) ? 1.0f : 0.0f;
 
   for (uint32_t j = j_begin; j < j_end; ++j) {
-    const uint32_t pos = positions ? static_cast<uint32_t>(positions[j]) : j;
+    const int32_t raw_pos = positions ? positions[j] : static_cast<int32_t>(j);
+    if (raw_pos < 0 || static_cast<uint32_t>(raw_pos) >= kv_capacity) continue;
+    const uint32_t pos = static_cast<uint32_t>(raw_pos);
     const float* kv_row = kv_cache + static_cast<size_t>(pos) * kv_stride;
 
     float local_dot = 0.0f;
@@ -269,6 +272,31 @@ __global__ void __launch_bounds__(128) sparse_indexer_tc_f16_d128_kernel(
 // 3. 4-Stream Hyper-Connections (mHC / iHC) & Inkling Depth-Mix -> Q8_1
 // ---------------------------------------------------------------------------
 
+__global__ void __launch_bounds__(256) hc4_pre_mix_f32_vec4_kernel(
+    const float* __restrict__ streams,
+    const float* __restrict__ h_pre,
+    float* __restrict__ out_x,
+    uint32_t num_tokens,
+    uint32_t dim) {
+  const uint32_t tok = blockIdx.x;
+  const uint32_t d4 = blockIdx.y * 256u + threadIdx.x;
+  const uint32_t dim4 = dim >> 2;
+  if (tok >= num_tokens || d4 >= dim4) return;
+
+  const float4 hp = *reinterpret_cast<const float4*>(h_pre + static_cast<size_t>(tok) * 4u);
+  const float4* st = reinterpret_cast<const float4*>(streams + static_cast<size_t>(tok) * 4u * dim);
+  const float4 v0 = st[0u * dim4 + d4];
+  const float4 v1 = st[1u * dim4 + d4];
+  const float4 v2 = st[2u * dim4 + d4];
+  const float4 v3 = st[3u * dim4 + d4];
+  float4 out;
+  out.x = fmaf(hp.x, v0.x, fmaf(hp.y, v1.x, fmaf(hp.z, v2.x, hp.w * v3.x)));
+  out.y = fmaf(hp.x, v0.y, fmaf(hp.y, v1.y, fmaf(hp.z, v2.y, hp.w * v3.y)));
+  out.z = fmaf(hp.x, v0.z, fmaf(hp.y, v1.z, fmaf(hp.z, v2.z, hp.w * v3.z)));
+  out.w = fmaf(hp.x, v0.w, fmaf(hp.y, v1.w, fmaf(hp.z, v2.w, hp.w * v3.w)));
+  reinterpret_cast<float4*>(out_x + static_cast<size_t>(tok) * dim)[d4] = out;
+}
+
 __global__ void __launch_bounds__(256) hc4_pre_mix_f32_kernel(
     const float* __restrict__ streams,
     const float* __restrict__ h_pre,
@@ -284,6 +312,42 @@ __global__ void __launch_bounds__(256) hc4_pre_mix_f32_kernel(
   const float acc = hp[0] * st[0u * dim + d] + hp[1] * st[1u * dim + d] +
                     hp[2] * st[2u * dim + d] + hp[3] * st[3u * dim + d];
   out_x[static_cast<size_t>(tok) * dim + d] = acc;
+}
+
+__global__ void __launch_bounds__(256) hc4_post_residual_f32_vec4_kernel(
+    const float* __restrict__ streams,
+    const float* __restrict__ branch,
+    const float* __restrict__ h_res,
+    const float* __restrict__ h_post,
+    float* __restrict__ out_streams,
+    uint32_t num_tokens,
+    uint32_t dim) {
+  const uint32_t tok = blockIdx.x;
+  const uint32_t d4 = blockIdx.y * 256u + threadIdx.x;
+  const uint32_t dim4 = dim >> 2;
+  if (tok >= num_tokens || d4 >= dim4) return;
+
+  const float4* st = reinterpret_cast<const float4*>(streams + static_cast<size_t>(tok) * 4u * dim);
+  const float4 s0 = st[0u * dim4 + d4];
+  const float4 s1 = st[1u * dim4 + d4];
+  const float4 s2 = st[2u * dim4 + d4];
+  const float4 s3 = st[3u * dim4 + d4];
+  const float4 br = reinterpret_cast<const float4*>(branch + static_cast<size_t>(tok) * dim)[d4];
+  const float* hr = h_res + static_cast<size_t>(tok) * 16u;
+  const float* hp = h_post + static_cast<size_t>(tok) * 4u;
+  float4* dst = reinterpret_cast<float4*>(out_streams + static_cast<size_t>(tok) * 4u * dim);
+
+  #pragma unroll
+  for (int s = 0; s < 4; ++s) {
+    const float r0 = hr[s * 4 + 0], r1 = hr[s * 4 + 1], r2 = hr[s * 4 + 2], r3 = hr[s * 4 + 3];
+    const float ps = hp[s];
+    float4 o;
+    o.x = fmaf(r0, s0.x, fmaf(r1, s1.x, fmaf(r2, s2.x, fmaf(r3, s3.x, ps * br.x))));
+    o.y = fmaf(r0, s0.y, fmaf(r1, s1.y, fmaf(r2, s2.y, fmaf(r3, s3.y, ps * br.y))));
+    o.z = fmaf(r0, s0.z, fmaf(r1, s1.z, fmaf(r2, s2.z, fmaf(r3, s3.z, ps * br.z))));
+    o.w = fmaf(r0, s0.w, fmaf(r1, s1.w, fmaf(r2, s2.w, fmaf(r3, s3.w, ps * br.w))));
+    dst[static_cast<size_t>(s) * dim4 + d4] = o;
+  }
 }
 
 __global__ void __launch_bounds__(256) hc4_post_residual_f32_kernel(
@@ -382,10 +446,11 @@ __global__ void __launch_bounds__(128) depth_mix_q8_1_f32_kernel(
 
 void mla_decode_ref_f32(const float* q_nope, const float* q_rope, const float* kv_cache,
                         const float* sinks, const int32_t* positions, float* out,
-                        uint32_t num_heads, uint32_t n_active, uint32_t d_latent,
-                        uint32_t d_rope, float scale) noexcept {
+                        uint32_t num_heads, uint32_t n_active, uint32_t kv_capacity,
+                        uint32_t d_latent, uint32_t d_rope, float scale) noexcept {
   const uint32_t kv_stride = d_latent + d_rope;
-  std::vector<float> scores(n_active);
+  std::vector<float> scores(n_active, -FLT_MAX);
+  std::vector<uint8_t> valid(n_active, 0u);
   for (uint32_t h = 0; h < num_heads; ++h) {
     const float* qn = q_nope + static_cast<size_t>(h) * d_latent;
     const float* qr = q_rope + static_cast<size_t>(h) * d_rope;
@@ -393,7 +458,14 @@ void mla_decode_ref_f32(const float* q_nope, const float* q_rope, const float* k
 
     float max_s = sinks ? sinks[h] : -FLT_MAX;
     for (uint32_t j = 0; j < n_active; ++j) {
-      const uint32_t pos = positions ? static_cast<uint32_t>(positions[j]) : j;
+      const int32_t raw_pos = positions ? positions[j] : static_cast<int32_t>(j);
+      if (raw_pos < 0 || static_cast<uint32_t>(raw_pos) >= kv_capacity) {
+        valid[j] = 0u;
+        scores[j] = -FLT_MAX;
+        continue;
+      }
+      valid[j] = 1u;
+      const uint32_t pos = static_cast<uint32_t>(raw_pos);
       const float* kv = kv_cache + static_cast<size_t>(pos) * kv_stride;
       double dot = 0.0;
       for (uint32_t d = 0; d < d_latent; ++d) dot += static_cast<double>(qn[d]) * static_cast<double>(kv[d]);
@@ -401,8 +473,9 @@ void mla_decode_ref_f32(const float* q_nope, const float* q_rope, const float* k
       scores[j] = static_cast<float>(dot) * scale;
       max_s = (std::max)(max_s, scores[j]);
     }
-    double sum = sinks ? std::exp(static_cast<double>(sinks[h] - max_s)) : 0.0;
+    double sum = (sinks && max_s > -1e30f) ? std::exp(static_cast<double>(sinks[h] - max_s)) : 0.0;
     for (uint32_t j = 0; j < n_active; ++j) {
+      if (!valid[j] || max_s <= -1e30f) { scores[j] = 0.0f; continue; }
       scores[j] = std::exp(scores[j] - max_s);
       sum += static_cast<double>(scores[j]);
     }
@@ -410,6 +483,7 @@ void mla_decode_ref_f32(const float* q_nope, const float* q_rope, const float* k
     for (uint32_t d = 0; d < d_latent; ++d) {
       double acc = 0.0;
       for (uint32_t j = 0; j < n_active; ++j) {
+        if (!valid[j]) continue;
         const uint32_t pos = positions ? static_cast<uint32_t>(positions[j]) : j;
         acc += static_cast<double>(scores[j]) * static_cast<double>(kv_cache[static_cast<size_t>(pos) * kv_stride + d]);
       }
@@ -502,10 +576,11 @@ int launch_mla_decode_splitkv_f32(const float* d_q_nope, const float* d_q_rope,
                                   const int32_t* d_positions, float* d_partial_out,
                                   float* d_partial_ml, float* d_out,
                                   uint32_t num_heads, uint32_t n_active,
-                                  uint32_t d_latent, uint32_t d_rope,
+                                  uint32_t kv_capacity, uint32_t d_latent, uint32_t d_rope,
                                   float scale, uint32_t num_splits, void* stream) noexcept {
   if (!d_q_nope || !d_q_rope || !d_kv_cache || !d_partial_out || !d_partial_ml || !d_out ||
-      num_heads == 0 || n_active == 0 || d_latent == 0 || num_splits == 0) {
+      num_heads == 0 || n_active == 0 || kv_capacity == 0 || d_latent == 0 || num_splits == 0 ||
+      (!d_positions && n_active > kv_capacity)) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
   const size_t smem = (2u * static_cast<size_t>(d_latent) + static_cast<size_t>(d_rope) + 8u) * sizeof(float);
@@ -513,7 +588,7 @@ int launch_mla_decode_splitkv_f32(const float* d_q_nope, const float* d_q_rope,
   cudaStream_t s = static_cast<cudaStream_t>(stream);
   mla_decode_splitkv_stage1_kernel<<<dim3(num_heads, num_splits), 128, smem, s>>>(
       d_q_nope, d_q_rope, d_kv_cache, d_sinks, d_positions, d_partial_out, d_partial_ml,
-      num_heads, n_active, d_latent, d_rope, scale, num_splits);
+      num_heads, n_active, kv_capacity, d_latent, d_rope, scale, num_splits);
   cudaError_t err = cudaGetLastError();
   if (err != cudaSuccess) return static_cast<int>(err);
   mla_decode_splitkv_stage2_kernel<<<num_heads, 128, 0, s>>>(
@@ -543,6 +618,16 @@ int launch_hc4_pre_mix_f32(const float* d_streams, const float* d_h_pre, float* 
   if (!d_streams || !d_h_pre || !d_out_x || num_tokens == 0 || dim == 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const bool vec4_ok = ((dim & 3u) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_streams) & 15u) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_h_pre) & 15u) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_out_x) & 15u) == 0u);
+  if (vec4_ok) {
+    const dim3 grid(num_tokens, ((dim >> 2) + 255u) / 256u);
+    hc4_pre_mix_f32_vec4_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        d_streams, d_h_pre, d_out_x, num_tokens, dim);
+    return static_cast<int>(cudaGetLastError());
+  }
   const dim3 grid(num_tokens, (dim + 255u) / 256u);
   hc4_pre_mix_f32_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
       d_streams, d_h_pre, d_out_x, num_tokens, dim);
@@ -555,6 +640,16 @@ int launch_hc4_post_residual_f32(const float* d_streams, const float* d_branch,
                                  void* stream) noexcept {
   if (!d_streams || !d_branch || !d_h_res || !d_h_post || !d_out_streams || num_tokens == 0 || dim == 0) {
     return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const bool vec4_ok = ((dim & 3u) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_streams) & 15u) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_branch) & 15u) == 0u) &&
+                       ((reinterpret_cast<uintptr_t>(d_out_streams) & 15u) == 0u);
+  if (vec4_ok) {
+    const dim3 grid(num_tokens, ((dim >> 2) + 255u) / 256u);
+    hc4_post_residual_f32_vec4_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        d_streams, d_branch, d_h_res, d_h_post, d_out_streams, num_tokens, dim);
+    return static_cast<int>(cudaGetLastError());
   }
   const dim3 grid(num_tokens, (dim + 255u) / 256u);
   hc4_post_residual_f32_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(

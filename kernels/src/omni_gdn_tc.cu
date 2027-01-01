@@ -26,7 +26,7 @@ __device__ __forceinline__ float dev_softplus(float x) {
 //    All O(C*Dk*Dv) matrix products run on mma.sync.aligned.m16n8k8.f32.tf32!
 // ---------------------------------------------------------------------------
 
-__global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
+__global__ void __launch_bounds__(128, 2) gdn_prefill_wy_tf32_dk128_kernel(
     const float* __restrict__ q,
     const float* __restrict__ k,
     const float* __restrict__ v,
@@ -59,20 +59,26 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
   const float neg_exp_alog = -expf(a_log[vh]);
   const float dt_b = dt_bias[vh];
 
-  // Static SMEM budget (~42.0 KiB <= 48 KiB) with +1 bank-conflict-free padding and TF32 pre-rounded Q/K!
+  // Static SMEM budget (45.25 KiB <= 48 KiB -> 2 CTAs/SM on Ampere 100 KiB SMEM!).
+  // Pre-converted TF32 s_Q, s_K, s_M, s_D_tf32, s_wd_tf32 + preloaded s_V eliminate all inner cvt.tf32 & global V stalls!
   __shared__ float s_S[128][33];
   __shared__ uint32_t s_Q[16][129];
   __shared__ uint32_t s_K[16][129];
-  __shared__ float s_KS[16][33];
+  __shared__ union {
+    float ks[16][33];
+    uint32_t wd_tf32[16][33];
+  } s_ks_wd;
   __shared__ float s_QS[16][33];
+  __shared__ float s_V[16][33];
   __shared__ float s_D[16][33];
+  __shared__ uint32_t s_D_tf32[16][33];
   __shared__ float s_A[16][17];
-  __shared__ float s_M[16][17];
+  __shared__ uint32_t s_M_tf32[16][17];
   __shared__ float s_G[16];
+  __shared__ float s_expG[16];
   __shared__ float s_beta[16];
 
   float* s_global = state + static_cast<size_t>(vh) * 128u * head_v_dim;
-  // Load initial recurrent state tile S[128][32] once into SMEM.
   for (uint32_t idx = tid; idx < 128u * 32u; idx += 128u) {
     const uint32_t ik = idx >> 5;
     const uint32_t iv = idx & 31u;
@@ -87,7 +93,7 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
   for (uint32_t t0 = 0u; t0 < seq_len; t0 += 16u) {
     const uint32_t C = (t0 + 16u <= seq_len) ? 16u : (seq_len - t0);
 
-    // Step 1: Load, L2-normalize, and pre-convert Q[16][128] & K[16][128] to TF32 ONCE!
+    // Step 1: Cooperatively load Q, K (L2-norm + TF32) AND preload V[16][32] into SMEM!
     for (uint32_t r = warp; r < 16u; r += 4u) {
       if (r < C) {
         const float* qp = q + static_cast<size_t>(t0 + r) * qk_stride + static_cast<size_t>(kh) * 128u;
@@ -110,16 +116,21 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
         s_K[r][lane * 4u + 1u] = f32_to_tf32(kv.y * k_inv);
         s_K[r][lane * 4u + 2u] = f32_to_tf32(kv.z * k_inv);
         s_K[r][lane * 4u + 3u] = f32_to_tf32(kv.w * k_inv);
+        const uint32_t gv = v0 + lane;
+        s_V[r][lane] = (gv < head_v_dim)
+                           ? __ldg(v + static_cast<size_t>(t0 + r) * v_stride + static_cast<size_t>(vh) * head_v_dim + gv)
+                           : 0.0f;
       } else {
         #pragma unroll
         for (uint32_t j = 0u; j < 4u; ++j) {
           s_Q[r][lane * 4u + j] = 0u;
           s_K[r][lane * 4u + j] = 0u;
         }
+        s_V[r][lane] = 0.0f;
       }
     }
 
-    // Prefix log-decay G[0..C-1] and beta[0..C-1] on warp 0.
+    // Prefix log-decay G[0..C-1], exp(G[0..C-1]), and beta[0..C-1] on warp 0.
     if (warp == 0u && lane < 16u) {
       float gv = 0.0f;
       float bv = 0.0f;
@@ -135,11 +146,12 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
         if (lane >= static_cast<uint32_t>(o)) pref += up;
       }
       s_G[lane] = pref;
+      s_expG[lane] = (lane < C) ? __expf(pref) : 0.0f;
       s_beta[lane] = bv;
     }
     __syncthreads();
 
-    // Step 2: TF32 Tensor-Core products across 4 warps (zero inner cvt.tf32!).
+    // Step 2: TF32 Tensor-Core products across 4 warps; store s_M pre-rounded in TF32!
     {
       const bool is_qk = (warp >= 2u);
       const uint32_t n_off = (warp & 1u) * 8u;
@@ -167,7 +179,8 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
       const uint32_t c0 = n_off + 2u * t, c1 = c0 + 1u;
       auto apply_store = [&](uint32_t r, uint32_t c, float val) {
         if (is_qk) {
-          s_M[r][c] = (r < C && c <= r) ? (__expf(s_G[r] - s_G[c]) * val) : 0.0f;
+          const float mv = (r < C && c <= r) ? (__expf(s_G[r] - s_G[c]) * val) : 0.0f;
+          s_M_tf32[r][c] = f32_to_tf32(mv);
         } else {
           s_A[r][c] = (r < C && c < r) ? (s_beta[r] * __expf(s_G[r] - s_G[c]) * val) : 0.0f;
         }
@@ -203,10 +216,10 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
         mma_tf32_m16n8k8(qs_acc, f_q, f_s, qs_acc);
       }
       const uint32_t c0 = vc + 2u * t, c1 = c0 + 1u;
-      s_KS[g][c0] = ks_acc[0];
-      s_KS[g][c1] = ks_acc[1];
-      s_KS[g + 8u][c0] = ks_acc[2];
-      s_KS[g + 8u][c1] = ks_acc[3];
+      s_ks_wd.ks[g][c0] = ks_acc[0];
+      s_ks_wd.ks[g][c1] = ks_acc[1];
+      s_ks_wd.ks[g + 8u][c0] = ks_acc[2];
+      s_ks_wd.ks[g + 8u][c1] = ks_acc[3];
       s_QS[g][c0] = qs_acc[0];
       s_QS[g][c1] = qs_acc[1];
       s_QS[g + 8u][c0] = qs_acc[2];
@@ -214,7 +227,8 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
     }
     __syncthreads();
 
-    // Step 4: Forward-substitution solve (I + A) * D = R in registers on warp 0 (32 lanes = 32 V-cols!).
+    // Step 4: Forward-substitution solve (I + A) * D = R in registers on warp 0 (pure SMEM s_V + s_expG!).
+    // Writes BOTH s_D (for weighted decay) and pre-rounded s_D_tf32 (zero inner cvt.tf32 in Step 5!).
     if (warp == 0u) {
       const uint32_t iv = lane;
       const uint32_t gv = v0 + iv;
@@ -222,8 +236,8 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
       #pragma unroll
       for (uint32_t r = 0u; r < 16u; ++r) {
         if (r < C && gv < head_v_dim) {
-          const float vr = v[static_cast<size_t>(t0 + r) * v_stride + static_cast<size_t>(vh) * head_v_dim + gv];
-          float rhs = s_beta[r] * (vr - __expf(s_G[r]) * s_KS[r][iv]);
+          float rhs = s_beta[r] * fmaf(-s_expG[r], s_ks_wd.ks[r][iv], s_V[r][iv]);
+          #pragma unroll
           for (uint32_t s_i = 0u; s_i < r; ++s_i) {
             rhs = fmaf(-s_A[r][s_i], d_col[s_i], rhs);
           }
@@ -232,30 +246,31 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
           d_col[r] = 0.0f;
         }
         s_D[r][iv] = d_col[r];
+        s_D_tf32[r][iv] = f32_to_tf32(d_col[r]);
       }
     }
     __syncthreads();
 
-    // Step 5: TF32 Tensor-Core Output O = exp(G) * (Q * S_0) + M * D (16 x 32, K = 16).
+    // Step 5: TF32 Tensor-Core Output O = exp(G) * (Q * S_0) + M * D (zero inner cvt.tf32!).
     {
       const uint32_t vc = warp * 8u;
       float o_acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
       #pragma unroll
       for (uint32_t kk = 0u; kk < 16u; kk += 8u) {
         uint32_t fm[4], fd[2];
-        fm[0] = f32_to_tf32(s_M[g][kk + t]);
-        fm[1] = f32_to_tf32(s_M[g + 8u][kk + t]);
-        fm[2] = f32_to_tf32(s_M[g][kk + 4u + t]);
-        fm[3] = f32_to_tf32(s_M[g + 8u][kk + 4u + t]);
+        fm[0] = s_M_tf32[g][kk + t];
+        fm[1] = s_M_tf32[g + 8u][kk + t];
+        fm[2] = s_M_tf32[g][kk + 4u + t];
+        fm[3] = s_M_tf32[g + 8u][kk + 4u + t];
 
-        fd[0] = f32_to_tf32(s_D[kk + t][vc + g]);
-        fd[1] = f32_to_tf32(s_D[kk + 4u + t][vc + g]);
+        fd[0] = s_D_tf32[kk + t][vc + g];
+        fd[1] = s_D_tf32[kk + 4u + t][vc + g];
         mma_tf32_m16n8k8(o_acc, fm, fd, o_acc);
       }
       const uint32_t r0 = g, r1 = g + 8u;
       const uint32_t c0 = vc + 2u * t, c1 = c0 + 1u;
-      const float eg0 = (r0 < C) ? __expf(s_G[r0]) : 0.0f;
-      const float eg1 = (r1 < C) ? __expf(s_G[r1]) : 0.0f;
+      const float eg0 = s_expG[r0];
+      const float eg1 = s_expG[r1];
       if (r0 < C) {
         float* op = out + static_cast<size_t>(t0 + r0) * v_stride + static_cast<size_t>(vh) * head_v_dim;
         if (v0 + c0 < head_v_dim) op[v0 + c0] = fmaf(eg0, s_QS[r0][c0], o_acc[0]);
@@ -268,18 +283,18 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
       }
     }
 
-    // Step 6: Write weighted W_D = D * exp(G[C-1] - G[s]) into dead s_KS (race-free with Step 5 reads of s_D!)
-    //   then TF32 state update: S_next = exp(G[C-1]) * S_0 + K^T * W_D
+    // Step 6: Write TF32-rounded W_D = D * exp(G[C-1] - G[s]) into s_ks_wd.wd_tf32 -> zero inner cvt.tf32!
     const float g_last = s_G[C - 1u];
-    const float decay_chunk = __expf(g_last);
+    const float decay_chunk = s_expG[C - 1u];
     for (uint32_t idx = tid; idx < 16u * 32u; idx += 128u) {
       const uint32_t r = idx >> 5;
       const uint32_t iv = idx & 31u;
-      s_KS[r][iv] = (r < C) ? (s_D[r][iv] * __expf(g_last - s_G[r])) : 0.0f;
+      const float wd_v = (r < C) ? (s_D[r][iv] * __expf(g_last - s_G[r])) : 0.0f;
+      s_ks_wd.wd_tf32[r][iv] = f32_to_tf32(wd_v);
     }
     __syncthreads();
 
-    // Each warp updates 8 V-columns across all 8 K-tiles of 16 rows (128 / 16 = 8).
+    // Each warp updates 8 V-columns across all 8 K-tiles of 16 rows (zero inner cvt.tf32!).
     {
       const uint32_t vc = warp * 8u;
       const uint32_t c0 = vc + 2u * t, c1 = c0 + 1u;
@@ -299,8 +314,8 @@ __global__ void __launch_bounds__(128) gdn_prefill_wy_tf32_dk128_kernel(
           fkt[2] = s_K[s_i + 4u + t][k0 + g];
           fkt[3] = s_K[s_i + 4u + t][k0 + g + 8u];
 
-          fdw[0] = f32_to_tf32(s_KS[s_i + t][vc + g]);
-          fdw[1] = f32_to_tf32(s_KS[s_i + 4u + t][vc + g]);
+          fdw[0] = s_ks_wd.wd_tf32[s_i + t][vc + g];
+          fdw[1] = s_ks_wd.wd_tf32[s_i + 4u + t][vc + g];
           mma_tf32_m16n8k8(acc, fkt, fdw, acc);
         }
         s_S[k0 + g][c0] = acc[0];

@@ -293,6 +293,7 @@ __global__ void __launch_bounds__(256) moe_fused_gate_up_swiglu_q8_1_kernel(
     const int32_t* __restrict__ indices,
     BlockQ8_1* __restrict__ mid_q8_1,
     uint32_t top_k,
+    uint32_t num_experts,
     uint32_t nb_h,
     uint32_t nb_ff,
     float clamp_limit) {
@@ -300,7 +301,7 @@ __global__ void __launch_bounds__(256) moe_fused_gate_up_swiglu_q8_1_kernel(
   const uint32_t ff_blk = blockIdx.y;      // 0 .. ffn_dim/32 - 1 (32 output rows -> 1 BlockQ8_1!)
   const uint32_t tok = pick / top_k;
   const int32_t expert = indices[pick];
-  if (expert < 0) return;
+  if (expert < 0 || static_cast<uint32_t>(expert) >= num_experts) return;
   const uint32_t warp = threadIdx.x >> 5;  // 0..7 (each warp handles 4 consecutive FFN rows!)
   const int lane = static_cast<int>(threadIdx.x & 31u);
 
@@ -391,6 +392,7 @@ __global__ void __launch_bounds__(128) moe_down_weighted_combine_kernel(
     float* __restrict__ out_y,
     uint32_t num_tokens,
     uint32_t top_k,
+    uint32_t num_experts,
     uint32_t hidden_dim,
     uint32_t nb_ff) {
   const uint32_t tok = blockIdx.x;
@@ -406,7 +408,7 @@ __global__ void __launch_bounds__(128) moe_down_weighted_combine_kernel(
   for (uint32_t k = 0u; k < top_k; ++k) {
     const uint32_t pick = tok * top_k + k;
     const int32_t expert = indices[pick];
-    if (expert < 0) continue;
+    if (expert < 0 || static_cast<uint32_t>(expert) >= num_experts) continue;
     const float w_pick = weights[pick];
     const int8_t* wd_q = w_down_q[expert] + static_cast<size_t>(row) * (nb_ff * 32u);
     const uint16_t* wd_d = w_down_d[expert] + static_cast<size_t>(row) * nb_ff;
@@ -504,7 +506,7 @@ void moe_grouped_split_q8_0_ref(const int8_t* const* w_gate_q, const uint16_t* c
                                 const int8_t* const* w_up_q, const uint16_t* const* w_up_d,
                                 const int8_t* const* w_down_q, const uint16_t* const* w_down_d,
                                 const BlockQ8_1* x_q8_1, const int32_t* indices, const float* weights,
-                                float* out_y, uint32_t num_tokens, uint32_t top_k,
+                                float* out_y, uint32_t num_tokens, uint32_t top_k, uint32_t num_experts,
                                 uint32_t hidden_dim, uint32_t ffn_dim, float clamp_limit) noexcept {
   const uint32_t nb_h = hidden_dim / 32u;
   std::vector<float> g(ffn_dim), u(ffn_dim), act(ffn_dim), down(hidden_dim);
@@ -515,6 +517,7 @@ void moe_grouped_split_q8_0_ref(const int8_t* const* w_gate_q, const uint16_t* c
     const BlockQ8_1* xt = x_q8_1 + static_cast<size_t>(t) * nb_h;
     for (uint32_t k = 0; k < top_k; ++k) {
       const int32_t e = indices[static_cast<size_t>(t) * top_k + k];
+      if (e < 0 || static_cast<uint32_t>(e) >= num_experts) continue;
       const float w = weights[static_cast<size_t>(t) * top_k + k];
       mmvq_split_q8_0_q8_1_ref(w_gate_q[e], w_gate_d[e], xt, g.data(), ffn_dim, hidden_dim, 1u);
       mmvq_split_q8_0_q8_1_ref(w_up_q[e], w_up_d[e], xt, u.data(), ffn_dim, hidden_dim, 1u);
@@ -582,12 +585,12 @@ int launch_moe_grouped_split_q8_0(const int8_t* const* d_w_gate_q, const uint16_
                                   const int8_t* const* d_w_down_q, const uint16_t* const* d_w_down_d,
                                   const BlockQ8_1* d_x_q8_1, const int32_t* d_indices, const float* d_weights,
                                   BlockQ8_1* d_mid_q8_1, float* d_out_y,
-                                  uint32_t num_tokens, uint32_t top_k,
+                                  uint32_t num_tokens, uint32_t top_k, uint32_t num_experts,
                                   uint32_t hidden_dim, uint32_t ffn_dim, float clamp_limit,
                                   void* stream) noexcept {
   if (!d_w_gate_q || !d_w_gate_d || !d_w_up_q || !d_w_up_d || !d_w_down_q || !d_w_down_d ||
       !d_x_q8_1 || !d_indices || !d_weights || !d_mid_q8_1 || !d_out_y ||
-      num_tokens == 0 || top_k == 0 || hidden_dim == 0 || ffn_dim == 0 ||
+      num_tokens == 0 || top_k == 0 || num_experts == 0 || hidden_dim == 0 || ffn_dim == 0 ||
       (hidden_dim % 32u) != 0 || (ffn_dim % 32u) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
@@ -597,14 +600,14 @@ int launch_moe_grouped_split_q8_0(const int8_t* const* d_w_gate_q, const uint16_
   const dim3 grid_gu(num_tokens * top_k, nb_ff);
   moe_fused_gate_up_swiglu_q8_1_kernel<<<grid_gu, 256, 0, s>>>(
       d_w_gate_q, d_w_gate_d, d_w_up_q, d_w_up_d, d_x_q8_1, d_indices, d_mid_q8_1,
-      top_k, nb_h, nb_ff, clamp_limit);
+      top_k, num_experts, nb_h, nb_ff, clamp_limit);
   cudaError_t err = cudaGetLastError();
   if (err != cudaSuccess) return static_cast<int>(err);
 
   const dim3 grid_dn(num_tokens, (hidden_dim + 3u) / 4u);
   moe_down_weighted_combine_kernel<<<grid_dn, 128, 0, s>>>(
       d_w_down_q, d_w_down_d, d_mid_q8_1, d_indices, d_weights, d_out_y,
-      num_tokens, top_k, hidden_dim, nb_ff);
+      num_tokens, top_k, num_experts, hidden_dim, nb_ff);
   return static_cast<int>(cudaGetLastError());
 }
 

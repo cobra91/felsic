@@ -253,13 +253,15 @@ __device__ __forceinline__ void fp8_e4m3_dec4_h2(uint32_t w, __half2& lo, __half
 
 // 8 E2M1 nibbles packed in one uint32 -> lo (low nibbles of bytes 0..3), hi (high nibbles).
 // Pure register __byte_perm decode (12 instructions, zero LUT memory traffic).
+// Explicit & 0x7777u masks inner selectors to copy mode (matches NVCC's modulo-8 __byte_perm contract).
 __device__ __forceinline__ void fp4_e2m1_dec8(uint32_t q, int& lo, int& hi) {
   const uint32_t m = ((q >> 1) & 0x44444444u) | 0x32103210u;
-  const uint32_t q1 = q >> 16;
+  const uint32_t q0 = q & 0x7777u;
+  const uint32_t q1 = (q >> 16) & 0x7777u;
   const uint32_t m1 = m >> 16;
   const uint32_t t0 = __byte_perm(
-      __byte_perm(0x03020100u, 0x0C080604u, q),
-      __byte_perm(0xFDFEFF00u, 0xF4F8FAFCu, q),
+      __byte_perm(0x03020100u, 0x0C080604u, q0),
+      __byte_perm(0xFDFEFF00u, 0xF4F8FAFCu, q0),
       m);
   const uint32_t t1 = __byte_perm(
       __byte_perm(0x03020100u, 0x0C080604u, q1),
@@ -272,8 +274,8 @@ __device__ __forceinline__ void fp4_e2m1_dec8(uint32_t q, int& lo, int& hi) {
 // 8 IQ4_NL nibbles packed in one uint32 -> lo (low nibbles), hi (high nibbles) as int8x4.
 __device__ __forceinline__ void iq4nl_unpack8(uint32_t w, int& lo, int& hi) {
   const uint32_t sel = 0x32103210u | ((w & 0x88888888u) >> 1);
-  const uint32_t w0 = w;
-  const uint32_t w1 = w >> 16;
+  const uint32_t w0 = w & 0x7777u;
+  const uint32_t w1 = (w >> 16) & 0x7777u;
   const uint32_t s0 = sel;
   const uint32_t s1 = sel >> 16;
   const uint32_t t0 = __byte_perm(

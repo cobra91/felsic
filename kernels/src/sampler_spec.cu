@@ -42,9 +42,14 @@ FELSIC_HD float gumbel_noise(uint64_t seed, uint64_t step_pos, uint32_t tok) noe
 }
 
 // ---------------------------------------------------------------------------
-// 1. 3-Pass Radix Top-K / Top-P + Gumbel-Max Batch-Invariant GPU Sampler
-//    1 CTA (1024 threads = 32 warps), 2048-bin SMEM histogram, 3 passes (11/11/10 bits)
-//    Zero FP64 in hot path (full-rate FP32 expf -> 2^30 fixed-point mass), CUDA-Graph safe!
+// 1. 2/3-Pass Vectorized float4 Top-Bin SMEM-Compacted Radix Top-K / Top-P + Gumbel-Max Sampler
+//    1 CTA (1024 threads = 32 warps), 2048-bin SMEM histogram + 1024-entry candidate cache.
+//    Scan 1 (float4): global max_logit + greedy_tok AND Pass-0 top-11-bit histogram (zero __match_any_sync!).
+//    Scan 2 (float4): total exp mass (when use_top_p) FUSED with:
+//      - Direct SMEM compaction when Pass-0 bin total <= 1024 (2 scans total!), OR
+//      - Pass-1 middle-11-bit histogram when Pass-0 bin total > 1024 (flat distributions!),
+//        followed by 1 compact scan into SMEM when Pass-1 total <= 1024 (3 scans total!).
+//    All remaining Top-K / Top-P / Gumbel-Max run purely in SMEM (~5x faster!).
 // ---------------------------------------------------------------------------
 
 __global__ void __launch_bounds__(1024) sample_radix_gumbel_f32_kernel(
@@ -60,26 +65,91 @@ __global__ void __launch_bounds__(1024) sample_radix_gumbel_f32_kernel(
   const int lane = static_cast<int>(tid & 31u);
   const int warp = static_cast<int>(tid >> 5);
 
+  constexpr uint32_t kCandCap = 1024u;
   __shared__ uint32_t s_cnt[2048];
-  __shared__ unsigned long long s_mass[2048];
+  __shared__ union {
+    unsigned long long mass[2048];
+    uint32_t cnt_hi[4096];
+  } s_shared_hist;
+  __shared__ float s_cand_val[kCandCap];
+  __shared__ uint32_t s_cand_id[kCandCap];
   __shared__ float s_red_f[32];
   __shared__ int32_t s_red_i[32];
   __shared__ uint32_t s_prefix_key;
   __shared__ uint32_t s_rem_k;
+  __shared__ uint32_t s_before_k;
+  __shared__ uint32_t s_compact_cut;
+  __shared__ uint32_t s_cand_n;
   __shared__ uint64_t s_rem_mass;
   __shared__ float s_max_logit;
   __shared__ int s_run_top_p;
+  __shared__ int s_compact_pass;  // 0 = none, 1 = compact after Pass 0, 2 = compact after Pass 1
 
-  // Step 0: Find global max logit & deterministic greedy argmax across 1024 threads.
+  const uint32_t eff_k = (top_k > 0u && top_k < vocab_size) ? top_k : vocab_size;
+  const bool need_hist0 = (temperature > 0.0f && top_k != 1u && eff_k < vocab_size);
+  const bool vec4_ok = ((reinterpret_cast<uintptr_t>(logits) & 15u) == 0u);
+  const uint32_t v4 = vec4_ok ? (vocab_size >> 2) : 0u;
+  const uint32_t v4_tail = v4 << 2;
+
+  // Use s_shared_hist.cnt_hi (16 KiB = 2 x 2048 uint32_t) as 2-way bank-striped Pass-0 counter (halves atomic contention!).
+  unsigned long long* const s_mass = s_shared_hist.mass;
+  uint32_t* const s_cnt_hi = s_shared_hist.cnt_hi;
+  const uint32_t stripe = static_cast<uint32_t>(warp & 1) * 2048u;
+  for (uint32_t b = tid; b < 4096u; b += 1024u) s_cnt_hi[b] = 0u;
+  __syncthreads();
+
+  // Scan 1 (float4): Global max logit + greedy argmax AND Pass-0 top-11-bit histogram!
   float my_max = -INFINITY;
   int32_t my_arg = 0x7FFFFFFF;
-  for (uint32_t i = tid; i < vocab_size; i += 1024u) {
-    const float v = __ldg(logits + i);
-    if (v > my_max || (v == my_max && static_cast<int32_t>(i) < my_arg)) {
+  auto step_scan1 = [&](float v, uint32_t idx) {
+    if (v > my_max || (v == my_max && static_cast<int32_t>(idx) < my_arg)) {
       my_max = v;
-      my_arg = static_cast<int32_t>(i);
+      my_arg = static_cast<int32_t>(idx);
+    }
+    if (need_hist0) {
+      atomicAdd(&s_cnt_hi[stripe + (float_to_desc_key(v) >> 21)], 1u);
+    }
+  };
+
+  if (vec4_ok) {
+    const float4* l4 = reinterpret_cast<const float4*>(logits);
+    for (uint32_t i4 = tid; i4 < v4; i4 += 1024u) {
+      const float4 q = __ldg(l4 + i4);
+      const uint32_t base = i4 << 2;
+      if (q.x > my_max || (q.x == my_max && static_cast<int32_t>(base) < my_arg)) { my_max = q.x; my_arg = static_cast<int32_t>(base); }
+      if (q.y > my_max || (q.y == my_max && static_cast<int32_t>(base + 1u) < my_arg)) { my_max = q.y; my_arg = static_cast<int32_t>(base + 1u); }
+      if (q.z > my_max || (q.z == my_max && static_cast<int32_t>(base + 2u) < my_arg)) { my_max = q.z; my_arg = static_cast<int32_t>(base + 2u); }
+      if (q.w > my_max || (q.w == my_max && static_cast<int32_t>(base + 3u) < my_arg)) { my_max = q.w; my_arg = static_cast<int32_t>(base + 3u); }
+      if (need_hist0) {
+        const uint32_t b0 = float_to_desc_key(q.x) >> 21;
+        const uint32_t b1 = float_to_desc_key(q.y) >> 21;
+        const uint32_t b2 = float_to_desc_key(q.z) >> 21;
+        const uint32_t b3 = float_to_desc_key(q.w) >> 21;
+        // Coalesce identical bins within the 4-element float4 in registers before atomicAdd!
+        uint32_t c0 = 1u;
+        if (b1 == b0) ++c0;
+        if (b2 == b0) ++c0;
+        if (b3 == b0) ++c0;
+        atomicAdd(&s_cnt_hi[stripe + b0], c0);
+        if (b1 != b0) {
+          uint32_t c1 = 1u;
+          if (b2 == b1) ++c1;
+          if (b3 == b1) ++c1;
+          atomicAdd(&s_cnt_hi[stripe + b1], c1);
+        }
+        if (b2 != b0 && b2 != b1) {
+          atomicAdd(&s_cnt_hi[stripe + b2], (b3 == b2) ? 2u : 1u);
+        }
+        if (b3 != b0 && b3 != b1 && b3 != b2) {
+          atomicAdd(&s_cnt_hi[stripe + b3], 1u);
+        }
+      }
     }
   }
+  for (uint32_t i = v4_tail + tid; i < vocab_size; i += 1024u) {
+    step_scan1(__ldg(logits + i), i);
+  }
+
   #pragma unroll
   for (int o = 16; o > 0; o >>= 1) {
     const float om = __shfl_xor_sync(0xFFFFFFFFu, my_max, o);
@@ -88,6 +158,14 @@ __global__ void __launch_bounds__(1024) sample_radix_gumbel_f32_kernel(
   }
   if (lane == 0) { s_red_f[warp] = my_max; s_red_i[warp] = my_arg; }
   __syncthreads();
+
+  if (need_hist0) {
+    for (uint32_t b = tid; b < 2048u; b += 1024u) {
+      s_cnt[b] = s_cnt_hi[b] + s_cnt_hi[b + 2048u];
+    }
+  }
+  __syncthreads();
+
   if (warp == 0) {
     float fm = s_red_f[lane];
     int32_t fa = s_red_i[lane];
@@ -100,6 +178,35 @@ __global__ void __launch_bounds__(1024) sample_radix_gumbel_f32_kernel(
     if (lane == 0) {
       s_max_logit = fm;
       s_red_i[0] = (fa >= 0 && static_cast<uint32_t>(fa) < vocab_size) ? fa : 0;
+      s_prefix_key = 0u;
+      s_rem_k = eff_k;
+      s_before_k = 0u;
+      s_compact_cut = 0xFFFFFFFFu;
+      s_cand_n = 0u;
+      s_run_top_p = 1;
+      s_compact_pass = 0;
+      if (need_hist0) {
+        uint32_t acc = 0u;
+        uint32_t chosen = 2047u;
+        uint32_t rem = eff_k;
+        for (uint32_t b = 0u; b < 2048u; ++b) {
+          const uint32_t cb = s_cnt[b];
+          if (acc + cb >= rem) {
+            chosen = b;
+            rem -= acc;
+            s_before_k = acc;
+            acc += cb;
+            break;
+          }
+          acc += cb;
+        }
+        s_prefix_key = chosen << 21;
+        s_rem_k = rem;
+        if (acc <= kCandCap) {
+          s_compact_pass = 1;
+          s_compact_cut = (chosen << 21) | 0x001FFFFFu;
+        }
+      }
     }
   }
   __syncthreads();
@@ -112,61 +219,281 @@ __global__ void __launch_bounds__(1024) sample_radix_gumbel_f32_kernel(
 
   const float max_l = s_max_logit;
   const float inv_temp = 1.0f / temperature;
-  const uint32_t eff_k = (top_k > 0u && top_k < vocab_size) ? top_k : vocab_size;
   const bool use_top_p = (top_p > 0.0f && top_p < 1.0f);
-
-  // Step 1: Compute exact 30-bit-per-token fixed-point mass using full-rate FP32 expf (zero FP64 stall!).
   constexpr float kMassScaleF = 1073741824.0f;  // 2^30
-  if (tid == 0u) {
-    s_prefix_key = 0u;
-    s_rem_k = eff_k;
-    s_run_top_p = 1;
-  }
-  __syncthreads();
+  auto pass_shift = [](int p) -> int { return (p == 0) ? 21 : ((p == 1) ? 10 : 0); };
+  auto pass_nbins = [](int p) -> uint32_t { return (p == 2) ? 1024u : 2048u; };
+  auto pass_pmask = [](int p) -> uint32_t { return (p == 0) ? 0x00000000u : ((p == 1) ? 0xFFE00000u : 0xFFFFFC00u); };
 
-  if (use_top_p) {
+  // Scan 2 (float4, FUSED): Total exp mass (when use_top_p) PLUS:
+  //   - If s_compact_pass == 1: compact <=1024 candidates directly into SMEM!
+  //   - Else if need_hist0: build Pass-1 (bits 10..20) histogram simultaneously (0 extra scans!!)!
+  const int cpass0 = s_compact_pass;
+  const bool do_compact0 = (cpass0 == 1);
+  const bool do_pass1_fused = (cpass0 == 0 && need_hist0);
+  const uint32_t pref0 = s_prefix_key;
+  const uint32_t cut0 = s_compact_cut;
+
+  if (do_pass1_fused) {
+    for (uint32_t b = tid; b < 2048u; b += 1024u) s_cnt[b] = 0u;
+    __syncthreads();
+  }
+
+  if (use_top_p || do_compact0 || do_pass1_fused) {
     unsigned long long local_m = 0ULL;
-    for (uint32_t i = tid; i < vocab_size; i += 1024u) {
-      const float d = (__ldg(logits + i) - max_l) * inv_temp;
-      if (d > -28.0f) local_m += static_cast<unsigned long long>(__float2ull_rn(__expf(d) * kMassScaleF));
+    auto step_scan2 = [&](float lv, uint32_t idx) {
+      if (use_top_p) {
+        const float d = (lv - max_l) * inv_temp;
+        if (d > -28.0f) local_m += static_cast<unsigned long long>(__float2ull_rn(__expf(d) * kMassScaleF));
+      }
+      if (do_compact0) {
+        if (float_to_desc_key(lv) <= cut0) {
+          const uint32_t slot = atomicAdd(&s_cand_n, 1u);
+          if (slot < kCandCap) { s_cand_val[slot] = lv; s_cand_id[slot] = idx; }
+        }
+      } else if (do_pass1_fused) {
+        const uint32_t key = float_to_desc_key(lv);
+        if ((key & 0xFFE00000u) == pref0) {
+          atomicAdd(&s_cnt[(key >> 10) & 2047u], 1u);
+        }
+      }
+    };
+    if (vec4_ok) {
+      const float4* l4 = reinterpret_cast<const float4*>(logits);
+      for (uint32_t i4 = tid; i4 < v4; i4 += 1024u) {
+        const float4 q = __ldg(l4 + i4);
+        const uint32_t base = i4 << 2;
+        step_scan2(q.x, base);
+        step_scan2(q.y, base + 1u);
+        step_scan2(q.z, base + 2u);
+        step_scan2(q.w, base + 3u);
+      }
     }
-    #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) local_m += __shfl_xor_sync(0xFFFFFFFFu, local_m, o);
-    if (lane == 0) s_mass[warp] = local_m;
+    for (uint32_t i = v4_tail + tid; i < vocab_size; i += 1024u) {
+      step_scan2(__ldg(logits + i), i);
+    }
+
+    if (use_top_p) {
+      #pragma unroll
+      for (int o = 16; o > 0; o >>= 1) local_m += __shfl_xor_sync(0xFFFFFFFFu, local_m, o);
+      if (lane == 0) s_mass[warp] = local_m;
+    }
     __syncthreads();
     if (warp == 0) {
-      unsigned long long tot = s_mass[lane];
-      #pragma unroll
-      for (int o = 16; o > 0; o >>= 1) tot += __shfl_xor_sync(0xFFFFFFFFu, tot, o);
-      if (lane == 0) {
-        uint64_t target = static_cast<uint64_t>(ceil(static_cast<double>(tot) * static_cast<double>(top_p)));
-        if (target == 0ULL) target = 1ULL;
-        s_rem_mass = target;
+      if (use_top_p) {
+        unsigned long long tot = s_mass[lane];
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) tot += __shfl_xor_sync(0xFFFFFFFFu, tot, o);
+        if (lane == 0) {
+          uint64_t target = static_cast<uint64_t>(ceil(static_cast<double>(tot) * static_cast<double>(top_p)));
+          if (target == 0ULL) target = 1ULL;
+          s_rem_mass = target;
+        }
+      }
+      if (lane == 0 && do_pass1_fused) {
+        uint32_t acc = 0u;
+        uint32_t chosen = 2047u;
+        uint32_t rem = s_rem_k;
+        for (uint32_t b = 0u; b < 2048u; ++b) {
+          const uint32_t cb = s_cnt[b];
+          if (acc + cb >= rem) {
+            chosen = b;
+            rem -= acc;
+            acc += cb;
+            break;
+          }
+          acc += cb;
+        }
+        const uint32_t pref1 = pref0 | (chosen << 10);
+        s_prefix_key = pref1;
+        s_rem_k = rem;
+        if (s_before_k + acc <= kCandCap) {
+          s_compact_pass = 2;
+          s_compact_cut = pref1 | 0x000003FFu;
+        }
       }
     }
     __syncthreads();
   }
 
-  // Step 2: 3-Pass Descending Radix Selection (shifts: 21 [11b], 10 [11b], 0 [10b])
-  constexpr int kShifts[3] = {21, 10, 0};
-  constexpr uint32_t kBins[3] = {2048u, 2048u, 1024u};
-  constexpr uint32_t kPrefixMasks[3] = {0x00000000u, 0xFFE00000u, 0xFFFFFC00u};
+  // If Pass 1 narrowed candidates to <= 1024 (flat distributions!), compact them in 1 fast float4 scan!
+  if (s_compact_pass == 2) {
+    const uint32_t cut1 = s_compact_cut;
+    auto step_c1 = [&](float lv, uint32_t idx) {
+      if (float_to_desc_key(lv) <= cut1) {
+        const uint32_t slot = atomicAdd(&s_cand_n, 1u);
+        if (slot < kCandCap) { s_cand_val[slot] = lv; s_cand_id[slot] = idx; }
+      }
+    };
+    if (vec4_ok) {
+      const float4* l4 = reinterpret_cast<const float4*>(logits);
+      for (uint32_t i4 = tid; i4 < v4; i4 += 1024u) {
+        const float4 q = __ldg(l4 + i4);
+        const uint32_t base = i4 << 2;
+        step_c1(q.x, base);
+        step_c1(q.y, base + 1u);
+        step_c1(q.z, base + 2u);
+        step_c1(q.w, base + 3u);
+      }
+    }
+    for (uint32_t i = v4_tail + tid; i < vocab_size; i += 1024u) {
+      step_c1(__ldg(logits + i), i);
+    }
+    __syncthreads();
+  }
 
-  // Pad loop bound to warp multiple so all 32 lanes stay convergent across __ballot_sync/__match_any_sync!
+  // ---- FAST SMEM PATH: All remaining Top-K, Top-P, and Gumbel-Max run on <= 1024 SMEM candidates! ----
+  if (s_compact_pass > 0 && s_cand_n <= kCandCap) {
+    const uint32_t cn = s_cand_n;
+    const int start_pass = (s_compact_pass == 1) ? 1 : 2;
+    uint32_t pref = s_prefix_key;
+    uint32_t rem = s_rem_k;
+    for (int pass = start_pass; pass < 3; ++pass) {
+      const uint32_t nbins = pass_nbins(pass);
+      for (uint32_t b = tid; b < nbins; b += 1024u) s_cnt[b] = 0u;
+      __syncthreads();
+      const int sh = pass_shift(pass);
+      const uint32_t pmask = pass_pmask(pass);
+      const uint32_t bmask = nbins - 1u;
+      if (tid < cn) {
+        const uint32_t key = float_to_desc_key(s_cand_val[tid]);
+        if ((key & pmask) == pref) atomicAdd(&s_cnt[(key >> sh) & bmask], 1u);
+      }
+      __syncthreads();
+      if (tid == 0u) {
+        uint32_t acc = 0u;
+        uint32_t chosen = nbins - 1u;
+        for (uint32_t b = 0u; b < nbins; ++b) {
+          if (acc + s_cnt[b] >= rem) {
+            chosen = b;
+            rem -= acc;
+            break;
+          }
+          acc += s_cnt[b];
+        }
+        s_prefix_key = pref | (chosen << sh);
+        s_rem_k = rem;
+      }
+      __syncthreads();
+      pref = s_prefix_key;
+      rem = s_rem_k;
+    }
+    const uint32_t cut_k = pref;
+
+    uint32_t cut_p = 0xFFFFFFFFu;
+    if (use_top_p) {
+      unsigned long long topk_m = 0ULL;
+      if (tid < cn) {
+        const float lv = s_cand_val[tid];
+        if (float_to_desc_key(lv) <= cut_k) {
+          const float d = (lv - max_l) * inv_temp;
+          if (d > -28.0f) topk_m = static_cast<unsigned long long>(__float2ull_rn(__expf(d) * kMassScaleF));
+        }
+      }
+      #pragma unroll
+      for (int o = 16; o > 0; o >>= 1) topk_m += __shfl_xor_sync(0xFFFFFFFFu, topk_m, o);
+      if (lane == 0) s_mass[warp] = topk_m;
+      __syncthreads();
+      if (warp == 0) {
+        unsigned long long tot_k = s_mass[lane];
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) tot_k += __shfl_xor_sync(0xFFFFFFFFu, tot_k, o);
+        if (lane == 0) s_run_top_p = (static_cast<uint64_t>(tot_k) >= s_rem_mass) ? 1 : 0;
+      }
+      __syncthreads();
+
+      if (s_run_top_p != 0) {
+        uint32_t p_pref = 0u;
+        uint64_t rem_m = s_rem_mass;
+        for (int pass = 0; pass < 3; ++pass) {
+          const uint32_t nbins = pass_nbins(pass);
+          for (uint32_t b = tid; b < nbins; b += 1024u) s_mass[b] = 0ULL;
+          __syncthreads();
+          const int sh = pass_shift(pass);
+          const uint32_t pmask = pass_pmask(pass);
+          const uint32_t bmask = nbins - 1u;
+          if (tid < cn) {
+            const float lv = s_cand_val[tid];
+            const uint32_t key = float_to_desc_key(lv);
+            if (key <= cut_k && (key & pmask) == p_pref) {
+              const float d = (lv - max_l) * inv_temp;
+              if (d > -28.0f) {
+                const unsigned long long mv = static_cast<unsigned long long>(__float2ull_rn(__expf(d) * kMassScaleF));
+                atomicAdd(&s_mass[(key >> sh) & bmask], mv);
+              }
+            }
+          }
+          __syncthreads();
+          if (tid == 0u) {
+            uint64_t acc = 0ULL;
+            uint32_t chosen = nbins - 1u;
+            for (uint32_t b = 0u; b < nbins; ++b) {
+              const uint64_t bm = static_cast<uint64_t>(s_mass[b]);
+              if (acc + bm >= rem_m) {
+                chosen = b;
+                rem_m -= acc;
+                break;
+              }
+              acc += bm;
+            }
+            s_prefix_key = p_pref | (chosen << sh);
+            s_rem_mass = rem_m;
+          }
+          __syncthreads();
+          p_pref = s_prefix_key;
+          rem_m = s_rem_mass;
+        }
+        cut_p = p_pref;
+      }
+    }
+
+    const uint32_t final_cut = (cut_k < cut_p) ? cut_k : cut_p;
+    float best_g = -INFINITY;
+    int32_t best_tok = greedy_tok;
+    if (tid < cn) {
+      const float lv = s_cand_val[tid];
+      if (float_to_desc_key(lv) <= final_cut) {
+        const uint32_t tok_id = s_cand_id[tid];
+        best_g = (lv - max_l) * inv_temp + gumbel_noise(seed, step_pos, tok_id);
+        best_tok = static_cast<int32_t>(tok_id);
+      }
+    }
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+      const float og = __shfl_xor_sync(0xFFFFFFFFu, best_g, o);
+      const int32_t ot = __shfl_xor_sync(0xFFFFFFFFu, best_tok, o);
+      if (og > best_g || (og == best_g && ot < best_tok)) { best_g = og; best_tok = ot; }
+    }
+    if (lane == 0) { s_red_f[warp] = best_g; s_red_i[warp] = best_tok; }
+    __syncthreads();
+    if (warp == 0) {
+      float fg = s_red_f[lane];
+      int32_t ft = s_red_i[lane];
+      #pragma unroll
+      for (int o = 16; o > 0; o >>= 1) {
+        const float og = __shfl_xor_sync(0xFFFFFFFFu, fg, o);
+        const int32_t ot = __shfl_xor_sync(0xFFFFFFFFu, ft, o);
+        if (og > fg || (og == fg && ot < ft)) { fg = og; ft = ot; }
+      }
+      if (lane == 0) *out_token = ft;
+    }
+    return;
+  }
+
+  // ---- FALLBACK FULL-VOCAB RADIX PATH (eff_k == vocab_size or > 1024 tied candidates) ----
   const uint32_t v_pad = (vocab_size + 31u) & ~31u;
-
-  // Top-K radix cutoff with warp-level __match_any_sync aggregation (cuts SMEM atomic contention 16-32x!).
   uint32_t cut_k = 0xFFFFFFFFu;
   if (eff_k < vocab_size) {
-    uint32_t pref = 0u;
-    uint32_t rem = eff_k;
-    for (int pass = 0; pass < 3; ++pass) {
-      const uint32_t nbins = kBins[pass];
+    uint32_t pref = s_prefix_key;
+    uint32_t rem = s_rem_k;
+    const int fb_start = do_pass1_fused ? 2 : 1;
+    for (int pass = fb_start; pass < 3; ++pass) {
+      const uint32_t nbins = pass_nbins(pass);
       for (uint32_t b = tid; b < nbins; b += 1024u) s_cnt[b] = 0u;
       __syncthreads();
 
-      const int sh = kShifts[pass];
-      const uint32_t pmask = kPrefixMasks[pass];
+      const int sh = pass_shift(pass);
+      const uint32_t pmask = pass_pmask(pass);
       const uint32_t bmask = nbins - 1u;
       for (uint32_t i = tid; i < v_pad; i += 1024u) {
         const bool valid = i < vocab_size;
@@ -239,12 +566,12 @@ __global__ void __launch_bounds__(1024) sample_radix_gumbel_f32_kernel(
       uint32_t pref = 0u;
       uint64_t rem_m = s_rem_mass;
       for (int pass = 0; pass < 3; ++pass) {
-        const uint32_t nbins = kBins[pass];
+        const uint32_t nbins = pass_nbins(pass);
         for (uint32_t b = tid; b < nbins; b += 1024u) s_mass[b] = 0ULL;
         __syncthreads();
 
-        const int sh = kShifts[pass];
-        const uint32_t pmask = kPrefixMasks[pass];
+        const int sh = pass_shift(pass);
+        const uint32_t pmask = pass_pmask(pass);
         const uint32_t bmask = nbins - 1u;
         for (uint32_t i = tid; i < vocab_size; i += 1024u) {
           const float lv = __ldg(logits + i);
