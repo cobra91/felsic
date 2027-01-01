@@ -1238,8 +1238,8 @@ int launch_h3_iq2xxs_gemm_f32(const BlockIQ2XXS* d_w,
   return static_cast<int>(cudaGetLastError());
 }
 
-// ---- Tensor Core WMMA (16x16x16 FP16->FP32) tiled K-quant GEMMs (BM=32, BN=64, BK=32) ----
-// Dequantizes each weight block ONCE per 32 tokens into smem (15.5 KiB total) and uses Tensor Cores.
+// ---- Tensor Core WMMA (16x16x16 BF16->FP32) tiled K-quant GEMMs (BM=64, BN=128, BK=32) ----
+// Dequantizes each weight block ONCE per 64 tokens into smem (23 KiB total) and uses Tensor Cores.
 namespace {
 
 __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
@@ -1273,7 +1273,7 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
       nvcuda::wmma::fill_fragment(acc[i][j], 0.0f);
 
   const uint32_t nb = k_cols / kQkK;
-  // Each thread tid covers 1 weight-row half-tile? Even cleaner: 256 threads -> 2 threads per row of 128 rows (16 weights each!).
+  // 256 threads: 2 threads per weight row across 128 rows (16 weights each).
   const uint32_t w_rn = tid >> 1;          // 0..127
   const uint32_t w_half = tid & 1u;        // 0 -> tk 0..15, 1 -> tk 16..31
   const uint32_t w_gr = row_base + w_rn;
@@ -1315,6 +1315,122 @@ __global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
           for (uint32_t t = 0; t < 16u; ++t) {
             const uint8_t qv = (blk->qs[h * 32u + tk0 + t] >> shift) & 0x03u;
             s_w[w_rn][tk0 + t] = __float2bfloat16(dl * static_cast<float>(qv) - ml);
+          }
+        } else {
+          const uint32_t tk0 = w_half * 16u;
+          #pragma unroll
+          for (uint32_t t = 0; t < 16u; ++t) s_w[w_rn][tk0 + t] = __float2bfloat16(0.0f);
+        }
+        __syncthreads();
+
+        #pragma unroll
+        for (uint32_t ks = 0; ks < kBK; ks += 16u) {
+          nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::row_major> fa[2];
+          nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major> fb[2];
+          nvcuda::wmma::load_matrix_sync(fa[0], &s_x[wm * 32u][ks], kStride);
+          nvcuda::wmma::load_matrix_sync(fa[1], &s_x[wm * 32u + 16u][ks], kStride);
+          nvcuda::wmma::load_matrix_sync(fb[0], &s_w[wn * 32u][ks], kStride);
+          nvcuda::wmma::load_matrix_sync(fb[1], &s_w[wn * 32u + 16u][ks], kStride);
+          nvcuda::wmma::mma_sync(acc[0][0], fa[0], fb[0], acc[0][0]);
+          nvcuda::wmma::mma_sync(acc[0][1], fa[0], fb[1], acc[0][1]);
+          nvcuda::wmma::mma_sync(acc[1][0], fa[1], fb[0], acc[1][0]);
+          nvcuda::wmma::mma_sync(acc[1][1], fa[1], fb[1], acc[1][1]);
+        }
+        __syncthreads();
+      }
+    }
+  }
+
+  __shared__ float s_out[8][256];
+  const uint32_t lane = tid & 31u;
+  #pragma unroll
+  for (int i = 0; i < 2; ++i) {
+    #pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      nvcuda::wmma::store_matrix_sync(s_out[warp_id], acc[i][j], 16u, nvcuda::wmma::mem_row_major);
+      __syncwarp();
+      for (uint32_t idx = lane; idx < 256u; idx += 32u) {
+        const uint32_t tm = wm * 32u + i * 16u + (idx >> 4);
+        const uint32_t rn = wn * 32u + j * 16u + (idx & 15u);
+        const uint32_t gt = tok_base + tm;
+        const uint32_t gr = row_base + rn;
+        if (gt < m_tokens && gr < n_rows) {
+          y[static_cast<size_t>(gt) * n_rows + gr] = s_out[warp_id][idx];
+        }
+      }
+      __syncwarp();
+    }
+  }
+}
+
+__global__ void h3_q3k_gemm_wmma_kernel(const BlockQ3K* __restrict__ w,
+                                        const float* __restrict__ x,
+                                        float* __restrict__ y,
+                                        uint32_t m_tokens,
+                                        uint32_t n_rows,
+                                        uint32_t k_cols) {
+  constexpr uint32_t kBM = 64u;
+  constexpr uint32_t kBN = 128u;
+  constexpr uint32_t kBK = 32u;
+  constexpr uint32_t kStride = 40u;
+
+  __shared__ alignas(16) __nv_bfloat16 s_x[kBM][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_w[kBN][kStride];
+
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp_id = tid >> 5;
+  const uint32_t wm = warp_id >> 2;
+  const uint32_t wn = warp_id & 3u;
+  const uint32_t tok_base = blockIdx.y * kBM;
+  const uint32_t row_base = blockIdx.x * kBN;
+  if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> acc[2][2];
+  #pragma unroll
+  for (int i = 0; i < 2; ++i)
+    #pragma unroll
+    for (int j = 0; j < 2; ++j)
+      nvcuda::wmma::fill_fragment(acc[i][j], 0.0f);
+
+  const uint32_t nb = k_cols / kQkK;
+  const uint32_t w_rn = tid >> 1;
+  const uint32_t w_half = tid & 1u;
+  const uint32_t w_gr = row_base + w_rn;
+  const bool w_valid = (w_gr < n_rows);
+  const BlockQ3K* w_row_ptr = w_valid ? (w + static_cast<size_t>(w_gr) * nb) : nullptr;
+
+  for (uint32_t b = 0; b < nb; ++b) {
+    float d = 0.0f;
+    const BlockQ3K* blk = w_valid ? (w_row_ptr + b) : nullptr;
+    if (blk) d = f16_bits_to_f32_dev(blk->d);
+    const uint32_t k_super = b * kQkK;
+    #pragma unroll
+    for (uint32_t h = 0; h < 2u; ++h) {
+      #pragma unroll
+      for (uint32_t sh = 0; sh < 4u; ++sh) {
+        const uint32_t k_tile = k_super + h * 128u + sh * 32u;
+
+        #pragma unroll
+        for (uint32_t idx = tid; idx < kBM * kBK; idx += 256u) {
+          const uint32_t tm = idx >> 5;
+          const uint32_t tk = idx & 31u;
+          const uint32_t gt = tok_base + tm;
+          s_x[tm][tk] = (gt < m_tokens) ? __float2bfloat16(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
+                                        : __float2bfloat16(0.0f);
+        }
+
+        if (blk) {
+          const uint32_t bit = h * 4u + sh;
+          const uint8_t hbit = static_cast<uint8_t>(1u << bit);
+          const int8_t sc = unpack_q3k_scale_h3(blk->scales, static_cast<int>(bit * 2u + w_half));
+          const float ds = d * static_cast<float>(sc);
+          const uint32_t tk0 = w_half * 16u;
+          const uint32_t shift = sh * 2u;
+          #pragma unroll
+          for (uint32_t t = 0; t < 16u; ++t) {
+            const uint8_t q2 = (blk->qs[h * 32u + tk0 + t] >> shift) & 0x03u;
+            const int8_t q3 = static_cast<int8_t>(q2) - ((blk->hmask[tk0 + t] & hbit) ? 0 : 4);
+            s_w[w_rn][tk0 + t] = __float2bfloat16(ds * static_cast<float>(q3));
           }
         } else {
           const uint32_t tk0 = w_half * 16u;
@@ -1514,6 +1630,12 @@ int launch_h3_q3k_gemm_f32(const BlockQ3K* d_w,
                            void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
+  if (m_tokens >= 16u) {
+    const dim3 grid(1u + (n_rows - 1u) / 128u, 1u + (m_tokens - 1u) / 64u, 1u);
+    h3_q3k_gemm_wmma_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+        d_w, d_x, d_y, m_tokens, n_rows, k_cols);
+    return static_cast<int>(cudaGetLastError());
+  }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
