@@ -1172,7 +1172,8 @@ struct Agnes31Runner::Impl {
         launch_qwen4_grouped_moe_down_sum_f32(
             ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
             S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
-      } else if (mono_zero_sync_enabled && ly.d_res_ptr[0] && ly.d_res_ptr[1] && ly.d_res_ptr[2] &&
+      } else if (mono_zero_sync_enabled && lru_slot_count > 0 && lru_next_alloc >= lru_slot_count &&
+                 ly.d_res_ptr[0] && ly.d_res_ptr[1] && ly.d_res_ptr[2] &&
                  ly.gate_exps.d_mapped && ly.up_exps.d_mapped && ly.down_exps.d_mapped &&
                  d_mono_ptrs && d_mono_stage[0] && d_mono_stage[1] && d_mono_stage[2] &&
                  d_mono_miss[0] && d_mono_miss[1] && d_mono_miss[2] && S.d_ffn_act_all) {
@@ -1613,6 +1614,26 @@ bool Agnes31Runner::load(const std::string& shard1_path,
             }
             if (im->prefetch_stream) { cudaStreamDestroy(im->prefetch_stream); im->prefetch_stream = nullptr; }
           }
+          // Allocate GPU-driven zero-sync mono-GPU MoE staging & residence tables
+          bool zs_ok = (cudaMalloc(reinterpret_cast<void**>(&im->d_mono_ptrs), 24u * sizeof(const uint8_t*)) == cudaSuccess);
+          for (int k = 0; zs_ok && k < 3; ++k) {
+            if (cudaMalloc(reinterpret_cast<void**>(&im->d_mono_miss[k]), 8u * sizeof(const uint8_t*)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void**>(&im->d_mono_stage[k]), 8u * static_cast<size_t>(aligned_eb)) != cudaSuccess) {
+              zs_ok = false;
+            } else {
+              im->mono_stage_bytes[k] = 8u * aligned_eb;
+            }
+          }
+          for (size_t l = 0; zs_ok && l < im->layers.size(); ++l) {
+            for (int k = 0; zs_ok && k < 3; ++k) {
+              if (cudaMalloc(reinterpret_cast<void**>(&im->layers[l].d_res_ptr[k]), 256u * sizeof(const uint8_t*)) != cudaSuccess) {
+                zs_ok = false;
+              } else {
+                cudaMemset(im->layers[l].d_res_ptr[k], 0, 256u * sizeof(const uint8_t*));
+              }
+            }
+          }
+          im->mono_zero_sync_enabled = zs_ok;
         }
       }
     }
@@ -1642,6 +1663,16 @@ void Agnes31Runner::unload() noexcept {
   }
   if (impl_->sc[0].device_index >= 0) cudaSetDevice(impl_->sc[0].device_index);
   if (impl_->d_mono_ptrs) { cudaFree(impl_->d_mono_ptrs); impl_->d_mono_ptrs = nullptr; }
+  for (int k = 0; k < 3; ++k) {
+    if (impl_->d_mono_miss[k]) { cudaFree(impl_->d_mono_miss[k]); impl_->d_mono_miss[k] = nullptr; }
+    if (impl_->d_mono_stage[k]) { cudaFree(impl_->d_mono_stage[k]); impl_->d_mono_stage[k] = nullptr; }
+    impl_->mono_stage_bytes[k] = 0;
+  }
+  for (auto& ly : impl_->layers) {
+    for (int k = 0; k < 3; ++k) {
+      if (ly.d_res_ptr[k]) { cudaFree(ly.d_res_ptr[k]); ly.d_res_ptr[k] = nullptr; }
+    }
+  }
   if (impl_->prefetch_stream) cudaStreamSynchronize(impl_->prefetch_stream);
   for (uint32_t i = 0; i < Impl::kPinRingSlots; ++i) {
     if (impl_->pin_events[i]) { cudaEventDestroy(impl_->pin_events[i]); impl_->pin_events[i] = nullptr; }
