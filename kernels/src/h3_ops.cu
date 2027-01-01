@@ -5,6 +5,7 @@
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <mma.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1153,6 +1154,193 @@ int launch_h3_iq2xxs_gemm_f32(const BlockIQ2XXS* d_w,
   return static_cast<int>(cudaGetLastError());
 }
 
+// ---- Tensor Core WMMA (16x16x16 FP16->FP32) tiled K-quant GEMMs (BM=32, BN=64, BK=32) ----
+// Dequantizes each weight block ONCE per 32 tokens into smem (15.5 KiB total) and uses Tensor Cores.
+namespace {
+
+__global__ void h3_q2k_gemm_wmma_kernel(const BlockQ2K* __restrict__ w,
+                                        const float* __restrict__ x,
+                                        float* __restrict__ y,
+                                        uint32_t m_tokens,
+                                        uint32_t n_rows,
+                                        uint32_t k_cols) {
+  // 8 warps (256 threads): 2 warp-rows (BM=32) x 4 warp-cols (BN=64).
+  constexpr uint32_t kBM = 32u;
+  constexpr uint32_t kBN = 64u;
+  constexpr uint32_t kBK = 32u;
+  constexpr uint32_t kStride = 40u; // padded to reduce smem bank conflicts (multiple of 8 for wmma)
+
+  __shared__ alignas(16) __half s_x[kBM][kStride];
+  __shared__ alignas(16) __half s_w[kBN][kStride];
+
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp_id = tid >> 5;
+  const uint32_t wm = warp_id >> 2;   // 0..1
+  const uint32_t wn = warp_id & 3u;   // 0..3
+  const uint32_t tok_base = blockIdx.y * kBM;
+  const uint32_t row_base = blockIdx.x * kBN;
+  if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> acc;
+  nvcuda::wmma::fill_fragment(acc, 0.0f);
+
+  const uint32_t nb = k_cols / kQkK;
+  for (uint32_t b = 0; b < nb; ++b) {
+    const uint32_t k_super = b * kQkK;
+    for (uint32_t h = 0; h < 2u; ++h) {
+      for (uint32_t sh = 0; sh < 4u; ++sh) {
+        const uint32_t k_tile = k_super + h * 128u + sh * 32u;
+
+        // Cooperative load X [32, 32] F32 -> F16 into s_x.
+        for (uint32_t idx = tid; idx < kBM * kBK; idx += 256u) {
+          const uint32_t tm = idx >> 5;
+          const uint32_t tk = idx & 31u;
+          const uint32_t gt = tok_base + tm;
+          s_x[tm][tk] = (gt < m_tokens) ? __float2half(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
+                                        : __float2half(0.0f);
+        }
+
+        // Cooperative dequant W [64, 32] Q2_K -> F16 into s_w.
+        for (uint32_t idx = tid; idx < kBN * kBK; idx += 256u) {
+          const uint32_t rn = idx >> 5;
+          const uint32_t tk = idx & 31u;
+          const uint32_t gr = row_base + rn;
+          __half hv = __float2half(0.0f);
+          if (gr < n_rows) {
+            const BlockQ2K& blk = w[static_cast<size_t>(gr) * nb + b];
+            const float d = f16_bits_to_f32_dev(blk.d);
+            const float dmin = f16_bits_to_f32_dev(blk.dmin);
+            const uint32_t sub = tk >> 4;
+            const uint8_t sc_byte = blk.scales[h * 8u + sh * 2u + sub];
+            const float dl = d * static_cast<float>(sc_byte & 0x0Fu);
+            const float ml = dmin * static_cast<float>(sc_byte >> 4);
+            const uint8_t qbyte = blk.qs[h * 32u + tk];
+            const uint8_t qv = (qbyte >> (sh * 2u)) & 0x03u;
+            hv = __float2half(dl * static_cast<float>(qv) - ml);
+          }
+          s_w[rn][tk] = hv;
+        }
+        __syncthreads();
+
+        // 2 WMMA k-steps of 16 to cover kBK=32.
+        #pragma unroll
+        for (uint32_t ks = 0; ks < kBK; ks += 16u) {
+          nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> fa;
+          nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> fb;
+          nvcuda::wmma::load_matrix_sync(fa, &s_x[wm * 16u][ks], kStride);
+          nvcuda::wmma::load_matrix_sync(fb, &s_w[wn * 16u][ks], kStride);
+          nvcuda::wmma::mma_sync(acc, fa, fb, acc);
+        }
+        __syncthreads();
+      }
+    }
+  }
+
+  // Store 16x16 accumulator fragment through per-warp float smem (no cross-warp aliasing).
+  __shared__ float s_out[8][256];
+  nvcuda::wmma::store_matrix_sync(s_out[warp_id], acc, 16u, nvcuda::wmma::mem_row_major);
+  __syncwarp();
+  const uint32_t lane = tid & 31u;
+  for (uint32_t idx = lane; idx < 256u; idx += 32u) {
+    const uint32_t tm = wm * 16u + (idx >> 4);
+    const uint32_t rn = wn * 16u + (idx & 15u);
+    const uint32_t gt = tok_base + tm;
+    const uint32_t gr = row_base + rn;
+    if (gt < m_tokens && gr < n_rows) {
+      y[static_cast<size_t>(gt) * n_rows + gr] = s_out[warp_id][idx];
+    }
+  }
+}
+
+__global__ void h3_q4k_gemm_wmma_kernel(const BlockQ4K* __restrict__ w,
+                                        const float* __restrict__ x,
+                                        float* __restrict__ y,
+                                        uint32_t m_tokens,
+                                        uint32_t n_rows,
+                                        uint32_t k_cols) {
+  constexpr uint32_t kBM = 32u;
+  constexpr uint32_t kBN = 64u;
+  constexpr uint32_t kBK = 32u;
+  constexpr uint32_t kStride = 40u;
+
+  __shared__ alignas(16) __half s_x[kBM][kStride];
+  __shared__ alignas(16) __half s_w[kBN][kStride];
+
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp_id = tid >> 5;
+  const uint32_t wm = warp_id >> 2;
+  const uint32_t wn = warp_id & 3u;
+  const uint32_t tok_base = blockIdx.y * kBM;
+  const uint32_t row_base = blockIdx.x * kBN;
+  if (tok_base >= m_tokens || row_base >= n_rows) return;
+
+  nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> acc;
+  nvcuda::wmma::fill_fragment(acc, 0.0f);
+
+  const uint32_t nb = k_cols / kQkK;
+  for (uint32_t b = 0; b < nb; ++b) {
+    const uint32_t k_super = b * kQkK;
+    for (uint32_t g = 0; g < 8u; ++g) {
+      const uint32_t k_tile = k_super + g * 32u;
+
+      for (uint32_t idx = tid; idx < kBM * kBK; idx += 256u) {
+        const uint32_t tm = idx >> 5;
+        const uint32_t tk = idx & 31u;
+        const uint32_t gt = tok_base + tm;
+        s_x[tm][tk] = (gt < m_tokens) ? __float2half(x[static_cast<size_t>(gt) * k_cols + k_tile + tk])
+                                      : __float2half(0.0f);
+      }
+
+      for (uint32_t idx = tid; idx < kBN * kBK; idx += 256u) {
+        const uint32_t rn = idx >> 5;
+        const uint32_t tk = idx & 31u;
+        const uint32_t gr = row_base + rn;
+        __half hv = __float2half(0.0f);
+        if (gr < n_rows) {
+          const BlockQ4K& blk = w[static_cast<size_t>(gr) * nb + b];
+          const float d = f16_bits_to_f32_dev(blk.d);
+          const float dmin = f16_bits_to_f32_dev(blk.dmin);
+          uint8_t sc = 0, mn = 0;
+          get_scale_min_q4k_dev(g, blk.scales, sc, mn);
+          const float d1 = d * static_cast<float>(sc);
+          const float m1 = dmin * static_cast<float>(mn);
+          const uint8_t qbyte = blk.qs[(g >> 1) * 32u + tk];
+          const uint8_t qval = ((g & 1u) == 0u) ? (qbyte & 0x0Fu) : (qbyte >> 4);
+          hv = __float2half(d1 * static_cast<float>(qval) - m1);
+        }
+        s_w[rn][tk] = hv;
+      }
+      __syncthreads();
+
+      #pragma unroll
+      for (uint32_t ks = 0; ks < kBK; ks += 16u) {
+        nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> fa;
+        nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> fb;
+        nvcuda::wmma::load_matrix_sync(fa, &s_x[wm * 16u][ks], kStride);
+        nvcuda::wmma::load_matrix_sync(fb, &s_w[wn * 16u][ks], kStride);
+        nvcuda::wmma::mma_sync(acc, fa, fb, acc);
+      }
+      __syncthreads();
+    }
+  }
+
+  __shared__ float s_out[8][256];
+  nvcuda::wmma::store_matrix_sync(s_out[warp_id], acc, 16u, nvcuda::wmma::mem_row_major);
+  __syncwarp();
+  const uint32_t lane = tid & 31u;
+  for (uint32_t idx = lane; idx < 256u; idx += 32u) {
+    const uint32_t tm = wm * 16u + (idx >> 4);
+    const uint32_t rn = wn * 16u + (idx & 15u);
+    const uint32_t gt = tok_base + tm;
+    const uint32_t gr = row_base + rn;
+    if (gt < m_tokens && gr < n_rows) {
+      y[static_cast<size_t>(gt) * n_rows + gr] = s_out[warp_id][idx];
+    }
+  }
+}
+
+} // namespace
+
 int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
                            const float* d_x,
                            float* d_y,
@@ -1162,6 +1350,12 @@ int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
                            void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
+  if (m_tokens >= 16u) {
+    const dim3 grid(1u + (n_rows - 1u) / 64u, 1u + (m_tokens - 1u) / 32u, 1u);
+    h3_q2k_gemm_wmma_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+        d_w, d_x, d_y, m_tokens, n_rows, k_cols);
+    return static_cast<int>(cudaGetLastError());
+  }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
@@ -1196,6 +1390,12 @@ int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
                            void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u ||
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
+  if (m_tokens >= 16u) {
+    const dim3 grid(1u + (n_rows - 1u) / 64u, 1u + (m_tokens - 1u) / 32u, 1u);
+    h3_q4k_gemm_wmma_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+        d_w, d_x, d_y, m_tokens, n_rows, k_cols);
+    return static_cast<int>(cudaGetLastError());
+  }
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
   const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
