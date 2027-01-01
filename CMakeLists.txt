@@ -45,11 +45,12 @@ endif()
 # 2b. Native C++ in-process Strata wrapper (AGPL-3.0 + Sec. 7(b))
 add_subdirectory(engines/llm)
 
-# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, MediaEngine, HttpServer)
+# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, EndpointRegistry, MediaEngine, HttpServer)
 add_library(felsic_core STATIC
   core/src/device_manager.cpp
   core/src/scheduler.cpp
   core/src/strata_bridge.cpp
+  core/src/endpoint_registry.cpp
   core/src/media_engine.cpp
   core/src/http_server.cpp
 )

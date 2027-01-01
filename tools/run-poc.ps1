@@ -13,6 +13,8 @@ param(
   [string]$Mode = "cross",
   [string]$StrataUrl = "",
   [string]$StrataApiKey = "",
+  [string]$DuplexUrl = "",
+  [string]$Endpoint = "",
   [string]$KleinDit = "C:\Dev\router\sd_models\diffusion_models\flux-2-klein-9b-Q4_0.gguf",
   [string]$KleinTe = "C:\Dev\router\sd_models\text_encoders\flux2-klein-9b-uncensored-q4_k_m.gguf",
   [string]$KleinVae = "C:\Dev\router\sd_models\vae\ae.safetensors",
@@ -57,6 +59,12 @@ if ($StrataUrl) {
 }
 if ($StrataApiKey) {
   $env:FELSIC_STRATA_API_KEY = $StrataApiKey
+}
+if ($DuplexUrl) {
+  $argsList += @("--duplex-url", $DuplexUrl)
+}
+if ($Endpoint) {
+  $argsList += @("--endpoint", $Endpoint)
 }
 
 if ((Test-Path $KleinDit) -and (Test-Path $KleinTe) -and (Test-Path $KleinVae)) {

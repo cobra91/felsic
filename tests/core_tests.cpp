@@ -3,19 +3,47 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/device_manager.hpp"
+#include "felsic/endpoint_registry.hpp"
+#include "felsic/http_server.hpp"
 #include "felsic/json_utils.hpp"
+#include "felsic/media_engine.hpp"
 #include "felsic/omni/config.hpp"
 #include "felsic/omni/gguf_reader.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/omni_les.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <winsock2.h>
+  #include <ws2tcpip.h>
+  using test_sock_t = SOCKET;
+  static constexpr test_sock_t kTestBadSock = INVALID_SOCKET;
+  static void test_close_sock(test_sock_t s) { closesocket(s); }
+#else
+  #include <arpa/inet.h>
+  #include <netinet/in.h>
+  #include <sys/socket.h>
+  #include <unistd.h>
+  using test_sock_t = int;
+  static constexpr test_sock_t kTestBadSock = -1;
+  static void test_close_sock(test_sock_t s) { close(s); }
+#endif
 
 namespace {
 
@@ -228,6 +256,339 @@ void test_gguf_reader_synthetic() {
   EXPECT(missing.error == "file_open_failed");
 }
 
+class MiniLoopbackServer {
+public:
+  using Handler = std::function<std::string(const std::string& method,
+                                            const std::string& path,
+                                            const std::string& body)>;
+
+  explicit MiniLoopbackServer(Handler handler) : handler_(std::move(handler)) {
+#ifdef _WIN32
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    ls_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int opt = 1;
+#ifdef _WIN32
+    setsockopt(ls_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+#else
+    setsockopt(ls_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = 0;
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    bind(ls_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    listen(ls_, 8);
+
+    sockaddr_in bound{};
+#ifdef _WIN32
+    int blen = sizeof(bound);
+#else
+    socklen_t blen = sizeof(bound);
+#endif
+    getsockname(ls_, reinterpret_cast<sockaddr*>(&bound), &blen);
+    port_ = ntohs(bound.sin_port);
+
+    running_.store(true);
+    worker_ = std::thread([this]() { serve_loop(); });
+  }
+
+  ~MiniLoopbackServer() {
+    running_.store(false);
+    if (ls_ != kTestBadSock) {
+      test_sock_t wake = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      if (wake != kTestBadSock) {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port_);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        connect(wake, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        test_close_sock(wake);
+      }
+      test_close_sock(ls_);
+      ls_ = kTestBadSock;
+    }
+    if (worker_.joinable()) worker_.join();
+  }
+
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+
+private:
+  void serve_loop() {
+    while (running_.load()) {
+      sockaddr_in ca{};
+#ifdef _WIN32
+      int clen = sizeof(ca);
+#else
+      socklen_t clen = sizeof(ca);
+#endif
+      test_sock_t cs = accept(ls_, reinterpret_cast<sockaddr*>(&ca), &clen);
+      if (cs == kTestBadSock) break;
+      if (!running_.load()) {
+        test_close_sock(cs);
+        break;
+      }
+
+      std::string raw;
+      char buf[4096];
+      size_t header_end = std::string::npos;
+      size_t content_len = 0;
+      while (raw.size() < 4 * 1024 * 1024) {
+#ifdef _WIN32
+        const int n = recv(cs, buf, sizeof(buf), 0);
+#else
+        const ssize_t n = recv(cs, buf, sizeof(buf), 0);
+#endif
+        if (n <= 0) break;
+        raw.append(buf, static_cast<size_t>(n));
+        if (header_end == std::string::npos) {
+          header_end = raw.find("\r\n\r\n");
+          if (header_end != std::string::npos) {
+            const std::string hdr = raw.substr(0, header_end);
+            const size_t cl_pos = hdr.find("Content-Length:");
+            if (cl_pos != std::string::npos) {
+              content_len = static_cast<size_t>(std::strtoull(hdr.c_str() + cl_pos + 15, nullptr, 10));
+            }
+          }
+        }
+        if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_len) break;
+      }
+
+      if (header_end != std::string::npos) {
+        const size_t eol = raw.find("\r\n");
+        std::istringstream rl(raw.substr(0, eol));
+        std::string method, path;
+        rl >> method >> path;
+        const std::string body = raw.substr(header_end + 4, content_len);
+        const std::string resp_body = handler_(method, path, body);
+        std::ostringstream wire;
+        wire << "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+             << resp_body.size() << "\r\nConnection: close\r\n\r\n" << resp_body;
+        const std::string s = wire.str();
+        send(cs, s.data(), static_cast<int>(s.size()), 0);
+      }
+      test_close_sock(cs);
+    }
+  }
+
+  Handler handler_;
+  test_sock_t ls_ = kTestBadSock;
+  uint16_t port_ = 0;
+  std::atomic<bool> running_{false};
+  std::thread worker_;
+};
+
+std::string raw_http_call(uint16_t port,
+                          const std::string& method,
+                          const std::string& path,
+                          const std::string& body = "",
+                          const std::string& extra_headers = "",
+                          const std::string& host_override = "") {
+  test_sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == kTestBadSock) return "";
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+  if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+    test_close_sock(s);
+    return "";
+  }
+  const std::string host_hdr = host_override.empty() ? ("127.0.0.1:" + std::to_string(port)) : host_override;
+  std::ostringstream req;
+  req << method << " " << path << " HTTP/1.1\r\n"
+      << "Host: " << host_hdr << "\r\n"
+      << "Content-Type: application/json\r\n"
+      << "Content-Length: " << body.size() << "\r\n"
+      << extra_headers
+      << "Connection: close\r\n\r\n"
+      << body;
+  const std::string wire = req.str();
+  send(s, wire.data(), static_cast<int>(wire.size()), 0);
+
+  std::string out;
+  char buf[4096];
+  for (;;) {
+#ifdef _WIN32
+    const int n = recv(s, buf, sizeof(buf), 0);
+#else
+    const ssize_t n = recv(s, buf, sizeof(buf), 0);
+#endif
+    if (n <= 0) break;
+    out.append(buf, static_cast<size_t>(n));
+  }
+  test_close_sock(s);
+  return out;
+}
+
+void test_endpoint_registry_and_http_routes() {
+  felsic::EndpointRegistry reg;
+  std::string err;
+  EXPECT(!reg.upsert({"bad id!", "Bad", "http://127.0.0.1:8080"}, &err));
+  EXPECT(err == "invalid_endpoint_id");
+  EXPECT(!reg.upsert({"good-id", "Good", "https://unsupported"}, &err));
+  EXPECT(err == "invalid_endpoint_url");
+  EXPECT(!reg.upsert({"crlf-url", "Bad", "http://127.0.0.1:8080/v1\r\nX-Inject: 1"}, &err));
+  EXPECT(err == "invalid_endpoint_url");
+  EXPECT(!reg.upsert({"bad-port", "Bad", "http://127.0.0.1:80abc"}, &err));
+  EXPECT(err == "invalid_endpoint_url");
+  felsic::EndpointSpec bad_key_ep{"bad-key", "Bad", "http://127.0.0.1:8080", "remote_openai", "chat"};
+  bad_key_ep.api_key = "secret\r\nEvil: 1";
+  EXPECT(!reg.upsert(bad_key_ep, &err));
+  EXPECT(err == "invalid_api_key");
+
+  // SSRF guard: link-local metadata IP must be blocked (403)
+  EXPECT(reg.upsert({"ssrf-meta", "Meta", "http://169.254.169.254:80", "remote_openai", "chat"}));
+  const auto ssrf_px = reg.chat_completion("ssrf-meta", R"({"messages":[{"role":"user","content":"hi"}]})");
+  EXPECT(!ssrf_px.ok && ssrf_px.http_status == 403 && ssrf_px.error == "endpoint_ip_blocked");
+  EXPECT(reg.remove("ssrf-meta"));
+
+  EXPECT(reg.upsert({"ep-a", "A", "http://127.0.0.1:19991", "remote_openai", "primary"}));
+  EXPECT(reg.upsert({"ep-b", "B", "http://127.0.0.1:19992", "remote_openai", "escalate"}));
+  EXPECT(!reg.resolve("does-not-exist", "primary").has_value());
+  EXPECT(reg.set_primary("ep-b"));
+  EXPECT(reg.get("ep-b")->role == "primary");
+  EXPECT(reg.get("ep-a")->role == "chat");
+  EXPECT(reg.remove("ep-a"));
+  EXPECT(!reg.get("ep-a").has_value());
+
+  std::atomic<bool> saw_image_url{false};
+  MiniLoopbackServer mock_llm([&](const std::string& method, const std::string& path, const std::string& body) -> std::string {
+    if (method == "GET" && path == "/v1/models") {
+      return R"({"object":"list","data":[{"id":"qwen4-workstation"},{"id":"minicpm-o-5.5"}]})";
+    }
+    if (body.find("data:image/jpeg;base64,") != std::string::npos) {
+      saw_image_url.store(true);
+    }
+    return R"({"choices":[{"message":{"content":"Vision chat OK"}}]})";
+  });
+
+  felsic::EndpointSpec ws_ep;
+  ws_ep.id = "ws-qwen4";
+  ws_ep.name = "Workstation Qwen4";
+  ws_ep.url = mock_llm.url();
+  ws_ep.role = "primary";
+  ws_ep.supports_vision = true;
+  EXPECT(reg.upsert(ws_ep));
+  EXPECT(reg.probe("ws-qwen4"));
+
+  const auto ws_saved = reg.get("ws-qwen4");
+  EXPECT(ws_saved.has_value() && ws_saved->online);
+  EXPECT(ws_saved->discovered_models.size() == 2);
+  EXPECT(ws_saved->default_model == "qwen4-workstation");
+
+  const auto px = reg.chat_completion(
+      "ws-qwen4",
+      R"({"model":"qwen4-workstation","messages":[{"role":"user","content":[{"type":"text","text":"Describe"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/4AAQ"}}]}]})");
+  EXPECT(px.ok && px.http_status == 200);
+  EXPECT(saw_image_url.load());
+  EXPECT(px.body.find("Vision chat OK") != std::string::npos);
+
+  // End-to-end HttpServer route test on ephemeral high port 18099 (loopback CSRF mode)
+  constexpr uint16_t kTestPort = 18099;
+  felsic::DeviceManager dm;
+  felsic::Scheduler sched(dm);
+  felsic::StrataBridge strata;
+  felsic::EndpointRegistry http_eps;
+  felsic::MediaEngine media(dm, sched, {});
+  felsic::HttpServerConfig cfg;
+  cfg.host = "127.0.0.1";
+  cfg.port = kTestPort;
+  cfg.duplex_ws_url = "ws://127.0.0.1:8080/backend";
+  felsic::HttpServer srv(dm, sched, strata, http_eps, media, cfg);
+
+  std::thread srv_thr([&]() { srv.run(); });
+  std::string health;
+  for (int i = 0; i < 40; ++i) {
+    health = raw_http_call(kTestPort, "GET", "/health");
+    if (!health.empty()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  EXPECT(health.find("200 OK") != std::string::npos);
+  EXPECT(health.find("X-Felsic-Attribution:") != std::string::npos);
+
+  const std::string tok_hdr = "X-Felsic-Token: " + srv.csrf_token() + "\r\n";
+
+  const std::string root = raw_http_call(kTestPort, "GET", "/");
+  EXPECT(root.find("200 OK") != std::string::npos);
+  EXPECT(root.find("name=\"felsic-token\" content=\"" + srv.csrf_token() + "\"") != std::string::npos);
+
+  const std::string manifest = raw_http_call(kTestPort, "GET", "/manifest.json");
+  EXPECT(manifest.find("200 OK") != std::string::npos && manifest.find("Felsic Studio") != std::string::npos);
+
+  const std::string cat = raw_http_call(kTestPort, "GET", "/v1/catalog");
+  EXPECT(cat.find("200 OK") != std::string::npos && cat.find("klein-9b") != std::string::npos);
+
+  // Verify DNS-rebinding Host block, cross-port CORS block, and missing-token 401
+  const std::string bad_host = raw_http_call(kTestPort, "GET", "/health", "", "", "rebind.evil.test:18099");
+  EXPECT(bad_host.find("403 Forbidden") != std::string::npos);
+  const std::string bad_cors = raw_http_call(kTestPort, "GET", "/health", "", "Origin: http://localhost:3000\r\n");
+  EXPECT(bad_cors.find("403 Forbidden") != std::string::npos);
+  const std::string tauri_cors = raw_http_call(kTestPort, "GET", "/health", "", "Origin: http://tauri.localhost\r\n");
+  EXPECT(tauri_cors.find("200 OK") != std::string::npos);
+
+  const std::string unauth_ep = raw_http_call(
+      kTestPort, "POST", "/v1/endpoints",
+      R"({"id":"unauth-test","name":"Bad","url":"http://127.0.0.1:19999","role":"primary","probe":false})");
+  EXPECT(unauth_ep.find("401 Unauthorized") != std::string::npos);
+
+  const std::string dcfg1 = raw_http_call(kTestPort, "GET", "/v1/duplex/config");
+  EXPECT(dcfg1.find("ws://127.0.0.1:8080/backend") != std::string::npos);
+  const std::string dcfg2 = raw_http_call(kTestPort, "POST", "/v1/duplex/config",
+                                          R"({"ws_url":"ws://192.168.1.42:8080/backend"})", tok_hdr);
+  EXPECT(dcfg2.find("ws://192.168.1.42:8080/backend") != std::string::npos);
+  const std::string dcfg_bad = raw_http_call(kTestPort, "POST", "/v1/duplex/config",
+                                             R"({"ws_url":"http://evil.example/backend"})", tok_hdr);
+  EXPECT(dcfg_bad.find("400 Bad Request") != std::string::npos);
+
+  // Verify multi-turn chat /image cross-call inspects ONLY the last user message
+  const std::string mt_normal = raw_http_call(
+      kTestPort, "POST", "/v1/chat/completions",
+      R"({"model":"strata-llm","messages":[{"role":"user","content":"/image a cat"},{"role":"assistant","content":"ok"},{"role":"user","content":"normal question"}]})",
+      tok_hdr);
+  EXPECT(mt_normal.find("chatcmpl-crosscall-") == std::string::npos);
+  const std::string mt_cmd = raw_http_call(
+      kTestPort, "POST", "/v1/chat/completions",
+      R"({"model":"strata-llm","messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"/image a dog"}]})",
+      tok_hdr);
+  EXPECT(mt_cmd.find("chatcmpl-crosscall-") != std::string::npos);
+
+  const std::string ep_add = raw_http_call(
+      kTestPort, "POST", "/v1/endpoints",
+      R"({"id":"ws-test","name":"WS","url":"http://127.0.0.1:19999","role":"primary","probe":false})", tok_hdr);
+  EXPECT(ep_add.find("200 OK") != std::string::npos && ep_add.find("\"ws-test\"") != std::string::npos);
+  const std::string ep_del = raw_http_call(kTestPort, "DELETE", "/v1/endpoints/ws-test", "", tok_hdr);
+  EXPECT(ep_del.find("200 OK") != std::string::npos && ep_del.find("\"ws-test\"") == std::string::npos);
+
+  srv.stop();
+  if (srv_thr.joinable()) srv_thr.join();
+
+  // Verify Bearer token auth mode (#33 v1) protects /v1/endpoints & /v1/duplex/config cleanly
+  constexpr uint16_t kBearerPort = 18100;
+  felsic::HttpServerConfig bcfg;
+  bcfg.host = "127.0.0.1";
+  bcfg.port = kBearerPort;
+  bcfg.api_token = "test-bearer-secret";
+  bcfg.duplex_ws_url = "ws://192.168.1.42:8080/backend";
+  felsic::HttpServer bsrv(dm, sched, strata, http_eps, media, bcfg);
+  std::thread bsrv_thr([&]() { bsrv.run(); });
+  std::string bhealth;
+  for (int i = 0; i < 40; ++i) {
+    bhealth = raw_http_call(kBearerPort, "GET", "/health");
+    if (!bhealth.empty()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  EXPECT(bhealth.find("\"auth_required\":true") != std::string::npos);
+  EXPECT(raw_http_call(kBearerPort, "GET", "/v1/duplex/config").find("401 Unauthorized") != std::string::npos);
+  const std::string bhdr = "Authorization: Bearer test-bearer-secret\r\n";
+  EXPECT(raw_http_call(kBearerPort, "GET", "/v1/duplex/config", "", bhdr).find("ws://192.168.1.42:8080/backend") != std::string::npos);
+  EXPECT(raw_http_call(kBearerPort, "POST", "/v1/duplex/config",
+                       R"({"ws_url":"ws://127.0.0.1:8080/backend"})", bhdr).find("200 OK") != std::string::npos);
+  bsrv.stop();
+  if (bsrv_thr.joinable()) bsrv_thr.join();
+}
+
 } // namespace
 
 int main() {
@@ -236,6 +597,7 @@ int main() {
   test_strata_bridge_unattached();
   test_omni_config_and_les_planner();
   test_gguf_reader_synthetic();
+  test_endpoint_registry_and_http_routes();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All Felsic core tests passed.\n";

@@ -15,6 +15,8 @@ PORT="${FELSIC_PORT:-8090}"
 MODE="${FELSIC_MODE:-cross}"
 STRATA_URL="${FELSIC_STRATA_URL:-}"
 STRATA_API_KEY="${FELSIC_STRATA_API_KEY:-}"
+DUPLEX_URL="${FELSIC_DUPLEX_URL:-}"
+ENDPOINT="${FELSIC_ENDPOINT:-}"
 KLEIN_DIT="${FELSIC_KLEIN_DIT:-}"
 KLEIN_TE="${FELSIC_KLEIN_TE:-}"
 KLEIN_VAE="${FELSIC_KLEIN_VAE:-}"
@@ -43,6 +45,14 @@ fi
 
 if [[ -n "${STRATA_API_KEY}" ]]; then
   export FELSIC_STRATA_API_KEY="${STRATA_API_KEY}"
+fi
+
+if [[ -n "${DUPLEX_URL}" ]]; then
+  ARGS+=(--duplex-url "${DUPLEX_URL}")
+fi
+
+if [[ -n "${ENDPOINT}" ]]; then
+  ARGS+=(--endpoint "${ENDPOINT}")
 fi
 
 if [[ -n "${KLEIN_DIT}" && -n "${KLEIN_TE}" && -n "${KLEIN_VAE}" ]]; then
