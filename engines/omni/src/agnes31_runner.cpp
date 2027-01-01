@@ -842,22 +842,35 @@ struct Agnes31Runner::Impl {
       }
 
       if (ly.linear) {
-        dispatch_gemv(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
-                      S.d_x, S.d_qkv_gate, 12288u, 2048u, st);
-        dispatch_gemv(ly.ssm_beta_alpha.type, ly.ssm_beta_alpha.d_ptr,
-                      S.d_x, S.d_beta_alpha, 64u, 2048u, st);
+        if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u) {
+          launch_q8_0_gemv_pair_f32(ly.attn_qkv_gate.d_ptr, 12288u, S.d_qkv_gate,
+                                    ly.ssm_beta_alpha.d_ptr, 64u, S.d_beta_alpha,
+                                    S.d_x, 2048u, st);
+        } else {
+          dispatch_gemv(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
+                        S.d_x, S.d_qkv_gate, 12288u, 2048u, st);
+          dispatch_gemv(ly.ssm_beta_alpha.type, ly.ssm_beta_alpha.d_ptr,
+                        S.d_x, S.d_beta_alpha, 64u, 2048u, st);
+        }
         launch_gdn_qwen4_step_f32(S.d_qkv_gate, S.d_beta_alpha, ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt,
                                   ly.ssm_norm, gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
                                   S.d_attn_out, Agnes31Config::kRmsEps, st);
         dispatch_gemv(ly.ssm_out.type, ly.ssm_out.d_ptr,
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       } else {
-        dispatch_gemv(ly.attn_q.type, ly.attn_q.d_ptr,
-                      S.d_x, S.d_q_gate, 8192u, 2048u, st);
-        dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr,
-                      S.d_x, S.d_kv, 512u, 2048u, st);
-        dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
-                      S.d_x, S.d_kv + 512u, 512u, 2048u, st);
+        if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u) {
+          launch_q8_0_gemv_triple_f32(ly.attn_q.d_ptr, 8192u, S.d_q_gate,
+                                      ly.attn_k.d_ptr, 512u, S.d_kv,
+                                      ly.attn_v.d_ptr, 512u, S.d_kv + 512u,
+                                      S.d_x, 2048u, st);
+        } else {
+          dispatch_gemv(ly.attn_q.type, ly.attn_q.d_ptr,
+                        S.d_x, S.d_q_gate, 8192u, 2048u, st);
+          dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr,
+                        S.d_x, S.d_kv, 512u, 2048u, st);
+          dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
+                        S.d_x, S.d_kv + 512u, 512u, 2048u, st);
+        }
         launch_qwen4_attn_step_dpos_f32(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
                                         kv_k_caches[l], kv_v_caches[l], S.d_attn_out, S.d_pos, max_seq_len,
                                         Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
@@ -1187,22 +1200,35 @@ struct Agnes31Runner::Impl {
 
       // --- Attention / GDN block ---
       if (ly.linear) {
-        dispatch_gemv(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
-                      S.d_x, S.d_qkv_gate, 12288u, 2048u, st);
-        dispatch_gemv(ly.ssm_beta_alpha.type, ly.ssm_beta_alpha.d_ptr,
-                      S.d_x, S.d_beta_alpha, 64u, 2048u, st);
+        if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u) {
+          launch_q8_0_gemv_pair_f32(ly.attn_qkv_gate.d_ptr, 12288u, S.d_qkv_gate,
+                                    ly.ssm_beta_alpha.d_ptr, 64u, S.d_beta_alpha,
+                                    S.d_x, 2048u, st);
+        } else {
+          dispatch_gemv(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
+                        S.d_x, S.d_qkv_gate, 12288u, 2048u, st);
+          dispatch_gemv(ly.ssm_beta_alpha.type, ly.ssm_beta_alpha.d_ptr,
+                        S.d_x, S.d_beta_alpha, 64u, 2048u, st);
+        }
         launch_gdn_qwen4_step_f32(S.d_qkv_gate, S.d_beta_alpha, ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt,
                                   ly.ssm_norm, gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
                                   S.d_attn_out, Agnes31Config::kRmsEps, st);
         dispatch_gemv(ly.ssm_out.type, ly.ssm_out.d_ptr,
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       } else {
-        dispatch_gemv(ly.attn_q.type, ly.attn_q.d_ptr,
-                      S.d_x, S.d_q_gate, 8192u, 2048u, st);
-        dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr,
-                      S.d_x, S.d_kv, 512u, 2048u, st);
-        dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
-                      S.d_x, S.d_kv + 512u, 512u, 2048u, st);
+        if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u) {
+          launch_q8_0_gemv_triple_f32(ly.attn_q.d_ptr, 8192u, S.d_q_gate,
+                                      ly.attn_k.d_ptr, 512u, S.d_kv,
+                                      ly.attn_v.d_ptr, 512u, S.d_kv + 512u,
+                                      S.d_x, 2048u, st);
+        } else {
+          dispatch_gemv(ly.attn_q.type, ly.attn_q.d_ptr,
+                        S.d_x, S.d_q_gate, 8192u, 2048u, st);
+          dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr,
+                        S.d_x, S.d_kv, 512u, 2048u, st);
+          dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
+                        S.d_x, S.d_kv + 512u, 512u, 2048u, st);
+        }
         launch_qwen4_attn_step_f32(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
                                    kv_k_caches[l], kv_v_caches[l], S.d_attn_out, pos, max_seq_len,
                                    Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);

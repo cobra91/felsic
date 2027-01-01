@@ -151,6 +151,20 @@ int launch_qwen4_hc_up_mix_q8_f32(const uint8_t* d_w_q8,
                                   uint32_t rank,
                                   void* stream = nullptr) noexcept;
 
+// Fused Q8_0 multi-projection GEMV sharing x[cols] quantized once in SMEM (bit-exact with separate launches).
+// Pair: e.g. GDN attn_qkv_gate [12288,2048] + ssm_beta_alpha [64,2048].
+int launch_q8_0_gemv_pair_f32(const uint8_t* d_w0, uint32_t rows0, float* d_y0,
+                              const uint8_t* d_w1, uint32_t rows1, float* d_y1,
+                              const float* d_x, uint32_t cols,
+                              void* stream = nullptr) noexcept;
+
+// Triple: e.g. Full-Attn Q [8192,2048] + K [512,2048] + V [512,2048].
+int launch_q8_0_gemv_triple_f32(const uint8_t* d_w0, uint32_t rows0, float* d_y0,
+                                const uint8_t* d_w1, uint32_t rows1, float* d_y1,
+                                const uint8_t* d_w2, uint32_t rows2, float* d_y2,
+                                const float* d_x, uint32_t cols,
+                                void* stream = nullptr) noexcept;
+
 #endif
 
 } // namespace felsic::kernels
