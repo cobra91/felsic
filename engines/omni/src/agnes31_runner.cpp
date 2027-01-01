@@ -894,13 +894,36 @@ struct Agnes31Runner::Impl {
         dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr, S.d_ffn_act, S.d_y, 2048u, 512u, st);
       }
 
-      launch_qwen4_grouped_moe_gate_up_swiglu_f32(
-          ly.gate_exps.type, ly.d_gate_all, ly.gate_exps.expert_bytes,
-          ly.up_exps.type, ly.d_up_all, ly.up_exps.expert_bytes,
-          S.d_topk_idx, 256u, 8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
-      launch_qwen4_grouped_moe_down_sum_f32(
-          ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
-          S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
+      if (ly.experts_resident) {
+        launch_qwen4_grouped_moe_gate_up_swiglu_f32(
+            ly.gate_exps.type, ly.d_gate_all, ly.gate_exps.expert_bytes,
+            ly.up_exps.type, ly.d_up_all, ly.up_exps.expert_bytes,
+            S.d_topk_idx, 256u, 8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+        launch_qwen4_grouped_moe_down_sum_f32(
+            ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
+            S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
+      } else {
+        felsic::kernels::launch_mono_moe_route_split_3(
+            S.d_topk_idx,
+            ly.d_res_ptr[0], ly.d_res_ptr[1], ly.d_res_ptr[2],
+            ly.gate_exps.d_mapped, ly.up_exps.d_mapped, ly.down_exps.d_mapped,
+            d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
+            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+            256u, 8u, d_mono_ptrs,
+            d_mono_miss[0], d_mono_miss[1], d_mono_miss[2], st);
+        felsic::kernels::launch_mono_moe_pull_zero_copy_3(
+            d_mono_miss[0], d_mono_miss[1], d_mono_miss[2],
+            d_mono_stage[0], d_mono_stage[1], d_mono_stage[2],
+            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+            8u, st);
+        launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
+            ly.gate_exps.type, d_mono_ptrs,
+            ly.up_exps.type, d_mono_ptrs + 8u,
+            8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+        launch_qwen4_grouped_moe_down_sum_indirect_f32(
+            ly.down_exps.type, d_mono_ptrs + 16u,
+            S.d_topk_w, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
+      }
 
       prev_ffn_pending = true;
     }
@@ -1047,6 +1070,48 @@ struct Agnes31Runner::Impl {
     dequant_row_generic(*embd_tv, static_cast<uint64_t>(token_id), h_embd.data());
     for (uint32_t s = 0; s < 4u; ++s) {
       cudaMemcpyAsync(sc[0].d_H + s * 2048u, h_embd.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, sc[0].stream);
+    }
+
+    // Fast path: once mono-GPU LRU arena is full, capture & replay ALL 48 layers in ONE CUDA Graph!
+    if (!split_mode && mono_zero_sync_enabled && lru_slot_count > 0 && lru_next_alloc >= lru_slot_count) {
+      const auto tmg = Clock::now();
+      if (model.has_ple_table() && model.meta().has_ple_meta) {
+        compute_ple_embedding(pos);
+        cudaMemcpyAsync(d_ple_in, h_ple.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, sc[0].stream);
+      }
+      cudaMemcpyAsync(sc[0].d_pos, &pos, sizeof(uint32_t), cudaMemcpyHostToDevice, sc[0].stream);
+      if (!sc[0].graph_captured) {
+        cudaGraph_t g0 = nullptr;
+        cudaError_t ce = cudaStreamBeginCapture(sc[0].stream, cudaStreamCaptureModeThreadLocal);
+        if (ce == cudaSuccess) {
+          launch_layer_range(0, Agnes31Config::kTrunkLayers, true, 0);
+          ce = cudaStreamEndCapture(sc[0].stream, &g0);
+        }
+        if (ce == cudaSuccess && g0) {
+          ce = cudaGraphInstantiate(&sc[0].graph_exec, g0, nullptr, nullptr, 0);
+        }
+        if (g0) {
+          cudaGraphDestroy(g0);
+          g0 = nullptr;
+        }
+        if (ce == cudaSuccess) {
+          sc[0].graph_captured = true;
+        } else {
+          cudaGetLastError();
+        }
+      }
+      if (sc[0].graph_captured) {
+        cudaError_t ce = cudaGraphLaunch(sc[0].graph_exec, sc[0].stream);
+        int32_t next_tok = 0;
+        if (ce == cudaSuccess) {
+          ce = cudaMemcpyAsync(&next_tok, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, sc[0].stream);
+        }
+        if (ce == cudaSuccess) ce = cudaStreamSynchronize(sc[0].stream);
+        accum_gpu0_ms += std::chrono::duration<double, std::milli>(Clock::now() - tmg).count();
+        if (ce == cudaSuccess) return next_tok;
+        out_error = std::string("mono_graph_exec_failed:") + cudaGetErrorString(ce);
+        return -1;
+      }
     }
 
     int cur_slot = 0;
