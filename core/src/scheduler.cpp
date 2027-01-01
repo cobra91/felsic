@@ -27,7 +27,43 @@ JobRoute Scheduler::plan_route(const JobRequest& req) const {
     return route;
   }
 
-  route.gpu_index = dm_.target_gpu_for_media();
+  const int media_gpu = dm_.target_gpu_for_media();
+  const int llm_gpu = dm_.target_gpu_for_llm();
+  if (llm_gpu >= 0 && llm_gpu != media_gpu) {
+    bool chat_active = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (const auto& j : jobs_) {
+        if (j.kind == JobKind::Chat &&
+            (j.status == JobStatus::Queued || j.status == JobStatus::Running)) {
+          chat_active = true;
+          break;
+        }
+      }
+    }
+    if (!chat_active) {
+      const auto devs = dm_.devices();
+      const GpuDeviceInfo* llm_dev = nullptr;
+      const GpuDeviceInfo* media_dev = nullptr;
+      for (const auto& d : devs) {
+        if (d.index == llm_gpu) llm_dev = &d;
+        if (d.index == media_gpu) media_dev = &d;
+      }
+      if (llm_dev && media_dev &&
+          llm_dev->leased_vram_bytes == 0 &&
+          llm_dev->total_vram_bytes > 0 &&
+          llm_dev->free_vram_bytes >= (llm_dev->total_vram_bytes * 75ULL) / 100ULL &&
+          (llm_dev->free_vram_bytes >= media_dev->free_vram_bytes ||
+           media_dev->free_vram_bytes - llm_dev->free_vram_bytes <= (1ULL << 30))) {
+        route.gpu_index = llm_gpu;
+        route.accepted = true;
+        route.reason = "routed_to_idle_primary_gpu";
+        return route;
+      }
+    }
+  }
+
+  route.gpu_index = media_gpu;
   route.accepted = (route.gpu_index >= 0);
   route.reason = route.accepted ? "routed_to_media_gpu" : "no_gpu_available";
   return route;

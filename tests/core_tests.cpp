@@ -74,7 +74,21 @@ void test_device_manager_and_scheduler() {
     const auto img_cross = sched.submit({0, felsic::JobKind::Image, "klein-9b", "{}"});
     EXPECT(img_cross.status == felsic::JobStatus::Queued);
     if (dm.devices().size() >= 2) {
-      EXPECT(img_cross.gpu_index == dm.devices()[1].index);
+      const auto& d0 = dm.devices()[0];
+      const auto& d1 = dm.devices()[1];
+      const bool d0_idle_room =
+          d0.leased_vram_bytes == 0 && d0.total_vram_bytes > 0 &&
+          d0.free_vram_bytes >= (d0.total_vram_bytes * 75ULL) / 100ULL &&
+          (d0.free_vram_bytes >= d1.free_vram_bytes || d1.free_vram_bytes - d0.free_vram_bytes <= (1ULL << 30));
+      // Idle primary GPU takes Image/Video when it has room; otherwise falls back to GPU 1.
+      EXPECT(img_cross.gpu_index == (d0_idle_room ? d0.index : d1.index));
+      // When GPU 0 holds a lease (e.g. LLM active), Image/Video always routes to GPU 1 in parallel.
+      const auto llm_lease = dm.acquire_lease(dev0.index, "sim-llm", tiny);
+      EXPECT(llm_lease.ok);
+      const auto img_busy = sched.submit({0, felsic::JobKind::Image, "klein-9b", "{}"});
+      EXPECT(img_busy.status == felsic::JobStatus::Queued);
+      EXPECT(img_busy.gpu_index == d1.index);
+      EXPECT(dm.release_lease(llm_lease.lease_id));
       dm.set_mode(felsic::ExecutionMode::Split);
       const auto img_split = sched.submit({0, felsic::JobKind::Image, "klein-9b", "{}"});
       EXPECT(img_split.status == felsic::JobStatus::Rejected);
