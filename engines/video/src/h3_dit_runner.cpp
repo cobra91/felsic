@@ -1,0 +1,620 @@
+// Copyright (c) 2026 cobra91.
+// SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
+// See LICENSE and NOTICE in the repository root.
+
+#include "felsic/video/h3_dit_runner.hpp"
+
+#include "felsic_kernels/h3_ops.hpp"
+#include "felsic_kernels/omni_kquant.hpp"
+
+#ifdef FELSIC_KERNELS_CUDA
+#include <cuda_runtime.h>
+#endif
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace felsic::video {
+
+namespace {
+
+template <typename T>
+bool read_le(std::ifstream& f, T& out) {
+  f.read(reinterpret_cast<char*>(&out), sizeof(T));
+  return f.gcount() == static_cast<std::streamsize>(sizeof(T));
+}
+
+bool read_gguf_str(std::ifstream& f, std::string& out) {
+  uint64_t len = 0;
+  if (!read_le(f, len) || len > 16ULL * 1024ULL * 1024ULL) return false;
+  out.resize(static_cast<size_t>(len));
+  if (len > 0) {
+    f.read(out.data(), static_cast<std::streamsize>(len));
+    if (static_cast<uint64_t>(f.gcount()) != len) return false;
+  }
+  return true;
+}
+
+uint64_t scalar_size(uint32_t t) noexcept {
+  switch (t) {
+    case 0: case 1: case 7: return 1;
+    case 2: case 3: return 2;
+    case 4: case 5: case 6: return 4;
+    case 10: case 11: case 12: return 8;
+    default: return 0;
+  }
+}
+
+bool skip_gguf_val(std::ifstream& f, uint32_t vt) {
+  if (vt == 8) {
+    std::string tmp;
+    return read_gguf_str(f, tmp);
+  }
+  if (vt == 9) {
+    uint32_t et = 0;
+    uint64_t el = 0;
+    if (!read_le(f, et) || !read_le(f, el)) return false;
+    if (et == 8) {
+      if (el > 16ULL * 1024ULL * 1024ULL) return false;
+      for (uint64_t i = 0; i < el; ++i) {
+        std::string tmp;
+        if (!read_gguf_str(f, tmp)) return false;
+      }
+      return true;
+    }
+    const uint64_t sz = scalar_size(et);
+    if (sz == 0 || el > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) / sz) return false;
+    f.seekg(static_cast<std::streamoff>(el * sz), std::ios::cur);
+    return f.good();
+  }
+  const uint64_t sz = scalar_size(vt);
+  if (sz == 0) return false;
+  f.seekg(static_cast<std::streamoff>(sz), std::ios::cur);
+  return f.good();
+}
+
+inline float f16_to_f32(uint16_t h) noexcept {
+  const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+  const uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1Fu;
+  const uint32_t mant = static_cast<uint32_t>(h) & 0x3FFu;
+  uint32_t bits = 0;
+  if (exp == 0) {
+    if (mant == 0) bits = sign;
+    else {
+      uint32_t m = mant;
+      int e = -14;
+      while ((m & 0x400u) == 0) { m <<= 1; --e; }
+      m &= 0x3FFu;
+      bits = sign | (static_cast<uint32_t>(e + 127) << 23) | (m << 13);
+    }
+  } else if (exp == 31) {
+    bits = sign | 0x7F800000u | (mant << 13);
+  } else {
+    bits = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+  float out = 0.0f;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+inline float bf16_to_f32(uint16_t b) noexcept {
+  const uint32_t bits = static_cast<uint32_t>(b) << 16;
+  float out = 0.0f;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+inline uint64_t tensor_bytes(uint32_t ggml_type, uint64_t rows, uint64_t cols) noexcept {
+  if (rows == 0 || cols == 0) return 0;
+  switch (ggml_type) {
+    case 0: return rows * cols * 4ULL;
+    case 1: case 30: return rows * cols * 2ULL;
+    case 10: return (cols % kernels::kQkK == 0) ? rows * (cols / kernels::kQkK) * sizeof(kernels::BlockQ2K) : 0;
+    case 11: return (cols % kernels::kQkK == 0) ? rows * (cols / kernels::kQkK) * sizeof(kernels::BlockQ3K) : 0;
+    case 12: return (cols % kernels::kQkK == 0) ? rows * (cols / kernels::kQkK) * sizeof(kernels::BlockQ4K) : 0;
+    default: return 0;
+  }
+}
+
+void decode_to_f32(const uint8_t* raw, uint32_t ggml_type, size_t n, std::vector<float>& out) {
+  out.resize(n);
+  if (ggml_type == 0) {
+    std::memcpy(out.data(), raw, n * sizeof(float));
+  } else if (ggml_type == 1) {
+    const auto* p = reinterpret_cast<const uint16_t*>(raw);
+    for (size_t i = 0; i < n; ++i) out[i] = f16_to_f32(p[i]);
+  } else if (ggml_type == 30) {
+    const auto* p = reinterpret_cast<const uint16_t*>(raw);
+    for (size_t i = 0; i < n; ++i) out[i] = bf16_to_f32(p[i]);
+  }
+}
+
+void rmsnorm_cpu(const float* x, const float* w, float* y, size_t rows, uint32_t dim, float eps = 1e-6f) noexcept {
+  for (size_t r = 0; r < rows; ++r) {
+    const float* xr = x + r * dim;
+    float* yr = y + r * dim;
+    double ss = 0.0;
+    for (uint32_t i = 0; i < dim; ++i) ss += static_cast<double>(xr[i]) * static_cast<double>(xr[i]);
+    const float inv = 1.0f / std::sqrt(static_cast<float>(ss / dim) + eps);
+    for (uint32_t i = 0; i < dim; ++i) yr[i] = xr[i] * inv * w[i];
+  }
+}
+
+void linear_f32_cpu(const float* x, const float* w, const float* b, float* y,
+                    uint32_t m, uint32_t n, uint32_t k) noexcept {
+  for (uint32_t tok = 0; tok < m; ++tok) {
+    const float* xt = x + static_cast<size_t>(tok) * k;
+    for (uint32_t row = 0; row < n; ++row) {
+      const float* wr = w + static_cast<size_t>(row) * k;
+      double acc = b ? static_cast<double>(b[row]) : 0.0;
+      for (uint32_t i = 0; i < k; ++i) acc += static_cast<double>(xt[i]) * static_cast<double>(wr[i]);
+      y[static_cast<size_t>(tok) * n + row] = static_cast<float>(acc);
+    }
+  }
+}
+
+#ifdef FELSIC_KERNELS_CUDA
+struct DevBuf {
+  void* ptr = nullptr;
+  size_t cap = 0;
+  DevBuf() = default;
+  DevBuf(const DevBuf&) = delete;
+  DevBuf& operator=(const DevBuf&) = delete;
+  ~DevBuf() { if (ptr) cudaFree(ptr); }
+  bool alloc(size_t bytes, std::string& err) {
+    if (bytes == 0) { err = "h3_dit_zero_alloc"; return false; }
+    if (ptr && bytes <= cap) return true;
+    if (ptr) { cudaFree(ptr); ptr = nullptr; cap = 0; }
+    const cudaError_t st = cudaMalloc(&ptr, bytes);
+    if (st != cudaSuccess) { err = std::string("h3_dit_malloc:") + cudaGetErrorString(st); return false; }
+    cap = bytes;
+    return true;
+  }
+  bool upload(const void* src, size_t bytes, std::string& err) {
+    if (!alloc(bytes, err)) return false;
+    const cudaError_t st = cudaMemcpy(ptr, src, bytes, cudaMemcpyHostToDevice);
+    if (st != cudaSuccess) { err = std::string("h3_dit_h2d:") + cudaGetErrorString(st); return false; }
+    return true;
+  }
+  template <typename T>
+  T* as() noexcept { return static_cast<T*>(ptr); }
+};
+#endif
+
+} // namespace
+
+bool H3DitRunner::load_index(std::string& error) {
+  loaded_ = false;
+  arch_.clear();
+  num_blocks_ = 0;
+  video_out_dim_ = 0;
+  has_audio_ = false;
+  tensors_.clear();
+
+  std::ifstream f(path_, std::ios::binary);
+  if (!f.is_open()) {
+    error = "h3_dit_cannot_open";
+    return false;
+  }
+  char magic[4]{};
+  f.read(magic, 4);
+  if (f.gcount() != 4 || std::string(magic, 4) != "GGUF") {
+    error = "h3_dit_bad_magic";
+    return false;
+  }
+  uint32_t ver = 0;
+  uint64_t nt = 0, nkv = 0;
+  if (!read_le(f, ver) || !read_le(f, nt) || !read_le(f, nkv) || ver < 2 || ver > 3) {
+    error = "h3_dit_bad_header";
+    return false;
+  }
+  for (uint64_t i = 0; i < nkv; ++i) {
+    std::string k;
+    uint32_t vt = 0;
+    if (!read_gguf_str(f, k) || !read_le(f, vt)) {
+      error = "h3_dit_bad_kv";
+      return false;
+    }
+    if (k == "general.architecture" && vt == 8) {
+      if (!read_gguf_str(f, arch_)) { error = "h3_dit_bad_arch"; return false; }
+    } else if (!skip_gguf_val(f, vt)) {
+      error = "h3_dit_skip_kv_failed";
+      return false;
+    }
+  }
+  if (nt > (1ULL << 20)) {
+    error = "h3_dit_too_many_tensors";
+    return false;
+  }
+  struct RawInfo { std::string name; std::vector<uint64_t> dims; uint32_t tt; uint64_t rel; };
+  std::vector<RawInfo> raw;
+  raw.reserve(static_cast<size_t>(nt));
+  for (uint64_t i = 0; i < nt; ++i) {
+    RawInfo r;
+    uint32_t nd = 0;
+    if (!read_gguf_str(f, r.name) || !read_le(f, nd) || nd > 8) {
+      error = "h3_dit_bad_tensor_entry";
+      return false;
+    }
+    r.dims.resize(nd);
+    for (uint32_t d = 0; d < nd; ++d) {
+      if (!read_le(f, r.dims[d])) { error = "h3_dit_bad_tensor_dim"; return false; }
+    }
+    if (!read_le(f, r.tt) || !read_le(f, r.rel)) {
+      error = "h3_dit_bad_tensor_meta";
+      return false;
+    }
+    if (r.name == "audio_patch_proj.weight") has_audio_ = true;
+    if (r.name == "final_layer.video_out.weight" && r.dims.size() == 2 &&
+        r.dims[1] > 0 && r.dims[1] <= std::numeric_limits<uint32_t>::max()) {
+      video_out_dim_ = static_cast<uint32_t>(r.dims[1]);
+    }
+    if (r.name.rfind("blocks.", 0) == 0) {
+      const size_t dot = r.name.find('.', 7);
+      if (dot != std::string::npos && dot > 7) {
+        uint32_t idx = 0;
+        const auto res = std::from_chars(r.name.data() + 7, r.name.data() + dot, idx);
+        if (res.ec == std::errc() && res.ptr == r.name.data() + dot && idx < 4096u) {
+          if (idx + 1u > num_blocks_) num_blocks_ = idx + 1u;
+        }
+      }
+    }
+    raw.push_back(std::move(r));
+  }
+  const auto pos = f.tellg();
+  if (pos < 0) { error = "h3_dit_tellg_failed"; return false; }
+  const uint64_t data_off = (static_cast<uint64_t>(pos) + 31ULL) & ~31ULL;
+  for (auto& r : raw) {
+    if (r.rel > std::numeric_limits<uint64_t>::max() - data_off) {
+      error = "h3_dit_offset_overflow";
+      return false;
+    }
+    H3DitTensorInfo ti{r.name, std::move(r.dims), r.tt, data_off + r.rel};
+    tensors_[r.name] = std::move(ti);
+  }
+  if (num_blocks_ == 0 || video_out_dim_ == 0) {
+    error = "h3_dit_incomplete";
+    return false;
+  }
+  loaded_ = true;
+  return true;
+}
+
+bool H3DitRunner::predict_velocity_f32(const float* video_latents,
+                                       uint32_t video_tokens,
+                                       const float* video_coords,
+                                       const float* text_cond,
+                                       uint32_t text_tokens,
+                                       float t_norm,
+                                       std::vector<float>& out_video_vel,
+                                       std::string& error,
+                                       const float* audio_latents,
+                                       uint32_t audio_tokens,
+                                       std::vector<float>* out_audio_vel,
+                                       uint32_t max_blocks_override) const {
+#ifndef FELSIC_KERNELS_CUDA
+  (void)video_latents; (void)video_tokens; (void)video_coords; (void)text_cond;
+  (void)text_tokens; (void)t_norm; (void)out_video_vel; (void)audio_latents;
+  (void)audio_tokens; (void)out_audio_vel; (void)max_blocks_override;
+  error = "h3_dit_cuda_disabled";
+  return false;
+#else
+  if (!loaded_ || !video_latents || video_tokens == 0 || !text_cond || text_tokens == 0) {
+    error = "h3_dit_invalid_input";
+    return false;
+  }
+  const cudaError_t dst = cudaSetDevice(gpu_index_ >= 0 ? gpu_index_ : 0);
+  if (dst != cudaSuccess) {
+    error = std::string("h3_dit_set_device:") + cudaGetErrorString(dst);
+    return false;
+  }
+
+  constexpr uint32_t H = 5376u;
+  constexpr uint32_t HEADS = 56u;
+  constexpr uint32_t HD = 128u;
+  constexpr uint32_t QDIM = HEADS * HD; // 7168
+  constexpr uint32_t MLP_MID = 14336u;
+  constexpr uint32_t MLP_OUT = 28672u;
+  constexpr uint32_t COND_IN = 5120u;
+  constexpr uint32_t VID_PATCH = 96u;
+  constexpr uint32_t AUD_PATCH = 32u;
+
+  std::ifstream gf(path_, std::ios::binary);
+  if (!gf.is_open()) {
+    error = "h3_dit_reopen_failed";
+    return false;
+  }
+
+  constexpr uint64_t kMaxOff = static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max());
+  auto read_raw = [&](const std::string& name, uint64_t rows, uint64_t cols,
+                      std::vector<uint8_t>& buf, uint32_t& out_type) -> bool {
+    const auto it = tensors_.find(name);
+    if (it == tensors_.end()) { error = "h3_dit_missing:" + name; return false; }
+    uint64_t prod = 1;
+    for (uint64_t d : it->second.dims) {
+      if (d == 0 || prod > std::numeric_limits<uint64_t>::max() / d) { error = "h3_dit_bad_shape:" + name; return false; }
+      prod *= d;
+    }
+    if (rows == 0 || cols > std::numeric_limits<uint64_t>::max() / rows || prod != rows * cols) {
+      error = "h3_dit_shape_mismatch:" + name;
+      return false;
+    }
+    const uint64_t bytes = tensor_bytes(it->second.ggml_type, rows, cols);
+    if (bytes == 0 || it->second.abs_offset > kMaxOff || bytes > kMaxOff - it->second.abs_offset) {
+      error = "h3_dit_bad_type_or_size:" + name;
+      return false;
+    }
+    buf.resize(static_cast<size_t>(bytes));
+    gf.seekg(static_cast<std::streamoff>(it->second.abs_offset), std::ios::beg);
+    gf.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(bytes));
+    if (!gf.good()) { error = "h3_dit_short_read:" + name; return false; }
+    out_type = it->second.ggml_type;
+    return true;
+  };
+
+  auto read_vec_f32 = [&](const std::string& name, uint32_t len, std::vector<float>& out) -> bool {
+    std::vector<uint8_t> raw;
+    uint32_t tt = 0;
+    if (!read_raw(name, 1u, len, raw, tt)) return false;
+    if (tt != 0u && tt != 1u && tt != 30u) { error = "h3_dit_vec_bad_type:" + name; return false; }
+    decode_to_f32(raw.data(), tt, len, out);
+    return true;
+  };
+
+  DevBuf d_w, d_in, d_out;
+  auto linear_gpu = [&](const std::string& w_name, const std::string& b_name,
+                        const float* x_host, uint32_t m, uint32_t n, uint32_t k,
+                        std::vector<float>& y_host) -> bool {
+    std::vector<uint8_t> raw;
+    uint32_t tt = 0;
+    if (!read_raw(w_name, n, k, raw, tt)) return false;
+    y_host.resize(static_cast<size_t>(m) * n);
+    if (tt == 0u) {
+      std::vector<float> wf, bf;
+      decode_to_f32(raw.data(), tt, static_cast<size_t>(n) * k, wf);
+      if (!b_name.empty() && !read_vec_f32(b_name, n, bf)) return false;
+      linear_f32_cpu(x_host, wf.data(), bf.empty() ? nullptr : bf.data(), y_host.data(), m, n, k);
+      return true;
+    }
+    if (!d_w.upload(raw.data(), raw.size(), error) ||
+        !d_in.upload(x_host, static_cast<size_t>(m) * k * sizeof(float), error) ||
+        !d_out.alloc(static_cast<size_t>(m) * n * sizeof(float), error)) {
+      return false;
+    }
+    int rc = -1;
+    if (tt == 1u) rc = kernels::launch_h3_f16_gemm_f32(d_w.as<uint16_t>(), nullptr, d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 30u) rc = kernels::launch_h3_bf16_gemm_f32(d_w.as<uint16_t>(), nullptr, d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 10u) rc = kernels::launch_h3_q2k_gemm_f32(d_w.as<kernels::BlockQ2K>(), d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 11u) rc = kernels::launch_h3_q3k_gemm_f32(d_w.as<kernels::BlockQ3K>(), d_in.as<float>(), d_out.as<float>(), m, n, k);
+    else if (tt == 12u) rc = kernels::launch_h3_q4k_gemm_f32(d_w.as<kernels::BlockQ4K>(), d_in.as<float>(), d_out.as<float>(), m, n, k);
+    if (rc != 0) { error = "h3_dit_gemm_fail:" + w_name + ":" + std::to_string(rc); return false; }
+    const cudaError_t cst = cudaMemcpy(y_host.data(), d_out.ptr, y_host.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    if (cst != cudaSuccess) {
+      error = "h3_dit_d2h:" + w_name + ":" + cudaGetErrorString(cst);
+      return false;
+    }
+    if (!b_name.empty()) {
+      std::vector<float> bf;
+      if (!read_vec_f32(b_name, n, bf)) return false;
+      for (uint32_t t = 0; t < m; ++t) {
+        float* row = y_host.data() + static_cast<size_t>(t) * n;
+        for (uint32_t r = 0; r < n; ++r) row[r] += bf[r];
+      }
+    }
+    return true;
+  };
+
+  // 1. adaln_t_table lookup: stored [1025, 8] row-major -> interpolate t_emb[8].
+  std::vector<uint8_t> tab_raw;
+  uint32_t tab_tt = 0;
+  if (!read_raw("adaln_t_table", 1025u, 8u, tab_raw, tab_tt)) return false;
+  std::vector<float> tab_f32;
+  decode_to_f32(tab_raw.data(), tab_tt, 1025u * 8u, tab_f32);
+  const float tc = std::isfinite(t_norm) ? std::clamp(t_norm, 0.0f, 1.0f) : 0.0f;
+  const float pos = tc * 1024.0f;
+  const uint32_t i0 = static_cast<uint32_t>(std::floor(pos));
+  const uint32_t i1 = (i0 + 1u < 1025u) ? (i0 + 1u) : 1024u;
+  const float frac = pos - static_cast<float>(i0);
+  float t_emb[8];
+  for (uint32_t c = 0; c < 8u; ++c) {
+    t_emb[c] = tab_f32[static_cast<size_t>(i0) * 8u + c] * (1.0f - frac) +
+               tab_f32[static_cast<size_t>(i1) * 8u + c] * frac;
+  }
+
+  // 2. Project text condition [text_tokens, 5120] -> [text_tokens, 5376] and video patches [video_tokens, 96] -> [video_tokens, 5376].
+  std::vector<float> cond_h, vid_h, aud_h;
+  if (!linear_gpu("condition_proj.weight", "condition_proj.bias", text_cond, text_tokens, H, COND_IN, cond_h)) return false;
+  if (!linear_gpu("video_patch_proj.weight", "video_patch_proj.bias", video_latents, video_tokens, H, VID_PATCH, vid_h)) return false;
+  const bool use_aud = has_audio_ && audio_latents && audio_tokens > 0;
+  if (use_aud) {
+    if (!linear_gpu("audio_patch_proj.weight", "audio_patch_proj.bias", audio_latents, audio_tokens, H, AUD_PATCH, aud_h)) return false;
+  }
+
+  // 3. Helper for attention + SwiGLU MLP block (shared by token_refiner and main blocks).
+  std::vector<float> qkv, attn_out, proj, fc1, act, fc2, n1, n2, qn, kn, norm_buf;
+  auto run_attn = [&](const std::string& pfx, std::vector<float>& x, uint32_t S) -> bool {
+    if (!read_vec_f32(pfx + "attn.q_norm.weight", HD, qn) ||
+        !read_vec_f32(pfx + "attn.k_norm.weight", HD, kn) ||
+        !linear_gpu(pfx + "attn.qkv_proj.weight", "", x.data(), S, QDIM * 3u, H, qkv)) {
+      return false;
+    }
+    attn_out.assign(static_cast<size_t>(S) * QDIM, 0.0f);
+    std::vector<float> q(static_cast<size_t>(S) * QDIM), k(static_cast<size_t>(S) * QDIM), v(static_cast<size_t>(S) * QDIM);
+    for (uint32_t t = 0; t < S; ++t) {
+      const float* row = qkv.data() + static_cast<size_t>(t) * QDIM * 3u;
+      std::memcpy(q.data() + static_cast<size_t>(t) * QDIM, row, QDIM * sizeof(float));
+      std::memcpy(k.data() + static_cast<size_t>(t) * QDIM, row + QDIM, QDIM * sizeof(float));
+      std::memcpy(v.data() + static_cast<size_t>(t) * QDIM, row + QDIM * 2u, QDIM * sizeof(float));
+    }
+    rmsnorm_cpu(q.data(), qn.data(), q.data(), static_cast<size_t>(S) * HEADS, HD);
+    rmsnorm_cpu(k.data(), kn.data(), k.data(), static_cast<size_t>(S) * HEADS, HD);
+    const float sc = 1.0f / std::sqrt(static_cast<float>(HD));
+    std::vector<float> scores(S);
+    for (uint32_t t = 0; t < S; ++t) {
+      for (uint32_t h = 0; h < HEADS; ++h) {
+        const float* qv = q.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
+        float mx = -1e30f;
+        for (uint32_t s = 0; s < S; ++s) {
+          const float* kv = k.data() + (static_cast<size_t>(s) * HEADS + h) * HD;
+          float dot = 0.0f;
+          for (uint32_t d = 0; d < HD; ++d) dot += qv[d] * kv[d];
+          scores[s] = dot * sc;
+          if (scores[s] > mx) mx = scores[s];
+        }
+        float se = 0.0f;
+        for (uint32_t s = 0; s < S; ++s) { scores[s] = std::exp(scores[s] - mx); se += scores[s]; }
+        const float inv = (se > 0.0f && std::isfinite(se)) ? (1.0f / se) : 0.0f;
+        float* ov = attn_out.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
+        for (uint32_t s = 0; s < S; ++s) {
+          const float ws = scores[s] * inv;
+          const float* vv = v.data() + (static_cast<size_t>(s) * HEADS + h) * HD;
+          for (uint32_t d = 0; d < HD; ++d) ov[d] += ws * vv[d];
+        }
+      }
+    }
+    return linear_gpu(pfx + "attn.out_proj.weight", "", attn_out.data(), S, H, QDIM, proj);
+  };
+
+  auto run_mlp = [&](const std::string& pfx, const std::vector<float>& x, uint32_t S) -> bool {
+    if (!linear_gpu(pfx + "mlp.fc1.weight", "", x.data(), S, MLP_OUT, H, fc1)) return false;
+    act.resize(static_cast<size_t>(S) * MLP_MID);
+    for (uint32_t t = 0; t < S; ++t) {
+      const float* row = fc1.data() + static_cast<size_t>(t) * MLP_OUT;
+      float* dst = act.data() + static_cast<size_t>(t) * MLP_MID;
+      for (uint32_t i = 0; i < MLP_MID; ++i) {
+        const float g = row[i];
+        const float silu = g / (1.0f + std::exp(-g));
+        dst[i] = silu * row[MLP_MID + i];
+      }
+    }
+    return linear_gpu(pfx + "mlp.fc2.weight", "", act.data(), S, H, MLP_MID, proj);
+  };
+
+  // 4. Token refiner (2 blocks) over text tokens.
+  for (uint32_t ri = 0; ri < 2u; ++ri) {
+    const std::string pfx = "token_refiner.blocks." + std::to_string(ri) + ".";
+    if (!read_vec_f32(pfx + "norm1.weight", H, n1) || !read_vec_f32(pfx + "norm2.weight", H, n2)) return false;
+    norm_buf.resize(cond_h.size());
+    rmsnorm_cpu(cond_h.data(), n1.data(), norm_buf.data(), text_tokens, H);
+    if (!run_attn(pfx, norm_buf, text_tokens)) return false;
+    for (size_t i = 0; i < cond_h.size(); ++i) cond_h[i] += proj[i];
+    rmsnorm_cpu(cond_h.data(), n2.data(), norm_buf.data(), text_tokens, H);
+    if (!run_mlp(pfx, norm_buf, text_tokens)) return false;
+    for (size_t i = 0; i < cond_h.size(); ++i) cond_h[i] += proj[i];
+  }
+  {
+    std::vector<float> tfn;
+    if (!read_vec_f32("token_refiner.final_norm.weight", H, tfn)) return false;
+    rmsnorm_cpu(cond_h.data(), tfn.data(), cond_h.data(), text_tokens, H);
+  }
+
+  // 5. Concatenate joint sequence: [video | (optional audio) | text].
+  const uint64_t s_total_u64 = static_cast<uint64_t>(video_tokens) +
+                               (use_aud ? static_cast<uint64_t>(audio_tokens) : 0ULL) +
+                               static_cast<uint64_t>(text_tokens);
+  if (s_total_u64 == 0 || s_total_u64 > std::numeric_limits<uint32_t>::max()) {
+    error = "h3_dit_seq_len_overflow";
+    return false;
+  }
+  const uint32_t S_total = static_cast<uint32_t>(s_total_u64);
+  std::vector<float> x(static_cast<size_t>(S_total) * H);
+  std::memcpy(x.data(), vid_h.data(), vid_h.size() * sizeof(float));
+  size_t off = vid_h.size();
+  if (use_aud) {
+    std::memcpy(x.data() + off, aud_h.data(), aud_h.size() * sizeof(float));
+    off += aud_h.size();
+  }
+  std::memcpy(x.data() + off, cond_h.data(), cond_h.size() * sizeof(float));
+
+  // 6. Main DiT blocks (with AdaLN modulation).
+  const uint32_t n_run = (max_blocks_override > 0 && max_blocks_override < num_blocks_)
+                             ? max_blocks_override
+                             : num_blocks_;
+  std::vector<float> mod;
+  for (uint32_t bi = 0; bi < n_run; ++bi) {
+    const std::string pfx = "blocks." + std::to_string(bi) + ".";
+    if (!read_vec_f32(pfx + "norm1.weight", H, n1) ||
+        !read_vec_f32(pfx + "norm2.weight", H, n2) ||
+        !linear_gpu(pfx + "adaln_proj.linear.weight", pfx + "adaln_proj.linear.bias", t_emb, 1u, 18u * H, 8u, mod)) {
+      return false;
+    }
+    // First 6*H modulation slice applies to the primary stream (shift/scale/gate x MSA/MLP).
+    const float* sh1 = mod.data() + 0u * H;
+    const float* sc1 = mod.data() + 1u * H;
+    const float* gt1 = mod.data() + 2u * H;
+    const float* sh2 = mod.data() + 3u * H;
+    const float* sc2 = mod.data() + 4u * H;
+    const float* gt2 = mod.data() + 5u * H;
+
+    norm_buf.resize(x.size());
+    rmsnorm_cpu(x.data(), n1.data(), norm_buf.data(), S_total, H);
+    for (uint32_t t = 0; t < S_total; ++t) {
+      float* r = norm_buf.data() + static_cast<size_t>(t) * H;
+      for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + sc1[c]) + sh1[c];
+    }
+    if (!run_attn(pfx, norm_buf, S_total)) return false;
+    for (uint32_t t = 0; t < S_total; ++t) {
+      float* xr = x.data() + static_cast<size_t>(t) * H;
+      const float* pr = proj.data() + static_cast<size_t>(t) * H;
+      for (uint32_t c = 0; c < H; ++c) xr[c] += pr[c] * gt1[c];
+    }
+
+    rmsnorm_cpu(x.data(), n2.data(), norm_buf.data(), S_total, H);
+    for (uint32_t t = 0; t < S_total; ++t) {
+      float* r = norm_buf.data() + static_cast<size_t>(t) * H;
+      for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + sc2[c]) + sh2[c];
+    }
+    if (!run_mlp(pfx, norm_buf, S_total)) return false;
+    for (uint32_t t = 0; t < S_total; ++t) {
+      float* xr = x.data() + static_cast<size_t>(t) * H;
+      const float* pr = proj.data() + static_cast<size_t>(t) * H;
+      for (uint32_t c = 0; c < H; ++c) xr[c] += pr[c] * gt2[c];
+    }
+  }
+
+  // 7. Final layer AdaLN + norm + video_out (and optional audio_out).
+  std::vector<float> fn, fmod;
+  if (!read_vec_f32("final_layer.norm.weight", H, fn) ||
+      !linear_gpu("final_layer.adaln_proj.linear.weight", "final_layer.adaln_proj.linear.bias", t_emb, 1u, 2u * H, 8u, fmod)) {
+    return false;
+  }
+  const float* fsh = fmod.data();
+  const float* fsc = fmod.data() + H;
+  std::vector<float> vid_final(static_cast<size_t>(video_tokens) * H);
+  rmsnorm_cpu(x.data(), fn.data(), vid_final.data(), video_tokens, H);
+  for (uint32_t t = 0; t < video_tokens; ++t) {
+    float* r = vid_final.data() + static_cast<size_t>(t) * H;
+    for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + fsc[c]) + fsh[c];
+  }
+  if (!linear_gpu("final_layer.video_out.weight", "final_layer.video_out.bias",
+                  vid_final.data(), video_tokens, video_out_dim_, H, out_video_vel)) {
+    return false;
+  }
+  if (use_aud && out_audio_vel) {
+    std::vector<float> aud_final(static_cast<size_t>(audio_tokens) * H);
+    rmsnorm_cpu(x.data() + static_cast<size_t>(video_tokens) * H, fn.data(), aud_final.data(), audio_tokens, H);
+    for (uint32_t t = 0; t < audio_tokens; ++t) {
+      float* r = aud_final.data() + static_cast<size_t>(t) * H;
+      for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + fsc[c]) + fsh[c];
+    }
+    if (!linear_gpu("final_layer.audio_out.weight", "final_layer.audio_out.bias",
+                    aud_final.data(), audio_tokens, AUD_PATCH, H, *out_audio_vel)) {
+      return false;
+    }
+  }
+  if (video_coords) {
+    error = "h3_dit_3d_rope_not_yet_wired";
+    return false;
+  }
+  return true;
+#endif
+}
+
+} // namespace felsic::video

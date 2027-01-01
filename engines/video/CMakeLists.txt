@@ -8,6 +8,7 @@ add_library(felsic_video STATIC
   src/h3_vae_decoder.cpp
   src/h3_postprocess.cpp
   src/h3_qwen3vl_runner.cpp
+  src/h3_dit_runner.cpp
 )
 
 target_include_directories(felsic_video PUBLIC

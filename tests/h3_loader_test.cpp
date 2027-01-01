@@ -3,14 +3,17 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/video/h3_config.hpp"
+#include "felsic/video/h3_dit_runner.hpp"
 #include "felsic/video/h3_postprocess.hpp"
 #include "felsic/video/h3_qwen3vl_runner.hpp"
 #include "felsic/video/h3_vae.hpp"
 #include "felsic/video/h3_vae_decoder.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <vector>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -232,6 +235,27 @@ int main() {
       }
       std::cout << "[PASS] h3_loader_test local H3 Image DiT audited (arch=" << a.architecture
                 << " tensors=" << a.tensor_count << " blocks=" << a.block_count << ")\n";
+#ifdef FELSIC_KERNELS_CUDA
+      felsic::video::H3DitRunner img_dit(env_img, 0);
+      std::string derr;
+      if (!img_dit.load_index(derr) || img_dit.num_blocks() != 50) {
+        std::cerr << "FAIL H3 Image DiT load_index: " << derr << "\n";
+        return 1;
+      }
+      std::vector<float> vlat(2u * 96u, 0.05f), tcond(4u * 5120u, 0.01f), vvel;
+      if (!img_dit.predict_velocity_f32(vlat.data(), 2u, nullptr, tcond.data(), 4u, 0.5f, vvel, derr, nullptr, 0, nullptr, 2u) ||
+          vvel.size() != 2u * img_dit.video_out_dim()) {
+        std::cerr << "FAIL H3 Image DiT forward: " << derr << "\n";
+        return 1;
+      }
+      float dmax = 0.0f;
+      for (float v : vvel) {
+        if (!std::isfinite(v)) { std::cerr << "FAIL non-finite H3 Image DiT output\n"; return 1; }
+        dmax = std::max(dmax, std::fabs(v));
+      }
+      std::cout << "[PASS] h3_dit_runner IMAGE forward (blocks=2/50, out=" << vvel.size()
+                << ", out_dim=" << img_dit.video_out_dim() << ", max_abs=" << dmax << ")\n";
+#endif
     }
   }
   if (const char* env_vid = std::getenv("FELSIC_H3_VID_DIT_PATH")) {
@@ -245,6 +269,32 @@ int main() {
       }
       std::cout << "[PASS] h3_loader_test local H3 Video DiT audited (arch=" << a.architecture
                 << " tensors=" << a.tensor_count << " blocks=" << a.block_count << ")\n";
+#ifdef FELSIC_KERNELS_CUDA
+      felsic::video::H3DitRunner vid_dit(env_vid, 0);
+      std::string derr;
+      if (!vid_dit.load_index(derr) || !vid_dit.has_audio() || vid_dit.num_blocks() != 50) {
+        std::cerr << "FAIL H3 Video DiT load_index: " << derr << "\n";
+        return 1;
+      }
+      std::vector<float> vlat(2u * 96u, 0.05f), alat(2u * 32u, 0.02f), tcond(4u * 5120u, 0.01f), vvel, avel;
+      if (!vid_dit.predict_velocity_f32(vlat.data(), 2u, nullptr, tcond.data(), 4u, 0.5f, vvel, derr,
+                                        alat.data(), 2u, &avel, 2u) ||
+          vvel.size() != 2u * vid_dit.video_out_dim() || avel.size() != 2u * 32u) {
+        std::cerr << "FAIL H3 Video DiT forward: " << derr << "\n";
+        return 1;
+      }
+      float vmax = 0.0f, amax = 0.0f;
+      for (float v : vvel) {
+        if (!std::isfinite(v)) { std::cerr << "FAIL non-finite H3 Video DiT output\n"; return 1; }
+        vmax = std::max(vmax, std::fabs(v));
+      }
+      for (float v : avel) {
+        if (!std::isfinite(v)) { std::cerr << "FAIL non-finite H3 Audio DiT output\n"; return 1; }
+        amax = std::max(amax, std::fabs(v));
+      }
+      std::cout << "[PASS] h3_dit_runner VIDEO+AUDIO forward (blocks=2/50, vid_out=" << vvel.size()
+                << ", aud_out=" << avel.size() << ", vmax=" << vmax << ", amax=" << amax << ")\n";
+#endif
     }
   }
   if (const char* env_te = std::getenv("FELSIC_H3_TE_PATH")) {
