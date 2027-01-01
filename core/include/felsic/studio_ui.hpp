@@ -1717,9 +1717,15 @@ function updateModelSub() {
       ? 'H3 FL2VA Q4_K_M · Media GPU'
       : i18n('sub_video');
   } else {
-    document.getElementById('modelSub').textContent = expert
-      ? 'Strata HTTP bridge · LLM GPU'
-      : ((modelState.agnes || modelState.strata) ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
+    if (modelState.agnes && !modelState.strata) {
+      document.getElementById('modelSub').textContent = expert
+        ? 'Agnes 3.1 Flash · Felsic native'
+        : 'Agnes 3.1 Flash · Felsic';
+    } else {
+      document.getElementById('modelSub').textContent = expert
+        ? 'Strata HTTP bridge · LLM GPU'
+        : ((modelState.agnes || modelState.strata) ? i18n('sub_chat_ready') : i18n('sub_chat_off'));
+    }
   }
 }
 
@@ -1998,6 +2004,9 @@ async function runChatTurn(session, turnEl, text) {
       let buf = '';
       let fullReply = '';
       let streamErr = '';
+      let usedModel = modelToSend;
+      let chunkCount = 0;
+      let tFirst = 0;
       const streamEl = document.getElementById('stream');
       const processSseLine = (rawLine) => {
         const line = rawLine.trim();
@@ -2010,8 +2019,11 @@ async function runChatTurn(session, turnEl, text) {
             streamErr = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
             return;
           }
+          if (j && typeof j.model === 'string' && j.model) usedModel = j.model;
           const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
           if (delta && typeof delta.content === 'string' && delta.content) {
+            if (!tFirst) tFirst = performance.now();
+            chunkCount += 1;
             fullReply += delta.content;
             b.textContent = fullReply;
             if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
@@ -2037,6 +2049,14 @@ async function runChatTurn(session, turnEl, text) {
         b.textContent = record.error;
       } else {
         record.reply = fullReply;
+        record.model = usedModel;
+        const dtS = tFirst ? Math.max(0.001, (performance.now() - tFirst) / 1000) : 0;
+        const label = usedModel === 'agnes-3.1-flash' ? 'Agnes 3.1 Flash · Felsic' : usedModel;
+        const tps = (chunkCount > 1 && dtS > 0) ? (' · ' + (chunkCount / dtS).toFixed(1) + ' tok/s') : '';
+        const meta = document.createElement('div');
+        meta.style.cssText = 'font-size:11px;color:var(--muted);margin-top:4px;';
+        meta.textContent = label + tps;
+        turnEl.appendChild(meta);
       }
       saveSessions();
       if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;

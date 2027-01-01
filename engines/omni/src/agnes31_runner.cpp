@@ -6,6 +6,7 @@
 
 #include "felsic_kernels/omni_ops.hpp"
 #include "felsic_kernels/omni_quant_dispatch.hpp"
+#include "felsic_kernels/omni_qwen4_moe.hpp"
 #include "felsic_kernels/omni_qwen4_ops.hpp"
 
 #include <cuda_runtime.h>
@@ -164,8 +165,19 @@ struct HostExperts {
   uint64_t expert_bytes = 0;
 };
 
+inline void dispatch_gemv(uint32_t type, const uint8_t* d_w, const float* d_x, float* d_y,
+                          uint32_t rows, uint32_t cols, cudaStream_t stream) noexcept {
+  if (type == 8u && cols <= 12288u && (cols % 32u) == 0u) {
+    felsic::kernels::launch_q8_0_gemv_fast_f32(d_w, d_x, d_y, rows, cols, stream);
+  } else {
+    felsic::kernels::launch_quant_gemv_f32(type, d_w, d_x, d_y, rows, cols, stream);
+  }
+}
+
 struct DevLayer {
   bool linear = false;
+  bool experts_resident = false;
+  int gpu_slot = 0; // 0 = primary GPU, 1 = secondary GPU (Dual-GPU Split)
   const float* hc_attn_norm = nullptr;
   DevMatrix hc_attn_down_inject;
   DevMatrix hc_attn_up;
@@ -199,6 +211,9 @@ struct DevLayer {
   HostExperts gate_exps;
   HostExperts up_exps;
   HostExperts down_exps;
+  const uint8_t* d_gate_all = nullptr; // all 256 experts resident in VRAM (Split mode!)
+  const uint8_t* d_up_all = nullptr;
+  const uint8_t* d_down_all = nullptr;
 };
 
 struct ExpertKey {
@@ -224,8 +239,41 @@ struct ExpertCacheEntry {
 
 } // namespace
 
+struct GpuScratch {
+  int device_index = -1;
+  cudaStream_t stream = nullptr;
+  std::vector<uint8_t*> allocs;
+  float* d_H = nullptr;             // [8192]
+  float* d_N = nullptr;             // [8192]
+  float* d_down_out = nullptr;      // [260]
+  float* d_low = nullptr;           // [256]
+  float* d_inject = nullptr;        // [4]
+  float* d_up_out = nullptr;        // [8192]
+  float* d_x = nullptr;             // [2048]
+  float* d_y = nullptr;             // [2048]
+  float* d_qkv_gate = nullptr;      // [12288]
+  float* d_qkv_scratch = nullptr;   // [8192]
+  float* d_beta_alpha = nullptr;    // [64]
+  float* d_attn_out = nullptr;      // [4096]
+  float* d_q_gate = nullptr;        // [8192]
+  float* d_kv = nullptr;            // [1024]
+  float* d_router_logits = nullptr; // [256]
+  int32_t* d_topk_idx = nullptr;    // [8]
+  float* d_topk_w = nullptr;        // [8]
+  float* d_shexp_gate = nullptr;    // [1]
+  float* d_ffn_gate = nullptr;      // [512]
+  float* d_ffn_up = nullptr;        // [512]
+  float* d_ffn_act = nullptr;       // [512]
+  float* d_ffn_act_all = nullptr;   // [8 * 512] (grouped MoE!)
+  float* d_ffn_out = nullptr;       // [2048]
+  float* d_moe_sum = nullptr;       // [2048]
+};
+
 struct Agnes31Runner::Impl {
   int device_index = 0;
+  int second_device_index = -1;
+  bool split_mode = false;
+  uint32_t split_layer = 24;
   uint32_t max_seq_len = 2048;
   uint64_t expert_cache_limit = 0;
   uint64_t expert_cache_used = 0;
@@ -235,14 +283,17 @@ struct Agnes31Runner::Impl {
   Agnes31Model model;
   std::vector<uint8_t*> trunk_allocs;
   std::vector<DevLayer> layers;
+  GpuScratch sc[2];
+  std::vector<float> h_relay; // fallback relay if P2P not enabled
 
-  // Output head & final HC
+  // Output head & final HC (live on output_slot = split_mode ? 1 : 0)
+  int output_slot = 0;
   const float* output_hc_norm = nullptr;
   DevMatrix output_hc_down;
   DevMatrix output_hc_up;
   DevMatrix output_weight;
 
-  // PLE (blk.1)
+  // PLE (blk.1, lives on slot 0)
   DevMatrix ple_key;
   DevMatrix ple_value;
   const float* ple_norm_key = nullptr;
@@ -257,7 +308,7 @@ struct Agnes31Runner::Impl {
   std::vector<float*> kv_v_caches;     // 48 entries
   float* d_ple_b_hist = nullptr;       // [10, 8192]
 
-  // Scratch buffers (GPU)
+  // Scratch buffers (GPU) — aliased to sc[0] for minimal diff
   float* d_H = nullptr;          // [8192]
   float* d_N = nullptr;          // [8192]
   float* d_down_out = nullptr;   // [260]
@@ -304,7 +355,7 @@ struct Agnes31Runner::Impl {
   std::vector<float> h_topk_w;
   std::vector<int32_t> tok_hist;
 
-  bool upload_raw(const void* src, uint64_t bytes, uint8_t** out_ptr, std::string& error) {
+  bool upload_raw(const void* src, uint64_t bytes, uint8_t** out_ptr, std::string& error, int slot = 0) {
     void* p = nullptr;
     cudaError_t err = cudaMalloc(&p, bytes);
     if (err != cudaSuccess) {
@@ -317,12 +368,13 @@ struct Agnes31Runner::Impl {
       error = std::string("cudaMemcpy_failed:") + cudaGetErrorString(err);
       return false;
     }
-    trunk_allocs.push_back(static_cast<uint8_t*>(p));
+    if (slot == 1 && sc[1].device_index >= 0) sc[1].allocs.push_back(static_cast<uint8_t*>(p));
+    else trunk_allocs.push_back(static_cast<uint8_t*>(p));
     *out_ptr = static_cast<uint8_t*>(p);
     return true;
   }
 
-  bool upload_matrix(const std::string& name, DevMatrix& out, uint64_t& total_bytes, std::string& error) {
+  bool upload_matrix(const std::string& name, DevMatrix& out, uint64_t& total_bytes, std::string& error, int slot = 0) {
     const TensorView* tv = model.find_tensor(name);
     if (!tv) {
       error = "missing_tensor:" + name;
@@ -333,7 +385,7 @@ struct Agnes31Runner::Impl {
       return false;
     }
     uint8_t* ptr = nullptr;
-    if (!upload_raw(tv->data, tv->n_bytes, &ptr, error)) return false;
+    if (!upload_raw(tv->data, tv->n_bytes, &ptr, error, slot)) return false;
     out.d_ptr = ptr;
     out.type = tv->ggml_type;
     out.cols = static_cast<uint32_t>(tv->ne0());
@@ -342,7 +394,7 @@ struct Agnes31Runner::Impl {
     return true;
   }
 
-  bool upload_f32_vec(const std::string& name, const float** out, uint64_t& total_bytes, std::string& error) {
+  bool upload_f32_vec(const std::string& name, const float** out, uint64_t& total_bytes, std::string& error, int slot = 0) {
     const TensorView* tv = model.find_tensor(name);
     if (!tv) {
       error = "missing_tensor:" + name;
@@ -368,9 +420,24 @@ struct Agnes31Runner::Impl {
       src = tmp.data();
     }
     uint8_t* ptr = nullptr;
-    if (!upload_raw(src, bytes, &ptr, error)) return false;
+    if (!upload_raw(src, bytes, &ptr, error, slot)) return false;
     *out = reinterpret_cast<const float*>(ptr);
     total_bytes += bytes;
+    return true;
+  }
+
+  bool upload_experts_resident(const std::string& name, const HostExperts& he, const uint8_t** d_out,
+                               uint64_t& total_bytes, int slot, std::string& error) {
+    const TensorView* tv = model.find_tensor(name);
+    if (!tv) { error = "missing_tensor:" + name; return false; }
+    if (tv->n_bytes < he.expert_bytes * 256ULL) {
+      error = "expert_tensor_size_mismatch:" + name;
+      return false;
+    }
+    uint8_t* ptr = nullptr;
+    if (!upload_raw(tv->data, tv->n_bytes, &ptr, error, slot)) return false;
+    *d_out = ptr;
+    total_bytes += tv->n_bytes;
     return true;
   }
 
@@ -530,129 +597,164 @@ struct Agnes31Runner::Impl {
     if (tok_hist.size() <= pos) tok_hist.resize(pos + 1, model.meta().ple_eos_token_id);
     tok_hist[pos] = token_id;
 
-    // 1. Token embedding lookup on CPU (0 VRAM!) -> broadcast to 4 residual streams H[4, 2048].
+    // 1. Token embedding lookup on CPU (0 VRAM!) -> broadcast to 4 residual streams H[4, 2048] on GPU 0.
+    cudaSetDevice(device_index);
     dequant_row_generic(*embd_tv, static_cast<uint64_t>(token_id), h_embd.data());
     for (uint32_t s = 0; s < 4u; ++s) {
-      cudaMemcpyAsync(d_H + s * 2048u, h_embd.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, stream);
+      cudaMemcpyAsync(sc[0].d_H + s * 2048u, h_embd.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, sc[0].stream);
     }
 
+    int cur_slot = 0;
     // 2. 48 trunk layers
     for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
       const DevLayer& ly = layers[l];
+      if (ly.gpu_slot != cur_slot) {
+        // Single 32 KiB residual stream handoff GPU 0 -> GPU 1!
+        const int next_slot = ly.gpu_slot;
+        cudaError_t ce = cudaStreamSynchronize(sc[cur_slot].stream);
+        if (ce == cudaSuccess) {
+          ce = cudaMemcpy(h_relay.data(), sc[cur_slot].d_H, 8192u * sizeof(float), cudaMemcpyDeviceToHost);
+        }
+        if (ce == cudaSuccess) {
+          ce = cudaSetDevice(sc[next_slot].device_index);
+        }
+        if (ce == cudaSuccess) {
+          ce = cudaMemcpyAsync(sc[next_slot].d_H, h_relay.data(), 8192u * sizeof(float), cudaMemcpyHostToDevice, sc[next_slot].stream);
+        }
+        if (ce != cudaSuccess) {
+          out_error = std::string("split_relay_error:") + cudaGetErrorString(ce);
+          return -1;
+        }
+        cur_slot = next_slot;
+      }
+      GpuScratch& S = sc[cur_slot];
+      cudaStream_t st = S.stream;
 
-      // PLE N-gram injection at front of blk.1
+      // PLE N-gram injection at front of blk.1 (always on slot 0)
       if (l == Agnes31Config::kPleLayerIndex && model.has_ple_table() && model.meta().has_ple_meta) {
         compute_ple_embedding(pos);
-        cudaMemcpyAsync(d_ple_in, h_ple.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, stream);
-        launch_quant_gemv_f32(ple_key.type, ple_key.d_ptr, d_ple_in, d_ple_k, ple_key.rows, ple_key.cols, stream);
-        launch_quant_gemv_f32(ple_value.type, ple_value.d_ptr, d_ple_in, d_ple_v, ple_value.rows, ple_value.cols, stream);
-        launch_ple_mix_f32(d_H, d_ple_k, d_ple_v, ple_norm_key, ple_norm_query, ple_norm_conv,
-                           ple_conv1d, d_ple_b_hist, pos, Agnes31Config::kRmsEps, stream);
+        cudaMemcpyAsync(d_ple_in, h_ple.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, st);
+        dispatch_gemv(ple_key.type, ple_key.d_ptr, d_ple_in, d_ple_k, ple_key.rows, ple_key.cols, st);
+        dispatch_gemv(ple_value.type, ple_value.d_ptr, d_ple_in, d_ple_v, ple_value.rows, ple_value.cols, st);
+        launch_ple_mix_f32(S.d_H, d_ple_k, d_ple_v, ple_norm_key, ple_norm_query, ple_norm_conv,
+                           ple_conv1d, d_ple_b_hist, pos, Agnes31Config::kRmsEps, st);
       }
 
       // --- Attention HC read ---
-      launch_hc_norm_streams_f32(d_H, ly.hc_attn_norm, d_N, 4u, 2048u, Agnes31Config::kRmsEps, stream);
-      launch_quant_gemv_f32(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
-                            d_N, d_down_out, 260u, 8192u, stream);
-      launch_hc_low_and_inject_f32(d_down_out, d_low, d_inject, 256u, 4u, stream);
-      launch_quant_gemv_f32(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr,
-                            d_low, d_up_out, 8192u, 256u, stream);
-      launch_hc_mix_f32(d_up_out, d_N, d_x, 4u, 2048u, stream);
+      launch_hc_norm_streams_f32(S.d_H, ly.hc_attn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      dispatch_gemv(ly.hc_attn_down_inject.type, ly.hc_attn_down_inject.d_ptr,
+                    S.d_N, S.d_down_out, 260u, 8192u, st);
+      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+      dispatch_gemv(ly.hc_attn_up.type, ly.hc_attn_up.d_ptr,
+                    S.d_low, S.d_up_out, 8192u, 256u, st);
+      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
 
       // --- Attention / GDN block ---
       if (ly.linear) {
-        launch_quant_gemv_f32(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
-                              d_x, d_qkv_gate, 12288u, 2048u, stream);
-        launch_quant_gemv_f32(ly.ssm_beta_alpha.type, ly.ssm_beta_alpha.d_ptr,
-                              d_x, d_beta_alpha, 64u, 2048u, stream);
-        launch_gdn_qwen4_step_f32(d_qkv_gate, d_beta_alpha, ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt,
-                                  ly.ssm_norm, gdn_conv_states[l], gdn_states[l], d_qkv_scratch,
-                                  d_attn_out, Agnes31Config::kRmsEps, stream);
-        launch_quant_gemv_f32(ly.ssm_out.type, ly.ssm_out.d_ptr,
-                              d_attn_out, d_y, 2048u, 4096u, stream);
+        dispatch_gemv(ly.attn_qkv_gate.type, ly.attn_qkv_gate.d_ptr,
+                      S.d_x, S.d_qkv_gate, 12288u, 2048u, st);
+        dispatch_gemv(ly.ssm_beta_alpha.type, ly.ssm_beta_alpha.d_ptr,
+                      S.d_x, S.d_beta_alpha, 64u, 2048u, st);
+        launch_gdn_qwen4_step_f32(S.d_qkv_gate, S.d_beta_alpha, ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt,
+                                  ly.ssm_norm, gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
+                                  S.d_attn_out, Agnes31Config::kRmsEps, st);
+        dispatch_gemv(ly.ssm_out.type, ly.ssm_out.d_ptr,
+                      S.d_attn_out, S.d_y, 2048u, 4096u, st);
       } else {
-        launch_quant_gemv_f32(ly.attn_q.type, ly.attn_q.d_ptr,
-                              d_x, d_q_gate, 8192u, 2048u, stream);
-        launch_quant_gemv_f32(ly.attn_k.type, ly.attn_k.d_ptr,
-                              d_x, d_kv, 512u, 2048u, stream);
-        launch_quant_gemv_f32(ly.attn_v.type, ly.attn_v.d_ptr,
-                              d_x, d_kv + 512u, 512u, 2048u, stream);
-        launch_qwen4_attn_step_f32(d_q_gate, d_kv, d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
-                                   kv_k_caches[l], kv_v_caches[l], d_attn_out, pos, max_seq_len,
-                                   Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, stream);
-        launch_quant_gemv_f32(ly.attn_output.type, ly.attn_output.d_ptr,
-                              d_attn_out, d_y, 2048u, 4096u, stream);
+        dispatch_gemv(ly.attn_q.type, ly.attn_q.d_ptr,
+                      S.d_x, S.d_q_gate, 8192u, 2048u, st);
+        dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr,
+                      S.d_x, S.d_kv, 512u, 2048u, st);
+        dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
+                      S.d_x, S.d_kv + 512u, 512u, 2048u, st);
+        launch_qwen4_attn_step_f32(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
+                                   kv_k_caches[l], kv_v_caches[l], S.d_attn_out, pos, max_seq_len,
+                                   Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+        dispatch_gemv(ly.attn_output.type, ly.attn_output.d_ptr,
+                      S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
 
       // Inject attention output into residual streams H
-      launch_hc_inject_add_f32(d_H, d_inject, d_y, nullptr, nullptr, 4u, 2048u, stream);
+      launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr, 4u, 2048u, st);
 
       // --- FFN / MoE HC read ---
-      launch_hc_norm_streams_f32(d_H, ly.hc_ffn_norm, d_N, 4u, 2048u, Agnes31Config::kRmsEps, stream);
-      launch_quant_gemv_f32(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
-                            d_N, d_down_out, 260u, 8192u, stream);
-      launch_hc_low_and_inject_f32(d_down_out, d_low, d_inject, 256u, 4u, stream);
-      launch_quant_gemv_f32(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr,
-                            d_low, d_up_out, 8192u, 256u, stream);
-      launch_hc_mix_f32(d_up_out, d_N, d_x, 4u, 2048u, stream);
+      launch_hc_norm_streams_f32(S.d_H, ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
+                    S.d_N, S.d_down_out, 260u, 8192u, st);
+      launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
+      dispatch_gemv(ly.hc_ffn_up.type, ly.hc_ffn_up.d_ptr,
+                    S.d_low, S.d_up_out, 8192u, 256u, st);
+      launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
 
       // Router + shared expert gate
-      launch_quant_gemv_f32(ly.router.type, ly.router.d_ptr,
-                            d_x, d_router_logits, 256u, 2048u, stream);
-      launch_moe_topk_softmax_f32(d_router_logits, 1u, 256u, 8u, d_topk_idx, d_topk_w, stream);
-      launch_quant_gemv_f32(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr,
-                            d_x, d_shexp_gate, 1u, 2048u, stream);
-      launch_sigmoid_scalar_f32(d_shexp_gate, stream);
+      dispatch_gemv(ly.router.type, ly.router.d_ptr,
+                    S.d_x, S.d_router_logits, 256u, 2048u, st);
+      launch_moe_topk_softmax_f32(S.d_router_logits, 1u, 256u, 8u, S.d_topk_idx, S.d_topk_w, st);
+      dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr,
+                    S.d_x, S.d_shexp_gate, 1u, 2048u, st);
+      launch_sigmoid_scalar_f32(S.d_shexp_gate, st);
 
       // Shared expert forward
-      launch_quant_gemv_f32(ly.shexp_gate.type, ly.shexp_gate.d_ptr,
-                            d_x, d_ffn_gate, 512u, 2048u, stream);
-      launch_quant_gemv_f32(ly.shexp_up.type, ly.shexp_up.d_ptr,
-                            d_x, d_ffn_up, 512u, 2048u, stream);
-      launch_swiglu_f32(d_ffn_gate, d_ffn_up, d_ffn_act, 512u, stream);
-      launch_quant_gemv_f32(ly.shexp_down.type, ly.shexp_down.d_ptr,
-                            d_ffn_act, d_y, 2048u, 512u, stream);
+      dispatch_gemv(ly.shexp_gate.type, ly.shexp_gate.d_ptr,
+                    S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+      dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr,
+                    S.d_x, S.d_ffn_up, 512u, 2048u, st);
+      launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+      dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr,
+                    S.d_ffn_act, S.d_y, 2048u, 512u, st);
 
-      // Routed experts (top-8)
-      cudaMemcpyAsync(h_topk_idx.data(), d_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
-      cudaMemcpyAsync(h_topk_w.data(), d_topk_w, 8u * sizeof(float), cudaMemcpyDeviceToHost, stream);
-      cudaStreamSynchronize(stream);
+      // Routed experts (top-8): ZERO CPU SYNC path when experts are resident in VRAM!
+      if (ly.experts_resident) {
+        launch_qwen4_grouped_moe_gate_up_swiglu_f32(
+            ly.gate_exps.type, ly.d_gate_all, ly.gate_exps.expert_bytes,
+            ly.up_exps.type, ly.d_up_all, ly.up_exps.expert_bytes,
+            S.d_topk_idx, 256u, 8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+        launch_qwen4_grouped_moe_down_sum_f32(
+            ly.down_exps.type, ly.d_down_all, ly.down_exps.expert_bytes,
+            S.d_topk_idx, S.d_topk_w, 256u, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
+      } else {
+        cudaMemcpyAsync(h_topk_idx.data(), S.d_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
+        cudaMemcpyAsync(h_topk_w.data(), S.d_topk_w, 8u * sizeof(float), cudaMemcpyDeviceToHost, st);
+        cudaStreamSynchronize(st);
 
-      cudaMemsetAsync(d_moe_sum, 0, 2048u * sizeof(float), stream);
-      for (uint32_t k = 0; k < 8u; ++k) {
-        const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
-        const float ew = h_topk_w[k];
-        const uint8_t* dg = fetch_expert(l, eid, 0, ly.gate_exps);
-        const uint8_t* du = fetch_expert(l, eid, 1, ly.up_exps);
-        const uint8_t* dd = fetch_expert(l, eid, 2, ly.down_exps);
-        if (!dg || !du || !dd) continue;
-        launch_quant_gemv_f32(ly.gate_exps.type, dg, d_x, d_ffn_gate, 512u, 2048u, stream);
-        launch_quant_gemv_f32(ly.up_exps.type, du, d_x, d_ffn_up, 512u, 2048u, stream);
-        launch_swiglu_f32(d_ffn_gate, d_ffn_up, d_ffn_act, 512u, stream);
-        launch_quant_gemv_f32(ly.down_exps.type, dd, d_ffn_act, d_ffn_out, 2048u, 512u, stream);
-        launch_vec_add_scaled_f32(d_moe_sum, d_ffn_out, ew, nullptr, 2048u, stream);
+        cudaMemsetAsync(S.d_moe_sum, 0, 2048u * sizeof(float), st);
+        for (uint32_t k = 0; k < 8u; ++k) {
+          const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
+          const float ew = h_topk_w[k];
+          const uint8_t* dg = fetch_expert(l, eid, 0, ly.gate_exps);
+          const uint8_t* du = fetch_expert(l, eid, 1, ly.up_exps);
+          const uint8_t* dd = fetch_expert(l, eid, 2, ly.down_exps);
+          if (!dg || !du || !dd) continue;
+          dispatch_gemv(ly.gate_exps.type, dg, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+          dispatch_gemv(ly.up_exps.type, du, S.d_x, S.d_ffn_up, 512u, 2048u, st);
+          launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+          dispatch_gemv(ly.down_exps.type, dd, S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
+          launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, ew, nullptr, 2048u, st);
+        }
       }
 
       // Inject routed + sigmoid(shexp_gate) * shared into residual streams H
-      launch_hc_inject_add_f32(d_H, d_inject, d_moe_sum, d_y, d_shexp_gate, 4u, 2048u, stream);
+      launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_moe_sum, S.d_y, S.d_shexp_gate, 4u, 2048u, st);
     }
 
-    // 3. Final output HC read (no inject) + LM head + GPU argmax
-    launch_hc_norm_streams_f32(d_H, output_hc_norm, d_N, 4u, 2048u, Agnes31Config::kRmsEps, stream);
-    launch_quant_gemv_f32(output_hc_down.type, output_hc_down.d_ptr,
-                          d_N, d_down_out, 256u, 8192u, stream);
-    launch_hc_low_and_inject_f32(d_down_out, d_low, nullptr, 256u, 4u, stream);
-    launch_quant_gemv_f32(output_hc_up.type, output_hc_up.d_ptr,
-                          d_low, d_up_out, 8192u, 256u, stream);
-    launch_hc_mix_f32(d_up_out, d_N, d_x, 4u, 2048u, stream);
+    // 3. Final output HC read (no inject) + LM head + GPU argmax on output_slot
+    GpuScratch& OS = sc[output_slot];
+    cudaStream_t ost = OS.stream;
+    launch_hc_norm_streams_f32(OS.d_H, output_hc_norm, OS.d_N, 4u, 2048u, Agnes31Config::kRmsEps, ost);
+    dispatch_gemv(output_hc_down.type, output_hc_down.d_ptr,
+                  OS.d_N, OS.d_down_out, 256u, 8192u, ost);
+    launch_hc_low_and_inject_f32(OS.d_down_out, OS.d_low, nullptr, 256u, 4u, ost);
+    dispatch_gemv(output_hc_up.type, output_hc_up.d_ptr,
+                  OS.d_low, OS.d_up_out, 8192u, 256u, ost);
+    launch_hc_mix_f32(OS.d_up_out, OS.d_N, OS.d_x, 4u, 2048u, ost);
 
-    launch_quant_gemv_f32(output_weight.type, output_weight.d_ptr,
-                          d_x, d_logits, output_weight.rows, output_weight.cols, stream);
-    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, stream);
+    dispatch_gemv(output_weight.type, output_weight.d_ptr,
+                  OS.d_x, d_logits, output_weight.rows, output_weight.cols, ost);
+    launch_argmax_f32(d_logits, output_weight.rows, d_argmax, ost);
 
     int32_t next_tok = static_cast<int32_t>(model.meta().eos_token_id);
-    cudaError_t ce = cudaMemcpyAsync(&next_tok, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
-    if (ce == cudaSuccess) ce = cudaStreamSynchronize(stream);
+    cudaError_t ce = cudaMemcpyAsync(&next_tok, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, ost);
+    if (ce == cudaSuccess) ce = cudaStreamSynchronize(ost);
     if (ce != cudaSuccess) {
       out_error = std::string("cuda_forward_error:") + cudaGetErrorString(ce);
       return -1;
@@ -670,10 +772,15 @@ bool Agnes31Runner::load(const std::string& shard1_path,
                          int device_index,
                          uint64_t expert_cache_bytes,
                          uint32_t max_seq_len,
-                         std::string& error) {
+                         std::string& error,
+                         int second_device_index) {
   unload();
   auto* im = new Impl();
   im->device_index = device_index;
+  im->second_device_index = second_device_index;
+  im->split_mode = (second_device_index >= 0 && second_device_index != device_index);
+  im->output_slot = im->split_mode ? 1 : 0;
+  im->split_layer = 24;
   im->max_seq_len = std::max(64u, max_seq_len);
   im->expert_cache_limit = expert_cache_bytes;
   impl_ = im;
@@ -698,11 +805,24 @@ bool Agnes31Runner::load(const std::string& shard1_path,
     return false;
   }
 
+  im->sc[0].device_index = device_index;
   if (cudaSetDevice(device_index) != cudaSuccess ||
-      cudaStreamCreate(&im->stream) != cudaSuccess) {
+      cudaStreamCreate(&im->sc[0].stream) != cudaSuccess) {
     error = "cuda_init_failed";
     unload();
     return false;
+  }
+  im->stream = im->sc[0].stream;
+
+  if (im->split_mode) {
+    im->sc[1].device_index = second_device_index;
+    if (cudaSetDevice(second_device_index) != cudaSuccess ||
+        cudaStreamCreate(&im->sc[1].stream) != cudaSuccess) {
+      error = "cuda_init_device2_failed";
+      unload();
+      return false;
+    }
+    im->h_relay.resize(8192u, 0.0f);
   }
 
   uint64_t trunk_b = 0;
@@ -717,108 +837,138 @@ bool Agnes31Runner::load(const std::string& shard1_path,
     const std::string p = "blk." + std::to_string(l) + ".";
     DevLayer& ly = im->layers[l];
     ly.linear = (im->model.find_tensor(p + "attn_qkv_gate.weight") != nullptr);
+    ly.gpu_slot = (im->split_mode && l >= im->split_layer) ? 1 : 0;
+    cudaSetDevice(im->sc[ly.gpu_slot].device_index);
 
-    bool ok = im->upload_f32_vec(p + "hc_attn_norm.weight", &ly.hc_attn_norm, trunk_b, error) &&
-              im->upload_matrix(p + "hc_attn_down_inject.weight", ly.hc_attn_down_inject, trunk_b, error) &&
-              im->upload_matrix(p + "hc_attn_up.weight", ly.hc_attn_up, trunk_b, error) &&
-              im->upload_f32_vec(p + "hc_ffn_norm.weight", &ly.hc_ffn_norm, trunk_b, error) &&
-              im->upload_matrix(p + "hc_ffn_down_inject.weight", ly.hc_ffn_down_inject, trunk_b, error) &&
-              im->upload_matrix(p + "hc_ffn_up.weight", ly.hc_ffn_up, trunk_b, error);
+    bool ok = im->upload_f32_vec(p + "hc_attn_norm.weight", &ly.hc_attn_norm, trunk_b, error, ly.gpu_slot) &&
+              im->upload_matrix(p + "hc_attn_down_inject.weight", ly.hc_attn_down_inject, trunk_b, error, ly.gpu_slot) &&
+              im->upload_matrix(p + "hc_attn_up.weight", ly.hc_attn_up, trunk_b, error, ly.gpu_slot) &&
+              im->upload_f32_vec(p + "hc_ffn_norm.weight", &ly.hc_ffn_norm, trunk_b, error, ly.gpu_slot) &&
+              im->upload_matrix(p + "hc_ffn_down_inject.weight", ly.hc_ffn_down_inject, trunk_b, error, ly.gpu_slot) &&
+              im->upload_matrix(p + "hc_ffn_up.weight", ly.hc_ffn_up, trunk_b, error, ly.gpu_slot);
     if (!ok) { unload(); return false; }
 
     if (ly.linear) {
-      ok = im->upload_matrix(p + "attn_qkv_gate.weight", ly.attn_qkv_gate, trunk_b, error) &&
-           im->upload_matrix(p + "ssm_beta_alpha.weight", ly.ssm_beta_alpha, trunk_b, error) &&
-           im->upload_matrix(p + "ssm_out.weight", ly.ssm_out, trunk_b, error) &&
-           im->upload_f32_vec(p + "ssm_conv1d.weight", &ly.ssm_conv1d, trunk_b, error) &&
-           im->upload_f32_vec(p + "ssm_a", &ly.ssm_a, trunk_b, error) &&
-           im->upload_f32_vec(p + "ssm_dt.bias", &ly.ssm_dt, trunk_b, error) &&
-           im->upload_f32_vec(p + "ssm_norm.weight", &ly.ssm_norm, trunk_b, error) &&
+      ok = im->upload_matrix(p + "attn_qkv_gate.weight", ly.attn_qkv_gate, trunk_b, error, ly.gpu_slot) &&
+           im->upload_matrix(p + "ssm_beta_alpha.weight", ly.ssm_beta_alpha, trunk_b, error, ly.gpu_slot) &&
+           im->upload_matrix(p + "ssm_out.weight", ly.ssm_out, trunk_b, error, ly.gpu_slot) &&
+           im->upload_f32_vec(p + "ssm_conv1d.weight", &ly.ssm_conv1d, trunk_b, error, ly.gpu_slot) &&
+           im->upload_f32_vec(p + "ssm_a", &ly.ssm_a, trunk_b, error, ly.gpu_slot) &&
+           im->upload_f32_vec(p + "ssm_dt.bias", &ly.ssm_dt, trunk_b, error, ly.gpu_slot) &&
+           im->upload_f32_vec(p + "ssm_norm.weight", &ly.ssm_norm, trunk_b, error, ly.gpu_slot) &&
            im->alloc_scratch(&im->gdn_conv_states[l], 4u * 8192u, state_b, error) &&
            im->alloc_scratch(&im->gdn_states[l], 32u * 128u * 128u, state_b, error);
     } else {
-      ok = im->upload_matrix(p + "attn_q.weight", ly.attn_q, trunk_b, error) &&
-           im->upload_matrix(p + "attn_k.weight", ly.attn_k, trunk_b, error) &&
-           im->upload_matrix(p + "attn_v.weight", ly.attn_v, trunk_b, error) &&
-           im->upload_matrix(p + "attn_output.weight", ly.attn_output, trunk_b, error) &&
-           im->upload_f32_vec(p + "attn_q_norm.weight", &ly.attn_q_norm, trunk_b, error) &&
-           im->upload_f32_vec(p + "attn_k_norm.weight", &ly.attn_k_norm, trunk_b, error) &&
+      ok = im->upload_matrix(p + "attn_q.weight", ly.attn_q, trunk_b, error, ly.gpu_slot) &&
+           im->upload_matrix(p + "attn_k.weight", ly.attn_k, trunk_b, error, ly.gpu_slot) &&
+           im->upload_matrix(p + "attn_v.weight", ly.attn_v, trunk_b, error, ly.gpu_slot) &&
+           im->upload_matrix(p + "attn_output.weight", ly.attn_output, trunk_b, error, ly.gpu_slot) &&
+           im->upload_f32_vec(p + "attn_q_norm.weight", &ly.attn_q_norm, trunk_b, error, ly.gpu_slot) &&
+           im->upload_f32_vec(p + "attn_k_norm.weight", &ly.attn_k_norm, trunk_b, error, ly.gpu_slot) &&
            im->alloc_scratch(&im->kv_k_caches[l], static_cast<uint64_t>(im->max_seq_len) * 512u, state_b, error) &&
            im->alloc_scratch(&im->kv_v_caches[l], static_cast<uint64_t>(im->max_seq_len) * 512u, state_b, error);
     }
     if (!ok) { unload(); return false; }
 
-    ok = im->upload_matrix(p + "ffn_gate_inp.weight", ly.router, trunk_b, error) &&
-         im->upload_matrix(p + "ffn_gate_inp_shexp.weight", ly.shexp_gate_inp, trunk_b, error) &&
-         im->upload_matrix(p + "ffn_gate_shexp.weight", ly.shexp_gate, trunk_b, error) &&
-         im->upload_matrix(p + "ffn_up_shexp.weight", ly.shexp_up, trunk_b, error) &&
-         im->upload_matrix(p + "ffn_down_shexp.weight", ly.shexp_down, trunk_b, error) &&
+    ok = im->upload_matrix(p + "ffn_gate_inp.weight", ly.router, trunk_b, error, ly.gpu_slot) &&
+         im->upload_matrix(p + "ffn_gate_inp_shexp.weight", ly.shexp_gate_inp, trunk_b, error, ly.gpu_slot) &&
+         im->upload_matrix(p + "ffn_gate_shexp.weight", ly.shexp_gate, trunk_b, error, ly.gpu_slot) &&
+         im->upload_matrix(p + "ffn_up_shexp.weight", ly.shexp_up, trunk_b, error, ly.gpu_slot) &&
+         im->upload_matrix(p + "ffn_down_shexp.weight", ly.shexp_down, trunk_b, error, ly.gpu_slot) &&
          im->bind_host_experts(p + "ffn_gate_exps.weight", ly.gate_exps, error) &&
          im->bind_host_experts(p + "ffn_up_exps.weight", ly.up_exps, error) &&
          im->bind_host_experts(p + "ffn_down_exps.weight", ly.down_exps, error);
     if (!ok) { unload(); return false; }
+
+    // In Dual-GPU Split mode, upload ALL 256 routed experts per layer into VRAM -> ZERO PCIe misses, ZERO CPU syncs!
+    if (im->split_mode) {
+      ok = im->upload_experts_resident(p + "ffn_gate_exps.weight", ly.gate_exps, &ly.d_gate_all, trunk_b, ly.gpu_slot, error) &&
+           im->upload_experts_resident(p + "ffn_up_exps.weight", ly.up_exps, &ly.d_up_all, trunk_b, ly.gpu_slot, error) &&
+           im->upload_experts_resident(p + "ffn_down_exps.weight", ly.down_exps, &ly.d_down_all, trunk_b, ly.gpu_slot, error);
+      if (!ok) { unload(); return false; }
+      ly.experts_resident = true;
+    }
   }
 
-  // Output HC & LM head
-  if (!im->upload_f32_vec("output_hc_norm.weight", &im->output_hc_norm, trunk_b, error) ||
-      !im->upload_matrix("output_hc_down.weight", im->output_hc_down, trunk_b, error) ||
-      !im->upload_matrix("output_hc_up.weight", im->output_hc_up, trunk_b, error) ||
-      !im->upload_matrix("output.weight", im->output_weight, trunk_b, error)) {
+  // Output HC & LM head on output_slot (GPU 1 in Split, GPU 0 otherwise)
+  cudaSetDevice(im->sc[im->output_slot].device_index);
+  if (!im->upload_f32_vec("output_hc_norm.weight", &im->output_hc_norm, trunk_b, error, im->output_slot) ||
+      !im->upload_matrix("output_hc_down.weight", im->output_hc_down, trunk_b, error, im->output_slot) ||
+      !im->upload_matrix("output_hc_up.weight", im->output_hc_up, trunk_b, error, im->output_slot) ||
+      !im->upload_matrix("output.weight", im->output_weight, trunk_b, error, im->output_slot)) {
     unload();
     return false;
   }
 
-  // PLE weights (blk.1)
+  // PLE weights (blk.1) always on GPU 0
+  cudaSetDevice(device_index);
   if (im->model.has_ple_table()) {
-    if (!im->upload_matrix("blk.1.ple_key.weight", im->ple_key, trunk_b, error) ||
-        !im->upload_matrix("blk.1.ple_value.weight", im->ple_value, trunk_b, error) ||
-        !im->upload_f32_vec("blk.1.ple_norm_key.weight", &im->ple_norm_key, trunk_b, error) ||
-        !im->upload_f32_vec("blk.1.ple_norm_query.weight", &im->ple_norm_query, trunk_b, error) ||
-        !im->upload_f32_vec("blk.1.ple_norm_conv.weight", &im->ple_norm_conv, trunk_b, error) ||
-        !im->upload_f32_vec("blk.1.ple_conv1d.weight", &im->ple_conv1d, trunk_b, error) ||
+    if (!im->upload_matrix("blk.1.ple_key.weight", im->ple_key, trunk_b, error, 0) ||
+        !im->upload_matrix("blk.1.ple_value.weight", im->ple_value, trunk_b, error, 0) ||
+        !im->upload_f32_vec("blk.1.ple_norm_key.weight", &im->ple_norm_key, trunk_b, error, 0) ||
+        !im->upload_f32_vec("blk.1.ple_norm_query.weight", &im->ple_norm_query, trunk_b, error, 0) ||
+        !im->upload_f32_vec("blk.1.ple_norm_conv.weight", &im->ple_norm_conv, trunk_b, error, 0) ||
+        !im->upload_f32_vec("blk.1.ple_conv1d.weight", &im->ple_conv1d, trunk_b, error, 0) ||
         !im->alloc_scratch(&im->d_ple_b_hist, 10u * 8192u, state_b, error)) {
       unload();
       return false;
     }
   }
 
-  // Scratch allocations
-  const bool ok_s =
-      im->alloc_scratch(&im->d_H, 8192u, state_b, error) &&
-      im->alloc_scratch(&im->d_N, 8192u, state_b, error) &&
-      im->alloc_scratch(&im->d_down_out, 260u, state_b, error) &&
-      im->alloc_scratch(&im->d_low, 256u, state_b, error) &&
-      im->alloc_scratch(&im->d_inject, 4u, state_b, error) &&
-      im->alloc_scratch(&im->d_up_out, 8192u, state_b, error) &&
-      im->alloc_scratch(&im->d_x, 2048u, state_b, error) &&
-      im->alloc_scratch(&im->d_y, 2048u, state_b, error) &&
-      im->alloc_scratch(&im->d_qkv_gate, 12288u, state_b, error) &&
-      im->alloc_scratch(&im->d_qkv_scratch, 8192u, state_b, error) &&
-      im->alloc_scratch(&im->d_beta_alpha, 64u, state_b, error) &&
-      im->alloc_scratch(&im->d_attn_out, 4096u, state_b, error) &&
-      im->alloc_scratch(&im->d_q_gate, 8192u, state_b, error) &&
-      im->alloc_scratch(&im->d_kv, 1024u, state_b, error) &&
-      im->alloc_scratch(&im->d_router_logits, 256u, state_b, error) &&
-      im->alloc_scratch(&im->d_shexp_gate, 1u, state_b, error) &&
-      im->alloc_scratch(&im->d_ffn_gate, 512u, state_b, error) &&
-      im->alloc_scratch(&im->d_ffn_up, 512u, state_b, error) &&
-      im->alloc_scratch(&im->d_ffn_act, 512u, state_b, error) &&
-      im->alloc_scratch(&im->d_ffn_out, 2048u, state_b, error) &&
-      im->alloc_scratch(&im->d_moe_sum, 2048u, state_b, error) &&
-      im->alloc_scratch(&im->d_ple_in, 2048u, state_b, error) &&
-      im->alloc_scratch(&im->d_ple_k, 8192u, state_b, error) &&
-      im->alloc_scratch(&im->d_ple_v, 2048u, state_b, error) &&
-      im->alloc_scratch(&im->d_logits, im->output_weight.rows, state_b, error);
-  if (!ok_s) { unload(); return false; }
+  // Per-GPU scratch allocations
+  const int n_slots = im->split_mode ? 2 : 1;
+  for (int s = 0; s < n_slots; ++s) {
+    cudaSetDevice(im->sc[s].device_index);
+    GpuScratch& S = im->sc[s];
+    const bool ok_s =
+        im->alloc_scratch(&S.d_H, 8192u, state_b, error) &&
+        im->alloc_scratch(&S.d_N, 8192u, state_b, error) &&
+        im->alloc_scratch(&S.d_down_out, 260u, state_b, error) &&
+        im->alloc_scratch(&S.d_low, 256u, state_b, error) &&
+        im->alloc_scratch(&S.d_inject, 4u, state_b, error) &&
+        im->alloc_scratch(&S.d_up_out, 8192u, state_b, error) &&
+        im->alloc_scratch(&S.d_x, 2048u, state_b, error) &&
+        im->alloc_scratch(&S.d_y, 2048u, state_b, error) &&
+        im->alloc_scratch(&S.d_qkv_gate, 12288u, state_b, error) &&
+        im->alloc_scratch(&S.d_qkv_scratch, 8192u, state_b, error) &&
+        im->alloc_scratch(&S.d_beta_alpha, 64u, state_b, error) &&
+        im->alloc_scratch(&S.d_attn_out, 4096u, state_b, error) &&
+        im->alloc_scratch(&S.d_q_gate, 8192u, state_b, error) &&
+        im->alloc_scratch(&S.d_kv, 1024u, state_b, error) &&
+        im->alloc_scratch(&S.d_router_logits, 256u, state_b, error) &&
+        im->alloc_scratch(&S.d_shexp_gate, 1u, state_b, error) &&
+        im->alloc_scratch(&S.d_ffn_gate, 512u, state_b, error) &&
+        im->alloc_scratch(&S.d_ffn_up, 512u, state_b, error) &&
+        im->alloc_scratch(&S.d_ffn_act, 512u, state_b, error) &&
+        im->alloc_scratch(&S.d_ffn_act_all, 8u * 512u, state_b, error) &&
+        im->alloc_scratch(&S.d_ffn_out, 2048u, state_b, error) &&
+        im->alloc_scratch(&S.d_moe_sum, 2048u, state_b, error);
+    if (!ok_s) { unload(); return false; }
+    if (cudaMalloc(&S.d_topk_idx, 8u * sizeof(int32_t)) != cudaSuccess ||
+        cudaMalloc(&S.d_topk_w, 8u * sizeof(float)) != cudaSuccess) {
+      error = "cudaMalloc_topk_failed";
+      unload();
+      return false;
+    }
+  }
 
-  if (cudaMalloc(&im->d_topk_idx, 8u * sizeof(int32_t)) != cudaSuccess ||
-      cudaMalloc(&im->d_topk_w, 8u * sizeof(float)) != cudaSuccess ||
-      cudaMalloc(&im->d_argmax, sizeof(int32_t)) != cudaSuccess) {
-    error = "cudaMalloc_scalars_failed";
+  cudaSetDevice(device_index);
+  if (!im->alloc_scratch(&im->d_ple_in, 2048u, state_b, error) ||
+      !im->alloc_scratch(&im->d_ple_k, 8192u, state_b, error) ||
+      !im->alloc_scratch(&im->d_ple_v, 2048u, state_b, error)) {
     unload();
     return false;
   }
 
+  cudaSetDevice(im->sc[im->output_slot].device_index);
+  if (!im->alloc_scratch(&im->d_logits, im->output_weight.rows, state_b, error) ||
+      cudaMalloc(&im->d_argmax, sizeof(int32_t)) != cudaSuccess) {
+    error = "cudaMalloc_logits_failed";
+    unload();
+    return false;
+  }
+
+  cudaSetDevice(device_index);
   im->h_embd.resize(2048u, 0.0f);
   im->h_ple.resize(2048u, 0.0f);
   im->h_topk_idx.resize(8u, 0);
@@ -826,17 +976,22 @@ bool Agnes31Runner::load(const std::string& shard1_path,
 
   trunk_vram_bytes_ = trunk_b;
   state_vram_bytes_ = state_b;
-  expert_cache_bytes_ = expert_cache_bytes;
-  loaded_ = true;
+  expert_cache_bytes_ = im->split_mode ? 0 : expert_cache_bytes;
+  loaded_.store(true, std::memory_order_release);
   return true;
 }
 
 void Agnes31Runner::unload() noexcept {
   if (!impl_) return;
-  cudaSetDevice(impl_->device_index);
-  if (impl_->stream) {
-    cudaStreamSynchronize(impl_->stream);
+  if (impl_->sc[0].device_index >= 0) {
+    cudaSetDevice(impl_->sc[0].device_index);
+    if (impl_->sc[0].stream) cudaStreamSynchronize(impl_->sc[0].stream);
   }
+  if (impl_->split_mode && impl_->sc[1].device_index >= 0 && impl_->sc[1].stream) {
+    cudaSetDevice(impl_->sc[1].device_index);
+    cudaStreamSynchronize(impl_->sc[1].stream);
+  }
+  if (impl_->sc[0].device_index >= 0) cudaSetDevice(impl_->sc[0].device_index);
   for (auto& kv : impl_->lru_map) {
     if (kv.second.d_ptr) cudaFree(kv.second.d_ptr);
   }
@@ -847,28 +1002,48 @@ void Agnes31Runner::unload() noexcept {
   }
 
   for (auto* p : impl_->trunk_allocs) cudaFree(p);
-  for (auto* p : impl_->gdn_conv_states) if (p) cudaFree(p);
-  for (auto* p : impl_->gdn_states) if (p) cudaFree(p);
-  for (auto* p : impl_->kv_k_caches) if (p) cudaFree(p);
-  for (auto* p : impl_->kv_v_caches) if (p) cudaFree(p);
   if (impl_->d_ple_b_hist) cudaFree(impl_->d_ple_b_hist);
+  if (impl_->d_ple_in) cudaFree(impl_->d_ple_in);
+  if (impl_->d_ple_k) cudaFree(impl_->d_ple_k);
+  if (impl_->d_ple_v) cudaFree(impl_->d_ple_v);
 
-  auto f = [](auto*& p) { if (p) { cudaFree(p); p = nullptr; } };
-  f(impl_->d_H); f(impl_->d_N); f(impl_->d_down_out); f(impl_->d_low);
-  f(impl_->d_inject); f(impl_->d_up_out); f(impl_->d_x); f(impl_->d_y);
-  f(impl_->d_qkv_gate); f(impl_->d_qkv_scratch); f(impl_->d_beta_alpha);
-  f(impl_->d_attn_out); f(impl_->d_q_gate); f(impl_->d_kv);
-  f(impl_->d_router_logits); f(impl_->d_topk_idx); f(impl_->d_topk_w);
-  f(impl_->d_shexp_gate); f(impl_->d_ffn_gate); f(impl_->d_ffn_up);
-  f(impl_->d_ffn_act); f(impl_->d_ffn_out); f(impl_->d_moe_sum);
-  f(impl_->d_ple_in); f(impl_->d_ple_k); f(impl_->d_ple_v);
-  f(impl_->d_logits); f(impl_->d_argmax);
+  for (size_t l = 0; l < impl_->layers.size(); ++l) {
+    const int dev = impl_->sc[impl_->layers[l].gpu_slot].device_index;
+    if (dev < 0) continue;
+    cudaSetDevice(dev);
+    if (l < impl_->gdn_conv_states.size() && impl_->gdn_conv_states[l]) cudaFree(impl_->gdn_conv_states[l]);
+    if (l < impl_->gdn_states.size() && impl_->gdn_states[l]) cudaFree(impl_->gdn_states[l]);
+    if (l < impl_->kv_k_caches.size() && impl_->kv_k_caches[l]) cudaFree(impl_->kv_k_caches[l]);
+    if (l < impl_->kv_v_caches.size() && impl_->kv_v_caches[l]) cudaFree(impl_->kv_v_caches[l]);
+  }
 
-  if (impl_->stream) cudaStreamDestroy(impl_->stream);
+  const int out_dev = impl_->sc[impl_->output_slot].device_index;
+  if (out_dev >= 0) {
+    cudaSetDevice(out_dev);
+    if (impl_->d_logits) cudaFree(impl_->d_logits);
+    if (impl_->d_argmax) cudaFree(impl_->d_argmax);
+  }
+
+  const int n_slots = impl_->split_mode ? 2 : 1;
+  for (int s = 0; s < n_slots; ++s) {
+    if (impl_->sc[s].device_index < 0) continue;
+    cudaSetDevice(impl_->sc[s].device_index);
+    GpuScratch& S = impl_->sc[s];
+    for (auto* p : S.allocs) cudaFree(p);
+    auto f = [](auto*& p) { if (p) { cudaFree(p); p = nullptr; } };
+    f(S.d_H); f(S.d_N); f(S.d_down_out); f(S.d_low);
+    f(S.d_inject); f(S.d_up_out); f(S.d_x); f(S.d_y);
+    f(S.d_qkv_gate); f(S.d_qkv_scratch); f(S.d_beta_alpha);
+    f(S.d_attn_out); f(S.d_q_gate); f(S.d_kv);
+    f(S.d_router_logits); f(S.d_topk_idx); f(S.d_topk_w);
+    f(S.d_shexp_gate); f(S.d_ffn_gate); f(S.d_ffn_up);
+    f(S.d_ffn_act); f(S.d_ffn_act_all); f(S.d_ffn_out); f(S.d_moe_sum);
+    if (S.stream) cudaStreamDestroy(S.stream);
+  }
   impl_->model.close();
   delete impl_;
   impl_ = nullptr;
-  loaded_ = false;
+  loaded_.store(false, std::memory_order_release);
   trunk_vram_bytes_ = 0;
   state_vram_bytes_ = 0;
   expert_cache_bytes_ = 0;
@@ -876,14 +1051,28 @@ void Agnes31Runner::unload() noexcept {
 
 void Agnes31Runner::reset_state() noexcept {
   if (!impl_) return;
+  for (size_t l = 0; l < impl_->layers.size(); ++l) {
+    const int slot = impl_->layers[l].gpu_slot;
+    cudaSetDevice(impl_->sc[slot].device_index);
+    cudaStream_t st = impl_->sc[slot].stream;
+    if (l < impl_->gdn_conv_states.size() && impl_->gdn_conv_states[l])
+      cudaMemsetAsync(impl_->gdn_conv_states[l], 0, 4u * 8192u * sizeof(float), st);
+    if (l < impl_->gdn_states.size() && impl_->gdn_states[l])
+      cudaMemsetAsync(impl_->gdn_states[l], 0, 32u * 128u * 128u * sizeof(float), st);
+    if (l < impl_->kv_k_caches.size() && impl_->kv_k_caches[l])
+      cudaMemsetAsync(impl_->kv_k_caches[l], 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), st);
+    if (l < impl_->kv_v_caches.size() && impl_->kv_v_caches[l])
+      cudaMemsetAsync(impl_->kv_v_caches[l], 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), st);
+  }
   cudaSetDevice(impl_->device_index);
-  for (auto* p : impl_->gdn_conv_states) if (p) cudaMemsetAsync(p, 0, 4u * 8192u * sizeof(float), impl_->stream);
-  for (auto* p : impl_->gdn_states) if (p) cudaMemsetAsync(p, 0, 32u * 128u * 128u * sizeof(float), impl_->stream);
-  for (auto* p : impl_->kv_k_caches) if (p) cudaMemsetAsync(p, 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), impl_->stream);
-  for (auto* p : impl_->kv_v_caches) if (p) cudaMemsetAsync(p, 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), impl_->stream);
-  if (impl_->d_ple_b_hist) cudaMemsetAsync(impl_->d_ple_b_hist, 0, 10u * 8192u * sizeof(float), impl_->stream);
+  if (impl_->d_ple_b_hist) cudaMemsetAsync(impl_->d_ple_b_hist, 0, 10u * 8192u * sizeof(float), impl_->sc[0].stream);
   impl_->tok_hist.clear();
-  cudaStreamSynchronize(impl_->stream);
+  cudaStreamSynchronize(impl_->sc[0].stream);
+  if (impl_->split_mode && impl_->sc[1].stream) {
+    cudaSetDevice(impl_->sc[1].device_index);
+    cudaStreamSynchronize(impl_->sc[1].stream);
+    cudaSetDevice(impl_->device_index);
+  }
 }
 
 Agnes31GenerateResult Agnes31Runner::generate_chat(const std::vector<ChatMessage>& messages,

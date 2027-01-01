@@ -1,0 +1,59 @@
+// Copyright (c) 2026 cobra91. All rights reserved.
+// Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
+
+#pragma once
+
+#include <cstdint>
+
+namespace felsic::kernels {
+
+#ifdef FELSIC_KERNELS_CUDA
+
+// Fused grouped MoE gate + up + SwiGLU for Qwen4 / Agnes 3.1 Flash (ZERO CPU sync!).
+// Reads top_k active expert IDs directly from d_topk_idx on GPU, caches x[0..hidden-1] in SMEM,
+// computes silu(gate[e, row] . x) * (up[e, row] . x) in ONE kernel launch.
+// Supported ggml_types: 8 (Q8_0), 12 (Q4_K), 21 (IQ3_S), 23 (IQ4_XS).
+int launch_qwen4_grouped_moe_gate_up_swiglu_f32(uint32_t gate_type,
+                                                const uint8_t* d_gate_base,
+                                                uint64_t gate_expert_bytes,
+                                                uint32_t up_type,
+                                                const uint8_t* d_up_base,
+                                                uint64_t up_expert_bytes,
+                                                const int32_t* d_topk_idx,
+                                                uint32_t num_experts,
+                                                uint32_t top_k,
+                                                const float* d_x,
+                                                float* d_act,
+                                                uint32_t hidden,
+                                                uint32_t inter,
+                                                void* stream = nullptr) noexcept;
+
+// Fused grouped MoE down + weighted sum for Qwen4 / Agnes 3.1 Flash (ZERO CPU sync!).
+// Reads top_k active expert IDs and weights directly from d_topk_idx / d_topk_w on GPU,
+// writes final sum_{k=0..top_k-1} w[k] * (down[eid[k], row] . act[k]) directly to d_out[row].
+// Supported ggml_types: 8 (Q8_0), 12 (Q4_K), 21 (IQ3_S), 23 (IQ4_XS).
+int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
+                                          const uint8_t* d_down_base,
+                                          uint64_t down_expert_bytes,
+                                          const int32_t* d_topk_idx,
+                                          const float* d_topk_w,
+                                          uint32_t num_experts,
+                                          uint32_t top_k,
+                                          const float* d_act,
+                                          float* d_out,
+                                          uint32_t hidden,
+                                          uint32_t inter,
+                                          void* stream = nullptr) noexcept;
+
+// Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
+// Processes 4 rows per warp (reuses x from SMEM across all warps in a block).
+int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
+                              const float* d_x,
+                              float* d_y,
+                              uint32_t rows,
+                              uint32_t cols,
+                              void* stream = nullptr) noexcept;
+
+#endif
+
+} // namespace felsic::kernels

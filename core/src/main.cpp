@@ -53,6 +53,7 @@ void print_help() {
       << "  --agnes-model <path>   Path to Agnes 3.1 Flash shard-1 GGUF (100% native Felsic chat, zero Strata)\n"
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
+      << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
       << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
@@ -78,6 +79,7 @@ int main(int argc, char** argv) {
   std::string agnes_model_path;
   double agnes_cache_gb = 6.0;
   int agnes_device = 0;
+  int agnes_device2 = -1;
   bool check_gpus = false;
   bool serve = false;
 
@@ -113,6 +115,8 @@ int main(int argc, char** argv) {
       agnes_cache_gb = std::strtod(argv[++i], nullptr);
     } else if (arg == "--agnes-device" && i + 1 < argc) {
       agnes_device = std::atoi(argv[++i]);
+    } else if (arg == "--agnes-device2" && i + 1 < argc) {
+      agnes_device2 = std::atoi(argv[++i]);
     } else if (arg == "--sd-cli" && i + 1 < argc) {
       // Deprecated no-op kept for backward CLI compatibility (Klein 9B is now native).
       media_cfg.sd_cli_path = argv[++i];
@@ -199,10 +203,12 @@ int main(int argc, char** argv) {
           : 0.0;
       const uint64_t cache_bytes =
           static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
-      if (agnes.load(agnes_model_path, "", agnes_device, cache_bytes, 2048u, aerr)) {
+      const bool split_active = (agnes_device2 >= 0 && agnes_device2 != agnes_device);
+      if (agnes.load(agnes_model_path, "", agnes_device, cache_bytes, 2048u, aerr, agnes_device2)) {
         std::cout << "Native Agnes 3.1  : ready on GPU " << agnes_device
-                  << " (zero Strata, trunk=" << (agnes.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
-                  << " GiB, cache_cap=" << agnes_cache_gb << " GiB)\n";
+                  << (split_active ? ("+" + std::to_string(agnes_device2) + " Split 100% resident") : "")
+                  << " (zero Strata, trunk+experts=" << (agnes.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
+                  << " GiB, cache_cap=" << (split_active ? 0.0 : agnes_cache_gb) << " GiB)\n";
       } else {
         std::cerr << "Warning: failed to load native Agnes model: " << aerr << "\n";
       }

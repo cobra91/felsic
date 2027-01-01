@@ -52,7 +52,8 @@ public:
             int device_index,
             uint64_t expert_cache_bytes,
             uint32_t max_seq_len,
-            std::string& error);
+            std::string& error,
+            int second_device_index = -1);
 
   void unload() noexcept;
   bool is_loaded() const noexcept { return loaded_.load(std::memory_order_acquire); }
