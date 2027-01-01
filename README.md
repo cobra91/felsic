@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/felsic-logo.png" alt="Felsic Logo" width="168" />
+<img src="assets/social-preview-1280x640.png" alt="Felsic — Native Multi-GPU AI Studio" width="720" />
 
 # Felsic
 
