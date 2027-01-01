@@ -110,11 +110,13 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     return false;
   }
   const uint32_t reg_cnt = loader_.reg_tokens().cols / dim;
-  if (reg_cnt > std::numeric_limits<uint32_t>::max() - num_tokens) {
+  const bool has_mask = (loader_.mask_token().bytes == static_cast<uint64_t>(dim) * 2u);
+  const uint32_t suffix_cnt = reg_cnt + (has_mask ? 1u : 0u);
+  if (suffix_cnt > std::numeric_limits<uint32_t>::max() - num_tokens) {
     error = "h3_vae_seq_len_overflow";
     return false;
   }
-  const uint32_t seq_len = reg_cnt + num_tokens;
+  const uint32_t seq_len = num_tokens + suffix_cnt;
   const uint32_t heads = dim / kHeadDim;
   if (cudaSetDevice(gpu_index >= 0 ? gpu_index : 0) != cudaSuccess) {
     error = "h3_vae_cuda_set_device_failed";
@@ -160,21 +162,64 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     return false;
   }
 
-  // Prepend register tokens [reg_cnt, dim] into d_x.
-  std::vector<float> reg_f32(static_cast<size_t>(reg_cnt) * dim);
-  for (size_t i = 0; i < reg_f32.size(); ++i) reg_f32[i] = f16_to_f32(reg_h[i]);
-  if (reg_cnt > 0u &&
-      cudaMemcpy(d_x.ptr, reg_f32.data(), reg_f32.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
-    error = "h3_vae_reg_copy_failed";
-    return false;
-  }
+  // Write image/video tokens [0 .. num_tokens), then append register_tokens + mask_token suffix.
   if (kernels::launch_h3_f16_gemm_f32(d_xe_w.as<uint16_t>(), d_xe_b.as<uint16_t>(),
                                       d_pq_out.as<float>(),
-                                      d_x.as<float>() + static_cast<size_t>(reg_cnt) * dim,
+                                      d_x.as<float>(),
                                       num_tokens, dim, in_ch) != 0) {
     error = "h3_vae_x_embed_failed";
     return false;
   }
+  std::vector<float> suffix_f32(static_cast<size_t>(suffix_cnt) * dim, 0.0f);
+  for (size_t i = 0; i < static_cast<size_t>(reg_cnt) * dim; ++i) suffix_f32[i] = f16_to_f32(reg_h[i]);
+  if (has_mask) {
+    std::vector<uint16_t> mask_h;
+    if (!loader_.read_tensor_f16(loader_.mask_token(), mask_h, error)) return false;
+    for (size_t i = 0; i < dim; ++i) suffix_f32[static_cast<size_t>(reg_cnt) * dim + i] = f16_to_f32(mask_h[i]);
+  }
+  if (suffix_cnt > 0u &&
+      cudaMemcpy(d_x.as<float>() + static_cast<size_t>(num_tokens) * dim,
+                 suffix_f32.data(), suffix_f32.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
+    error = "h3_vae_suffix_copy_failed";
+    return false;
+  }
+
+  // Build 3D RoPE coords for ViT-VAE tokens (suffix register+mask tokens get (0,0,0)).
+  std::vector<float> vae_coords(static_cast<size_t>(seq_len) * 3u, 0.0f);
+  const uint32_t side = static_cast<uint32_t>(std::round(std::sqrt(static_cast<double>(num_tokens))));
+  const uint32_t w_dim = (side > 0u && side * side == num_tokens) ? side : num_tokens;
+  for (uint32_t i = 0; i < num_tokens; ++i) {
+    vae_coords[static_cast<size_t>(i) * 3u + 1u] = static_cast<float>(i / w_dim);
+    vae_coords[static_cast<size_t>(i) * 3u + 2u] = static_cast<float>(i % w_dim);
+  }
+  constexpr uint32_t kRopeAxisPairs = 21u; // 3 * 42 = 126 dims inside head_dim=128
+  std::vector<float> rope_inv(kRopeAxisPairs);
+  for (uint32_t p = 0; p < kRopeAxisPairs; ++p) {
+    rope_inv[p] = 1.0f / std::pow(10000.0f, static_cast<float>(2u * 3u * p) / static_cast<float>(kHeadDim));
+  }
+  auto apply_vae_rope_3d = [&](std::vector<float>& vec) {
+    for (uint32_t t = 0; t < seq_len; ++t) {
+      const float ct = vae_coords[static_cast<size_t>(t) * 3u + 0u];
+      const float ch = vae_coords[static_cast<size_t>(t) * 3u + 1u];
+      const float cw = vae_coords[static_cast<size_t>(t) * 3u + 2u];
+      for (uint32_t h = 0; h < heads; ++h) {
+        float* ptr = vec.data() + (static_cast<size_t>(t) * heads + h) * kHeadDim;
+        for (uint32_t axis = 0; axis < 3u; ++axis) {
+          const float pa = (axis == 0u) ? ct : ((axis == 1u) ? ch : cw);
+          const uint32_t base = axis * 42u;
+          for (uint32_t p = 0; p < kRopeAxisPairs; ++p) {
+            const float ang = pa * rope_inv[p];
+            const float c = std::cos(ang);
+            const float s = std::sin(ang);
+            const float x0 = ptr[base + p * 2u];
+            const float x1 = ptr[base + p * 2u + 1u];
+            ptr[base + p * 2u] = x0 * c - x1 * s;
+            ptr[base + p * 2u + 1u] = x0 * s + x1 * c;
+          }
+        }
+      }
+    }
+  };
 
   const float sdpa_scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
   DevBuf d_q, d_k, d_v, d_ff1, d_ff_act, d_gate, d_up;
@@ -245,6 +290,8 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
       std::memcpy(k_host.data() + static_cast<size_t>(t) * dim, src + dim, dim * sizeof(float));
       std::memcpy(v_host.data() + static_cast<size_t>(t) * dim, src + dim * 2u, dim * sizeof(float));
     }
+    apply_vae_rope_3d(q_host);
+    apply_vae_rope_3d(k_host);
     if (cudaMemcpy(d_q.ptr, q_host.data(), q_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemcpy(d_k.ptr, k_host.data(), k_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemcpy(d_v.ptr, v_host.data(), v_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
@@ -281,14 +328,14 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     }
   }
 
-  // 3. Final norm_out + proj_out (stripping register tokens).
+  // 3. Final norm_out + proj_out on image/video tokens [0 .. num_tokens) (dropping suffix register+mask tokens).
   DevBuf d_no_w, d_no_b, d_po_w, d_po_b, d_out;
   if (!d_no_w.upload(no_w.data(), no_w.size() * sizeof(uint16_t), error) ||
       !d_no_b.upload(no_b.data(), no_b.size() * sizeof(uint16_t), error) ||
       !d_po_w.upload(po_w.data(), po_w.size() * sizeof(uint16_t), error) ||
       !d_po_b.upload(po_b.data(), po_b.size() * sizeof(uint16_t), error) ||
       !d_out.alloc(static_cast<size_t>(num_tokens) * proj_out * sizeof(float), error) ||
-      kernels::launch_h3_layernorm_f16_f32(d_x.as<float>() + static_cast<size_t>(reg_cnt) * dim,
+      kernels::launch_h3_layernorm_f16_f32(d_x.as<float>(),
                                            d_no_w.as<uint16_t>(), d_no_b.as<uint16_t>(),
                                            d_norm.as<float>(), num_tokens, dim) != 0 ||
       kernels::launch_h3_f16_gemm_f32(d_po_w.as<uint16_t>(), d_po_b.as<uint16_t>(),

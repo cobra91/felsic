@@ -10,6 +10,7 @@
 #include "felsic/video/h3_vae.hpp"
 #include "felsic/video/h3_vae_decoder.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -54,6 +55,9 @@ int main(int argc, char** argv) {
   uint32_t seed = 42;
   uint32_t max_blocks = 0; // 0 = all 50 blocks
   int gpu = 0;
+  float vel_sign = 1.0f;
+  bool use_t_asc = false;
+  bool use_denorm = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -67,6 +71,9 @@ int main(int argc, char** argv) {
     else if (a == "--seed" && i + 1 < argc) seed = static_cast<uint32_t>(std::stoul(argv[++i]));
     else if (a == "--max-blocks" && i + 1 < argc) max_blocks = static_cast<uint32_t>(std::stoul(argv[++i]));
     else if (a == "--gpu" && i + 1 < argc) gpu = std::stoi(argv[++i]);
+    else if (a == "--vel-sign" && i + 1 < argc) vel_sign = std::stof(argv[++i]);
+    else if (a == "--t-asc") use_t_asc = true;
+    else if (a == "--denorm") use_denorm = true;
   }
 
   if (size < 64 || (size % 32) != 0 || steps == 0) {
@@ -97,8 +104,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   const auto t2 = std::chrono::steady_clock::now();
+  double csum = 0.0, csq = 0.0; float cmax = 0.0f;
+  for (float v : cond) { csum += v; csq += double(v)*v; cmax = std::max(cmax, std::fabs(v)); }
   std::cout << "[H3] Qwen3-VL-32B encoded " << ids.size() << " tokens in "
-            << std::chrono::duration<double>(t2 - t1).count() << " s\n";
+            << std::chrono::duration<double>(t2 - t1).count() << " s"
+            << " (mean=" << csum / cond.size() << " std=" << std::sqrt(csq / cond.size()) << " max=" << cmax << ")\n";
 
   // 2. H3 Image DiT denoising loop
   const uint32_t ph = size / 32u;
@@ -117,10 +127,15 @@ int main(int argc, char** argv) {
   }
   const uint32_t out_dim = dit.video_out_dim();
   std::vector<float> vel;
+  auto h3_shift = [](float s, float shift) -> float {
+    return (shift * s) / (1.0f + (shift - 1.0f) * s);
+  };
   for (uint32_t s = 0; s < steps; ++s) {
-    const float t_cur = 1.0f - static_cast<float>(s) / static_cast<float>(steps);
-    const float t_next = 1.0f - static_cast<float>(s + 1u) / static_cast<float>(steps);
-    const float dt = t_next - t_cur; // negative
+    const float lin_cur = 1.0f - static_cast<float>(s) / static_cast<float>(steps);
+    const float lin_next = 1.0f - static_cast<float>(s + 1u) / static_cast<float>(steps);
+    const float t_cur = use_t_asc ? (1.0f - h3_shift(lin_cur, 12.0f)) : h3_shift(lin_cur, 12.0f);
+    const float t_next = use_t_asc ? (1.0f - h3_shift(lin_next, 12.0f)) : h3_shift(lin_next, 12.0f);
+    const float step_dt = std::fabs(t_next - t_cur);
     const auto ts0 = std::chrono::steady_clock::now();
     if (!dit.predict_velocity_f32(lat.data(), vid_tokens, nullptr, cond.data(),
                                   static_cast<uint32_t>(ids.size()), t_cur, vel, err,
@@ -131,16 +146,37 @@ int main(int argc, char** argv) {
     for (uint32_t i = 0; i < vid_tokens; ++i) {
       float* lp = lat.data() + static_cast<size_t>(i) * 96u;
       const float* vp = vel.data() + static_cast<size_t>(i) * out_dim;
-      for (uint32_t c = 0; c < 96u; ++c) lp[c] += dt * vp[c];
+      for (uint32_t c = 0; c < 96u; ++c) lp[c] += vel_sign * step_dt * vp[c];
     }
     const auto ts1 = std::chrono::steady_clock::now();
+    double vsum = 0.0, vsq = 0.0; float vmax = 0.0f;
+    for (float v : vel) { vsum += v; vsq += double(v)*v; vmax = std::max(vmax, std::fabs(v)); }
+    double lsq = 0.0; float lmax = 0.0f;
+    for (float v : lat) { lsq += double(v)*v; lmax = std::max(lmax, std::fabs(v)); }
     std::cout << "[H3] DiT step " << (s + 1u) << "/" << steps << " (t=" << t_cur << ") in "
-              << std::chrono::duration<double>(ts1 - ts0).count() << " s\n";
+              << std::chrono::duration<double>(ts1 - ts0).count() << " s"
+              << " (vel_std=" << std::sqrt(vsq / vel.size()) << " vel_max=" << vmax
+              << " lat_std=" << std::sqrt(lsq / lat.size()) << " lat_max=" << lmax << ")\n";
   }
 
   // 3. Unpack latents -> 24-block H3 Image ViT-VAE -> RGB24 PNG
   std::vector<float> vae_tokens;
   unpack_dit_patches_to_vae_tokens(lat.data(), ph, pw, 96u, vae_tokens);
+  if (use_denorm) {
+    static constexpr float kMean[24] = {
+        0.8579f, -0.9604f, 1.0664f, -0.5088f, -0.2727f, -1.3672f, -0.2554f, -0.269f,
+        -0.5376f, -0.0464f, 0.6655f, 0.1969f, -0.5459f, -0.4036f, -0.2368f, 0.2593f,
+        -0.3013f, 0.2113f, -1.1211f, 0.3582f, -0.0422f, 0.2605f, 0.2286f, 0.7056f};
+    static constexpr float kStd[24] = {
+        1.2227f, 1.2764f, 1.6836f, 1.7549f, 1.5635f, 2.1934f, 0.9653f, 1.0566f,
+        0.8418f, 0.7729f, 1.8955f, 0.9468f, 0.7998f, 0.45f, 0.7197f, 0.6938f,
+        2.9609f, 2.7695f, 3.0488f, 2.1094f, 3.2754f, 3.1621f, 2.2812f, 2.6133f};
+    const uint32_t ntok = ph * 2u * pw * 2u;
+    for (uint32_t t = 0; t < ntok; ++t) {
+      float* p = vae_tokens.data() + static_cast<size_t>(t) * 24u;
+      for (uint32_t c = 0; c < 24u; ++c) p[c] = p[c] * kStd[c] + kMean[c];
+    }
+  }
   felsic::video::H3ImageVaeLoader vae_loader;
   if (!vae_loader.load_index(vae_path, err)) {
     std::cerr << "VAE load_index failed: " << err << "\n";
@@ -154,8 +190,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   const auto tv1 = std::chrono::steady_clock::now();
+  double psq = 0.0; float pmax = 0.0f;
+  for (float v : rgb_patches) { psq += double(v)*v; pmax = std::max(pmax, std::fabs(v)); }
   std::cout << "[H3] Image ViT-VAE decoded in "
-            << std::chrono::duration<double>(tv1 - tv0).count() << " s\n";
+            << std::chrono::duration<double>(tv1 - tv0).count() << " s"
+            << " (rgb_std=" << std::sqrt(psq / rgb_patches.size()) << " rgb_max=" << pmax << ")\n";
 
   std::vector<uint8_t> rgb;
   uint32_t ow = 0, oh = 0;

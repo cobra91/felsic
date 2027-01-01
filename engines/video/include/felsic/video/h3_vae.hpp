@@ -66,6 +66,7 @@ public:
   const H3VaeTensorView& x_embed_w() const noexcept { return x_embed_w_; }
   const H3VaeTensorView& x_embed_b() const noexcept { return x_embed_b_; }
   const H3VaeTensorView& reg_tokens() const noexcept { return reg_tokens_; }
+  const H3VaeTensorView& mask_token() const noexcept { return mask_token_; }
   const H3VaeTensorView& norm_out_w() const noexcept { return norm_out_w_; }
   const H3VaeTensorView& norm_out_b() const noexcept { return norm_out_b_; }
   const H3VaeTensorView& proj_out_w() const noexcept { return proj_out_w_; }
@@ -89,6 +90,7 @@ private:
   H3VaeTensorView x_embed_w_;
   H3VaeTensorView x_embed_b_;
   H3VaeTensorView reg_tokens_;
+  H3VaeTensorView mask_token_;
   H3VaeTensorView norm_out_w_;
   H3VaeTensorView norm_out_b_;
   H3VaeTensorView proj_out_w_;

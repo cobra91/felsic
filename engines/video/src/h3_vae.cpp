@@ -195,6 +195,7 @@ bool H3ImageVaeLoader::load_index(const std::string& path, std::string& error) {
 
   has_latents_stats_ = find_f16(map, "latents_mean", sum.data_offset, latents_mean_) &&
                        find_f16(map, "latents_std", sum.data_offset, latents_std_);
+  find_f16(map, "decoder.mask_token", sum.data_offset, mask_token_);
   hidden_dim_ = x_embed_w_.rows;
   proj_out_dim_ = proj_out_w_.rows;
   path_ = path;
