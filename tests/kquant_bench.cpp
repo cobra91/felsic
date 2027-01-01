@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 #ifdef FELSIC_KERNELS_CUDA
@@ -72,7 +73,10 @@ int bench_quant(const char* label,
                 RefFn ref_fn,
                 LaunchFn launch_fn,
                 bool has_dmin) {
-  const uint32_t bpr = cols / felsic::kernels::kQkK;
+  const uint32_t blk_sz = std::is_same_v<BlockT, felsic::kernels::BlockQ8_0>
+                              ? felsic::kernels::kQk80
+                              : felsic::kernels::kQkK;
+  const uint32_t bpr = cols / blk_sz;
   const size_t nblocks = static_cast<size_t>(rows) * bpr;
   std::vector<BlockT> h_w(nblocks);
   std::uniform_int_distribution<int> byte_dist(0, 255);
@@ -83,7 +87,7 @@ int bench_quant(const char* label,
     uint8_t* raw = reinterpret_cast<uint8_t*>(&blk);
     for (size_t i = 0; i < sizeof(BlockT); ++i) raw[i] = static_cast<uint8_t>(byte_dist(rng));
     blk.d = encode_f16_small(scale_dist(rng));
-    if constexpr (sizeof(BlockT) == 144) {
+    if constexpr (sizeof(BlockT) == 144 || sizeof(BlockT) == 176) {
       if (has_dmin) blk.dmin = encode_f16_small(scale_dist(rng));
     }
   }
@@ -180,6 +184,50 @@ int run_on_device(int dev_idx) {
             return felsic::kernels::launch_q6k_gemv_f32(w, x, y, r, c);
           }, false) != 0) return 1;
 
+  // Agnes 3.1 Flash (qwen4exp) real tensor shapes:
+  if (bench_quant<felsic::kernels::BlockQ8_0>(
+          "Q8_0 4096x2048 (attn)", 4096, 2048, rng,
+          felsic::kernels::q8_0_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q8_0_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ5K>(
+          "Q5_K 2048x2048 (emb)", 2048, 2048, rng,
+          felsic::kernels::q5k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q5k_gemv_f32(w, x, y, r, c);
+          }, true) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockIQ4XS>(
+          "IQ4_XS 512x2048 (exp)", 512, 2048, rng,
+          felsic::kernels::iq4xs_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_iq4xs_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  // Edge-case tail-warp & single-block parity tests (AGENTS.md §6):
+  if (bench_quant<felsic::kernels::BlockQ8_0>(
+          "Q8_0   5x32   (tail)", 5, 32, rng,
+          felsic::kernels::q8_0_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q8_0_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockQ5K>(
+          "Q5_K   5x256  (tail)", 5, 256, rng,
+          felsic::kernels::q5k_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_q5k_gemv_f32(w, x, y, r, c);
+          }, true) != 0) return 1;
+
+  if (bench_quant<felsic::kernels::BlockIQ4XS>(
+          "IQ4_XS 5x256  (tail)", 5, 256, rng,
+          felsic::kernels::iq4xs_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_iq4xs_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
   return 0;
 }
 #endif
@@ -202,7 +250,8 @@ int main() {
       return 1;
     }
   }
-  std::cout << "\n[PASS] Q3_K, Q4_K, and Q6_K GEMV kernels matched FP32 oracle across " << count << " GPU(s).\n";
+  std::cout << "\n[PASS] Q8_0, Q3_K, Q4_K, Q5_K, IQ4_XS, and Q6_K GEMV kernels matched FP32 oracle across "
+            << count << " GPU(s).\n";
   return 0;
 #endif
 }

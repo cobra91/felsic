@@ -295,7 +295,219 @@ void q6k_gemv_ref_f32(const BlockQ6K* w, const float* x, float* y, uint32_t rows
   }
 }
 
+// Exact GGML IQ4_NL / IQ4_XS 16-entry non-linear codebook.
+__device__ __constant__ int8_t kIq4NlTableDev[16] = {
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+static constexpr int8_t kIq4NlTableHost[16] = {
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+__global__ void q8_0_gemv_f32_kernel(const BlockQ8_0* __restrict__ w,
+                                     const float* __restrict__ x,
+                                     float* __restrict__ y,
+                                     uint32_t rows,
+                                     uint32_t blocks_per_row) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31;
+  const uint32_t row = blockIdx.x * 4u + warp_in_block;
+  if (row >= rows) return;
+
+  const BlockQ8_0* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < blocks_per_row; ++b) {
+    const BlockQ8_0* blk = row_ptr + b;
+    const float d = fp16_bits_to_f32_dev(blk->d);
+    const float q = static_cast<float>(blk->qs[lane]);
+    acc += (d * q) * x[static_cast<size_t>(b) * kQk80 + lane];
+  }
+  acc = warp_reduce_sum(acc);
+  if (lane == 0) y[row] = acc;
+}
+
+__global__ void q5k_gemv_f32_kernel(const BlockQ5K* __restrict__ w,
+                                    const float* __restrict__ x,
+                                    float* __restrict__ y,
+                                    uint32_t rows,
+                                    uint32_t blocks_per_row) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31;
+  const uint32_t row = blockIdx.x * 4u + warp_in_block;
+  if (row >= rows) return;
+
+  const BlockQ5K* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < blocks_per_row; ++b) {
+    const BlockQ5K* blk = row_ptr + b;
+    const float d = fp16_bits_to_f32_dev(blk->d);
+    const float dmin = fp16_bits_to_f32_dev(blk->dmin);
+    const float* xb = x + static_cast<size_t>(b) * kQkK;
+    const uint8_t qh = blk->qh[lane];
+
+    float block_acc = 0.0f;
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      uint8_t sc_lo = 0, m_lo = 0, sc_hi = 0, m_hi = 0;
+      unpack_q4k_scale_min(blk->scales, 2 * j, sc_lo, m_lo);
+      unpack_q4k_scale_min(blk->scales, 2 * j + 1, sc_hi, m_hi);
+      const uint8_t qbyte = blk->qs[j * 32 + lane];
+      const uint8_t u1 = static_cast<uint8_t>(1u << (2 * j));
+      const uint8_t u2 = static_cast<uint8_t>(1u << (2 * j + 1));
+      const float q_lo = static_cast<float>((qbyte & 0x0Fu) | ((qh & u1) ? 16u : 0u));
+      const float q_hi = static_cast<float>((qbyte >> 4) | ((qh & u2) ? 16u : 0u));
+      const float w_lo = d * static_cast<float>(sc_lo) * q_lo - dmin * static_cast<float>(m_lo);
+      const float w_hi = d * static_cast<float>(sc_hi) * q_hi - dmin * static_cast<float>(m_hi);
+      block_acc += w_lo * xb[j * 64 + lane] + w_hi * xb[j * 64 + 32 + lane];
+    }
+    acc += block_acc;
+  }
+  acc = warp_reduce_sum(acc);
+  if (lane == 0) y[row] = acc;
+}
+
+__global__ void iq4xs_gemv_f32_kernel(const BlockIQ4XS* __restrict__ w,
+                                      const float* __restrict__ x,
+                                      float* __restrict__ y,
+                                      uint32_t rows,
+                                      uint32_t blocks_per_row) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31;
+  const uint32_t row = blockIdx.x * 4u + warp_in_block;
+  if (row >= rows) return;
+
+  const uint32_t sub = lane & 15u;    // 0..15 byte index inside a 32-weight sub-block
+  const uint32_t half = lane >> 4;    // 0 or 1 (2 sub-blocks processed per iteration)
+  const BlockIQ4XS* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  float acc = 0.0f;
+
+  for (uint32_t b = 0; b < blocks_per_row; ++b) {
+    const BlockIQ4XS* blk = row_ptr + b;
+    const float d = fp16_bits_to_f32_dev(blk->d);
+    const uint16_t sh = blk->scales_h;
+    const float* xb = x + static_cast<size_t>(b) * kQkK;
+
+    float block_acc = 0.0f;
+    #pragma unroll
+    for (uint32_t ib_base = 0; ib_base < 8u; ib_base += 2u) {
+      const uint32_t ib = ib_base + half;
+      const uint32_t ls_lo = (blk->scales_l[ib >> 1] >> (4u * (ib & 1u))) & 0x0Fu;
+      const uint32_t ls_hi = (sh >> (2u * ib)) & 0x03u;
+      const float dl = d * static_cast<float>(static_cast<int>(ls_lo | (ls_hi << 4)) - 32);
+      const uint8_t qbyte = blk->qs[ib * 16u + sub];
+      const float w0 = dl * static_cast<float>(kIq4NlTableDev[qbyte & 0x0Fu]);
+      const float w1 = dl * static_cast<float>(kIq4NlTableDev[qbyte >> 4]);
+      block_acc += w0 * xb[ib * 32u + sub] + w1 * xb[ib * 32u + sub + 16u];
+    }
+    acc += block_acc;
+  }
+  acc = warp_reduce_sum(acc);
+  if (lane == 0) y[row] = acc;
+}
+
+void q8_0_gemv_ref_f32(const BlockQ8_0* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept {
+  const uint32_t bpr = cols / kQk80;
+  for (uint32_t r = 0; r < rows; ++r) {
+    const BlockQ8_0* row_ptr = w + static_cast<size_t>(r) * bpr;
+    double acc = 0.0;
+    for (uint32_t b = 0; b < bpr; ++b) {
+      const float d = fp16_bits_to_f32_host(row_ptr[b].d);
+      const float* xb = x + static_cast<size_t>(b) * kQk80;
+      for (uint32_t i = 0; i < kQk80; ++i) {
+        acc += static_cast<double>(d * static_cast<float>(row_ptr[b].qs[i])) * static_cast<double>(xb[i]);
+      }
+    }
+    y[r] = static_cast<float>(acc);
+  }
+}
+
+void q5k_gemv_ref_f32(const BlockQ5K* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept {
+  const uint32_t bpr = cols / kQkK;
+  for (uint32_t r = 0; r < rows; ++r) {
+    const BlockQ5K* row_ptr = w + static_cast<size_t>(r) * bpr;
+    double acc = 0.0;
+    for (uint32_t b = 0; b < bpr; ++b) {
+      const BlockQ5K& blk = row_ptr[b];
+      const float d = fp16_bits_to_f32_host(blk.d);
+      const float dmin = fp16_bits_to_f32_host(blk.dmin);
+      const float* xb = x + static_cast<size_t>(b) * kQkK;
+      for (int j = 0; j < 4; ++j) {
+        uint8_t sc_lo = 0, m_lo = 0, sc_hi = 0, m_hi = 0;
+        unpack_q4k_scale_min(blk.scales, 2 * j, sc_lo, m_lo);
+        unpack_q4k_scale_min(blk.scales, 2 * j + 1, sc_hi, m_hi);
+        const uint8_t u1 = static_cast<uint8_t>(1u << (2 * j));
+        const uint8_t u2 = static_cast<uint8_t>(1u << (2 * j + 1));
+        for (int l = 0; l < 32; ++l) {
+          const uint8_t qh = blk.qh[l];
+          const uint8_t qbyte = blk.qs[j * 32 + l];
+          const float q_lo = static_cast<float>((qbyte & 0x0Fu) | ((qh & u1) ? 16u : 0u));
+          const float q_hi = static_cast<float>((qbyte >> 4) | ((qh & u2) ? 16u : 0u));
+          const float w_lo = d * static_cast<float>(sc_lo) * q_lo - dmin * static_cast<float>(m_lo);
+          const float w_hi = d * static_cast<float>(sc_hi) * q_hi - dmin * static_cast<float>(m_hi);
+          acc += static_cast<double>(w_lo) * static_cast<double>(xb[j * 64 + l]);
+          acc += static_cast<double>(w_hi) * static_cast<double>(xb[j * 64 + 32 + l]);
+        }
+      }
+    }
+    y[r] = static_cast<float>(acc);
+  }
+}
+
+void iq4xs_gemv_ref_f32(const BlockIQ4XS* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept {
+  const uint32_t bpr = cols / kQkK;
+  for (uint32_t r = 0; r < rows; ++r) {
+    const BlockIQ4XS* row_ptr = w + static_cast<size_t>(r) * bpr;
+    double acc = 0.0;
+    for (uint32_t b = 0; b < bpr; ++b) {
+      const BlockIQ4XS& blk = row_ptr[b];
+      const float d = fp16_bits_to_f32_host(blk.d);
+      const uint16_t sh = blk.scales_h;
+      const float* xb = x + static_cast<size_t>(b) * kQkK;
+      for (uint32_t ib = 0; ib < 8u; ++ib) {
+        const uint32_t ls_lo = (blk.scales_l[ib >> 1] >> (4u * (ib & 1u))) & 0x0Fu;
+        const uint32_t ls_hi = (sh >> (2u * ib)) & 0x03u;
+        const float dl = d * static_cast<float>(static_cast<int>(ls_lo | (ls_hi << 4)) - 32);
+        for (uint32_t j = 0; j < 16u; ++j) {
+          const uint8_t qbyte = blk.qs[ib * 16u + j];
+          const float w0 = dl * static_cast<float>(kIq4NlTableHost[qbyte & 0x0Fu]);
+          const float w1 = dl * static_cast<float>(kIq4NlTableHost[qbyte >> 4]);
+          acc += static_cast<double>(w0) * static_cast<double>(xb[ib * 32u + j]);
+          acc += static_cast<double>(w1) * static_cast<double>(xb[ib * 32u + j + 16u]);
+        }
+      }
+    }
+    y[r] = static_cast<float>(acc);
+  }
+}
+
 // ---- CUDA Launchers ----
+
+int launch_q8_0_gemv_f32(const BlockQ8_0* d_w, const float* d_x, float* d_y,
+                         uint32_t rows, uint32_t cols, void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQk80) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t grid = 1u + (rows - 1u) / 4u;
+  q8_0_gemv_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(d_w, d_x, d_y, rows, cols / kQk80);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_q5k_gemv_f32(const BlockQ5K* d_w, const float* d_x, float* d_y,
+                        uint32_t rows, uint32_t cols, void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t grid = 1u + (rows - 1u) / 4u;
+  q5k_gemv_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(d_w, d_x, d_y, rows, cols / kQkK);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_iq4xs_gemv_f32(const BlockIQ4XS* d_w, const float* d_x, float* d_y,
+                          uint32_t rows, uint32_t cols, void* stream) noexcept {
+  if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t grid = 1u + (rows - 1u) / 4u;
+  iq4xs_gemv_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(d_w, d_x, d_y, rows, cols / kQkK);
+  return static_cast<int>(cudaGetLastError());
+}
 
 int launch_q3k_gemv_f32(const BlockQ3K* d_w, const float* d_x, float* d_y,
                         uint32_t rows, uint32_t cols, void* stream) noexcept {
