@@ -10,6 +10,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -66,18 +68,23 @@ public:
   void enqueue(ImageGenTask task);
 
 private:
-  void worker_loop();
+  struct GpuWorker {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::queue<ImageGenTask> queue;
+    std::thread thread;
+  };
+
+  void worker_loop(GpuWorker* worker);
   void run_task(const ImageGenTask& task);
 
   DeviceManager& dm_;
   Scheduler& sched_;
   MediaEngineConfig cfg_;
 
-  std::mutex queue_mutex_;
-  std::condition_variable queue_cv_;
-  std::queue<ImageGenTask> queue_;
+  std::mutex workers_mutex_;
+  std::map<int, std::unique_ptr<GpuWorker>> workers_;
   std::atomic<bool> running_{false};
-  std::thread worker_;
 };
 
 } // namespace felsic

@@ -203,35 +203,64 @@ std::string MediaEngine::h3_status_json() const {
 }
 
 void MediaEngine::start() {
-  if (running_.exchange(true)) return;
-  worker_ = std::thread(&MediaEngine::worker_loop, this);
+  running_.store(true);
 }
 
 void MediaEngine::stop() {
   if (!running_.exchange(false)) return;
-  queue_cv_.notify_all();
-  if (worker_.joinable()) {
-    worker_.join();
+  std::map<int, std::unique_ptr<GpuWorker>> to_join;
+  {
+    std::lock_guard<std::mutex> lock(workers_mutex_);
+    to_join = std::move(workers_);
+  }
+  for (auto& kv : to_join) {
+    {
+      std::lock_guard<std::mutex> qlock(kv.second->mutex);
+    }
+    kv.second->cv.notify_all();
+    if (kv.second->thread.joinable()) {
+      kv.second->thread.join();
+    }
   }
 }
 
 void MediaEngine::enqueue(ImageGenTask task) {
-  {
-    std::lock_guard<std::mutex> lock(queue_mutex_);
-    queue_.push(std::move(task));
+  const int gpu_key = (task.gpu_index >= 0) ? task.gpu_index : 0;
+  std::lock_guard<std::mutex> lock(workers_mutex_);
+  if (!running_.load()) return;
+  auto it = workers_.find(gpu_key);
+  if (it == workers_.end()) {
+    auto nw = std::make_unique<GpuWorker>();
+    nw->queue.push(std::move(task));
+    auto [inserted, ok] = workers_.emplace(gpu_key, std::move(nw));
+    (void)ok;
+    GpuWorker* raw = inserted->second.get();
+    try {
+      raw->thread = std::thread(&MediaEngine::worker_loop, this, raw);
+    } catch (...) {
+      workers_.erase(inserted);
+      throw;
+    }
+    raw->cv.notify_one();
+  } else {
+    GpuWorker* w = it->second.get();
+    {
+      std::lock_guard<std::mutex> qlock(w->mutex);
+      w->queue.push(std::move(task));
+    }
+    w->cv.notify_one();
   }
-  queue_cv_.notify_one();
 }
 
-void MediaEngine::worker_loop() {
-  while (running_.load()) {
+void MediaEngine::worker_loop(GpuWorker* worker) {
+  while (true) {
     ImageGenTask task;
     {
-      std::unique_lock<std::mutex> lock(queue_mutex_);
-      queue_cv_.wait(lock, [this] { return !running_.load() || !queue_.empty(); });
-      if (!running_.load() && queue_.empty()) break;
-      task = std::move(queue_.front());
-      queue_.pop();
+      std::unique_lock<std::mutex> lock(worker->mutex);
+      worker->cv.wait(lock, [this, worker] { return !running_.load() || !worker->queue.empty(); });
+      if (!running_.load() && worker->queue.empty()) break;
+      task = std::move(worker->queue.front());
+      worker->queue.pop();
     }
     run_task(task);
   }

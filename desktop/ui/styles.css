@@ -4,6 +4,7 @@
  */
 
 :root {
+    color-scheme: dark;
     --sidebar: #0c0e11;
     --canvas: #12151a;
     --surface: #181c23;
@@ -283,6 +284,8 @@
   .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
   select.chip {
     appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
     padding-right: 26px;
     color: var(--text);
     background-color: #161b22;

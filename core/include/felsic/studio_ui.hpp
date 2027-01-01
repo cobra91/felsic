@@ -19,6 +19,7 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
  */
 
 :root {
+    color-scheme: dark;
     --sidebar: #0c0e11;
     --canvas: #12151a;
     --surface: #181c23;
@@ -298,6 +299,8 @@ inline constexpr const char* kStudioHtml = R"FELSIC_UI(<!doctype html>
   .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
   select.chip {
     appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
     padding-right: 26px;
     color: var(--text);
     background-color: #161b22;

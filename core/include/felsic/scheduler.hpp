@@ -72,6 +72,8 @@ public:
   static std::string record_to_json(const JobRecord& rec);
 
 private:
+  JobRoute plan_route_locked(const JobRequest& req) const;
+
   DeviceManager& dm_;
   mutable std::mutex mutex_;
   uint64_t next_job_id_ = 1;

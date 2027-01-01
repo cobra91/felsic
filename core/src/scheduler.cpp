@@ -10,7 +10,7 @@
 
 namespace felsic {
 
-JobRoute Scheduler::plan_route(const JobRequest& req) const {
+JobRoute Scheduler::plan_route_locked(const JobRequest& req) const {
   JobRoute route;
   if (req.kind == JobKind::Chat) {
     route.gpu_index = dm_.target_gpu_for_llm();
@@ -30,18 +30,15 @@ JobRoute Scheduler::plan_route(const JobRequest& req) const {
   const int media_gpu = dm_.target_gpu_for_media();
   const int llm_gpu = dm_.target_gpu_for_llm();
   if (llm_gpu >= 0 && llm_gpu != media_gpu) {
-    bool chat_active = false;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& j : jobs_) {
-        if (j.kind == JobKind::Chat &&
-            (j.status == JobStatus::Queued || j.status == JobStatus::Running)) {
-          chat_active = true;
-          break;
-        }
+    bool llm_busy = false;
+    for (const auto& j : jobs_) {
+      if ((j.status == JobStatus::Queued || j.status == JobStatus::Running) &&
+          (j.kind == JobKind::Chat || j.gpu_index == llm_gpu)) {
+        llm_busy = true;
+        break;
       }
     }
-    if (!chat_active) {
+    if (!llm_busy) {
       const auto devs = dm_.devices();
       const GpuDeviceInfo* llm_dev = nullptr;
       const GpuDeviceInfo* media_dev = nullptr;
@@ -69,9 +66,14 @@ JobRoute Scheduler::plan_route(const JobRequest& req) const {
   return route;
 }
 
-JobRecord Scheduler::submit(const JobRequest& req) {
-  const JobRoute route = plan_route(req);
+JobRoute Scheduler::plan_route(const JobRequest& req) const {
   std::lock_guard<std::mutex> lock(mutex_);
+  return plan_route_locked(req);
+}
+
+JobRecord Scheduler::submit(const JobRequest& req) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const JobRoute route = plan_route_locked(req);
   JobRecord rec;
   rec.id = next_job_id_++;
   rec.kind = req.kind;
