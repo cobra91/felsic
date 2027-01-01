@@ -188,6 +188,9 @@ int launch_h3_rope_3d_apply_f32(const float* d_x,
                                 uint32_t dim_w,
                                 void* stream = nullptr) noexcept;
 
+// On Ampere+ (sm_80+), batched GEMMs with m_tokens >= 16 (and k_cols >= 32 for F16/BF16,
+// 2-byte-aligned weights for quantized formats) dispatch to PTX BF16->FP32 Tensor Core MMA
+// (rounding FP32 activations / dequantized weights to BF16 prior to FP32 accumulation).
 int launch_h3_f16_gemm_f32(const uint16_t* d_w_f16,
                            const uint16_t* d_bias_f16,
                            const float* d_x,
@@ -304,8 +307,10 @@ int launch_h3_vae_qkv_rope_f32(const float* d_qkv,
                                float eps = 1e-5f,
                                void* stream = nullptr) noexcept;
 
-// Batched exact FP32 GEMM: w [n_rows, k_cols] row-major, optional bias [n_rows] (nullable),
-// x [m_tokens, k_cols] row-major, y [m_tokens, n_rows]. Uses register-batched kTm=8 tiles.
+// Batched FP32 GEMM: w [n_rows, k_cols] row-major, optional bias [n_rows] (nullable),
+// x [m_tokens, k_cols] row-major, y [m_tokens, n_rows]. On sm_80+ with m_tokens >= 16, k_cols >= 16,
+// and ceil(m_tokens / 64) <= 65535, uses 3-term Split-TF32 Tensor Core MMA (~20-21 bit mantissa,
+// ~1e-5 relative error); otherwise uses exact FP32 kTm=8 warp tiles.
 int launch_h3_f32_gemm_f32(const float* d_w,
                            const float* d_bias,
                            const float* d_x,
