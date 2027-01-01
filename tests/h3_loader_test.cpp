@@ -114,7 +114,7 @@ int main() {
   }
   std::cout << "[PASS] h3_loader_test synthetic Image ViT-VAE audit/index/read\n";
 
-  // 4. Optional real local MiniMax-H3 Image ViT-VAE check via FELSIC_H3_VAE_PATH.
+  // 4. Optional real local MiniMax-H3 Image & Video ViT-VAE checks via env vars.
   if (const char* env_vae = std::getenv("FELSIC_H3_VAE_PATH")) {
     if (env_vae[0] != '\0' && std::filesystem::exists(env_vae, ec) && !ec) {
       const auto va = felsic::video::audit_h3_image_vae_safetensors(env_vae);
@@ -128,6 +128,22 @@ int main() {
       std::cout << "[PASS] h3_loader_test local Image ViT-VAE indexed ("
                 << loader.num_blocks() << " blocks, dim=" << loader.hidden_dim()
                 << ", proj_out=" << loader.proj_out_dim() << ")\n";
+    }
+  }
+  if (const char* env_vvae = std::getenv("FELSIC_H3_VID_VAE_PATH")) {
+    if (env_vvae[0] != '\0' && std::filesystem::exists(env_vvae, ec) && !ec) {
+      const auto va = felsic::video::audit_h3_image_vae_safetensors(env_vvae);
+      felsic::video::H3ImageVaeLoader loader;
+      std::string verr;
+      if (!va.ok || !va.has_latents_stats || va.num_blocks != 36 || va.hidden_dim != 2048 ||
+          va.proj_out_dim != 3072 || !loader.load_index(env_vvae, verr) ||
+          loader.num_blocks() != 36 || !loader.has_latents_stats()) {
+        std::cerr << "FAIL local H3 Video VAE check: " << va.error << " " << verr << "\n";
+        return 1;
+      }
+      std::cout << "[PASS] h3_loader_test local Video ViT-VAE indexed ("
+                << loader.num_blocks() << " blocks, dim=" << loader.hidden_dim()
+                << ", proj_out=" << loader.proj_out_dim() << ", latents_stats=true)\n";
     }
   }
   return 0;

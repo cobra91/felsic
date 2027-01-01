@@ -109,6 +109,8 @@ H3VaeAudit audit_h3_image_vae_safetensors(const std::string& path) {
                t.shape[0] > 0 && static_cast<uint64_t>(t.shape[0]) <= std::numeric_limits<uint32_t>::max()) {
       out.has_proj_out = true;
       out.proj_out_dim = static_cast<uint32_t>(t.shape[0]);
+    } else if (t.name == "latents_mean" && t.dtype == "F16") {
+      out.has_latents_stats = true;
     } else if (parse_block_index(t.name, idx)) {
       if (idx + 1u > out.num_blocks) out.num_blocks = idx + 1u;
     }
@@ -128,6 +130,9 @@ bool H3ImageVaeLoader::load_index(const std::string& path, std::string& error) {
   path_.clear();
   hidden_dim_ = 0;
   proj_out_dim_ = 0;
+  has_latents_stats_ = false;
+  latents_mean_ = {};
+  latents_std_ = {};
   blocks_.clear();
 
   const auto sum = image::inspect_safetensors_header(path);
@@ -188,6 +193,8 @@ bool H3ImageVaeLoader::load_index(const std::string& path, std::string& error) {
     }
   }
 
+  has_latents_stats_ = find_f16(map, "latents_mean", sum.data_offset, latents_mean_) &&
+                       find_f16(map, "latents_std", sum.data_offset, latents_std_);
   hidden_dim_ = x_embed_w_.rows;
   proj_out_dim_ = proj_out_w_.rows;
   path_ = path;

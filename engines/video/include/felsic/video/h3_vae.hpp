@@ -23,6 +23,7 @@ struct H3VaeAudit {
   bool has_x_embedder = false;
   bool has_norm_out = false;
   bool has_proj_out = false;
+  bool has_latents_stats = false;
 };
 
 H3VaeAudit audit_h3_image_vae_safetensors(const std::string& path);
@@ -59,6 +60,18 @@ public:
   uint32_t num_blocks() const noexcept { return static_cast<uint32_t>(blocks_.size()); }
   uint32_t hidden_dim() const noexcept { return hidden_dim_; }
   uint32_t proj_out_dim() const noexcept { return proj_out_dim_; }
+  bool has_latents_stats() const noexcept { return has_latents_stats_; }
+  const H3VaeTensorView& post_quant_w() const noexcept { return post_quant_w_; }
+  const H3VaeTensorView& post_quant_b() const noexcept { return post_quant_b_; }
+  const H3VaeTensorView& x_embed_w() const noexcept { return x_embed_w_; }
+  const H3VaeTensorView& x_embed_b() const noexcept { return x_embed_b_; }
+  const H3VaeTensorView& reg_tokens() const noexcept { return reg_tokens_; }
+  const H3VaeTensorView& norm_out_w() const noexcept { return norm_out_w_; }
+  const H3VaeTensorView& norm_out_b() const noexcept { return norm_out_b_; }
+  const H3VaeTensorView& proj_out_w() const noexcept { return proj_out_w_; }
+  const H3VaeTensorView& proj_out_b() const noexcept { return proj_out_b_; }
+  const H3VaeTensorView& latents_mean() const noexcept { return latents_mean_; }
+  const H3VaeTensorView& latents_std() const noexcept { return latents_std_; }
   const std::vector<H3VaeBlockViews>& blocks() const noexcept { return blocks_; }
 
   bool read_tensor_f16(const H3VaeTensorView& view, std::vector<uint16_t>& out, std::string& error) const;
@@ -68,6 +81,9 @@ private:
   std::string path_;
   uint32_t hidden_dim_ = 0;
   uint32_t proj_out_dim_ = 0;
+  bool has_latents_stats_ = false;
+  H3VaeTensorView latents_mean_;
+  H3VaeTensorView latents_std_;
   H3VaeTensorView post_quant_w_;
   H3VaeTensorView post_quant_b_;
   H3VaeTensorView x_embed_w_;
