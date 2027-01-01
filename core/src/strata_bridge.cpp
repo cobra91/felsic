@@ -522,17 +522,44 @@ std::string StrataBridge::discover_binary() {
 
 #ifdef _WIN32
   constexpr std::array<const char*, 2> kNames = {"strata-server.exe", "strata.exe"};
-  if (const char* local_app = std::getenv("LOCALAPPDATA")) {
-    for (const char* name : kNames) {
-      candidates.emplace_back(fs::path(local_app) / "Strata" / name);
-    }
-  }
 #else
   constexpr std::array<const char*, 2> kNames = {"strata-server", "strata"};
+#endif
+
+  auto append_engine_candidates = [&](const fs::path& eng_dir) {
+    std::error_code dir_ec;
+    if (!fs::is_directory(eng_dir, dir_ec) || dir_ec) return;
+    std::vector<fs::path> subdirs;
+    for (fs::directory_iterator it(eng_dir, fs::directory_options::skip_permission_denied, dir_ec), end;
+         !dir_ec && it != end; it.increment(dir_ec)) {
+      std::error_code entry_ec;
+      if (!it->is_directory(entry_ec) || entry_ec) continue;
+      subdirs.push_back(it->path());
+    }
+    std::sort(subdirs.rbegin(), subdirs.rend());
+    for (const auto& sd : subdirs) {
+      for (const char* name : kNames) {
+        candidates.emplace_back(sd / name);
+      }
+    }
+  };
+
+#ifdef _WIN32
+  if (const char* local_app = std::getenv("LOCALAPPDATA")) {
+    const fs::path base = fs::path(local_app) / "Strata";
+    for (const char* name : kNames) {
+      candidates.emplace_back(base / name);
+    }
+    append_engine_candidates(base / "components" / "engine");
+  }
+#else
   if (const char* home = std::getenv("HOME")) {
     for (const char* name : kNames) {
       candidates.emplace_back(fs::path(home) / ".local" / "bin" / name);
     }
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const fs::path data_root = (xdg && xdg[0] != '\0') ? fs::path(xdg) : (fs::path(home) / ".local" / "share");
+    append_engine_candidates(data_root / "Strata" / "components" / "engine");
   }
 #endif
 
