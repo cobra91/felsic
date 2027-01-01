@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <random>
 #include <string>
@@ -201,24 +202,113 @@ int main(int argc, char** argv) {
     return 1;
   }
   const auto tv0 = std::chrono::steady_clock::now();
-  std::vector<float> rgb_patches;
+  const uint32_t lat_h = ph * 2u;
+  const uint32_t lat_w = pw * 2u;
+  const uint32_t img_h = lat_h * 16u;
+  const uint32_t img_w = lat_w * 16u;
   felsic::video::H3VaeDecoder vae(vae_loader);
-  if (!vae.decode_tokens_cuda_f32(vae_tokens.data(), ph * 2u * pw * 2u, rgb_patches, err, gpu)) {
-    std::cerr << "VAE decode failed: " << err << "\n";
-    return 1;
+  std::vector<uint8_t> rgb;
+  uint32_t ow = img_w, oh = img_h;
+
+  if (lat_h <= 16u && lat_w <= 16u) {
+    std::vector<float> rgb_patches;
+    if (!vae.decode_tokens_cuda_f32(vae_tokens.data(), lat_h * lat_w, rgb_patches, err, gpu, 1u, lat_h, lat_w)) {
+      std::cerr << "VAE decode failed: " << err << "\n";
+      return 1;
+    }
+    if (!felsic::video::unpatchify_h3_image_to_rgb24(rgb_patches.data(), lat_h, lat_w, rgb, ow, oh)) {
+      std::cerr << "Postprocess failed\n";
+      return 1;
+    }
+  } else {
+    // MiniMax-H3 ViT-VAE is trained for 16x16 latent (256x256 px) tiles.
+    // Decode overlapping 16x16 latent tiles with stride 8 and blend smoothly.
+    constexpr uint32_t kTile = 16u;
+    constexpr uint32_t kStride = 8u;
+    auto build_starts = [](uint32_t full) -> std::vector<uint32_t> {
+      if (full <= kTile) return {0u};
+      std::vector<uint32_t> st;
+      for (uint32_t s = 0u; s + kTile < full; s += kStride) st.push_back(s);
+      const uint32_t last = full - kTile;
+      if (st.empty() || st.back() != last) st.push_back(last);
+      return st;
+    };
+    const auto ys = build_starts(lat_h);
+    const auto xs = build_starts(lat_w);
+    std::vector<float> acc(static_cast<size_t>(img_h) * img_w * 3u, 0.0f);
+    std::vector<float> wacc(static_cast<size_t>(img_h) * img_w, 0.0f);
+    std::vector<float> tile_in(static_cast<size_t>(kTile) * kTile * 24u);
+    std::vector<float> tile_out;
+    constexpr float kBlendPx = 64.0f;
+
+    for (size_t iy = 0; iy < ys.size(); ++iy) {
+      const uint32_t y0 = ys[iy];
+      const uint32_t th = std::min(kTile, lat_h - y0);
+      for (size_t ix = 0; ix < xs.size(); ++ix) {
+        const uint32_t x0 = xs[ix];
+        const uint32_t tw = std::min(kTile, lat_w - x0);
+        for (uint32_t y = 0; y < th; ++y) {
+          for (uint32_t x = 0; x < tw; ++x) {
+            const float* src = vae_tokens.data() + ((static_cast<size_t>(y0 + y) * lat_w) + (x0 + x)) * 24u;
+            float* dst = tile_in.data() + (static_cast<size_t>(y) * tw + x) * 24u;
+            std::memcpy(dst, src, 24u * sizeof(float));
+          }
+        }
+        if (!vae.decode_tokens_cuda_f32(tile_in.data(), th * tw, tile_out, err, gpu, 1u, th, tw)) {
+          std::cerr << "VAE tiled decode failed: " << err << "\n";
+          return 1;
+        }
+        const uint32_t py_full = th * 16u;
+        const uint32_t px_full = tw * 16u;
+        for (uint32_t yb = 0; yb < th; ++yb) {
+          for (uint32_t xb = 0; xb < tw; ++xb) {
+            const float* p = tile_out.data() + (static_cast<size_t>(yb) * tw + xb) * 768u;
+            for (uint32_t py = 0; py < 16u; ++py) {
+              const uint32_t ly = yb * 16u + py;
+              const uint32_t oy = y0 * 16u + ly;
+              float wy = 1.0f;
+              if (iy > 0) wy = std::min(wy, (static_cast<float>(ly) + 0.5f) / kBlendPx);
+              if (iy + 1u < ys.size()) wy = std::min(wy, (static_cast<float>(py_full - 1u - ly) + 0.5f) / kBlendPx);
+              wy = std::clamp(wy, 0.0f, 1.0f);
+              for (uint32_t px = 0; px < 16u; ++px) {
+                const uint32_t lx = xb * 16u + px;
+                const uint32_t ox = x0 * 16u + lx;
+                float wx = 1.0f;
+                if (ix > 0) wx = std::min(wx, (static_cast<float>(lx) + 0.5f) / kBlendPx);
+                if (ix + 1u < xs.size()) wx = std::min(wx, (static_cast<float>(px_full - 1u - lx) + 0.5f) / kBlendPx);
+                wx = std::clamp(wx, 0.0f, 1.0f);
+                const float w = wy * wx;
+                const size_t oidx = static_cast<size_t>(oy) * img_w + ox;
+                const size_t off = static_cast<size_t>(py) * 16u + px;
+                acc[oidx * 3u + 0u] += w * p[0u * 256u + off];
+                acc[oidx * 3u + 1u] += w * p[1u * 256u + off];
+                acc[oidx * 3u + 2u] += w * p[2u * 256u + off];
+                wacc[oidx] += w;
+              }
+            }
+          }
+        }
+      }
+    }
+    static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+    static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+    rgb.resize(static_cast<size_t>(img_h) * img_w * 3u);
+    for (size_t i = 0; i < static_cast<size_t>(img_h) * img_w; ++i) {
+      const float inv = (wacc[i] > 0.0f) ? (1.0f / wacc[i]) : 1.0f;
+      for (uint32_t c = 0; c < 3u; ++c) {
+        const float v = acc[i * 3u + c] * inv;
+        const float u = std::isfinite(v) ? std::clamp(v * kStd[c] + kMean[c], 0.0f, 1.0f) : 0.0f;
+        rgb[i * 3u + c] = static_cast<uint8_t>(std::clamp(std::lround(u * 255.0f), 0L, 255L));
+      }
+    }
+    std::cout << "[H3] Image ViT-VAE decoded " << (ys.size() * xs.size()) << " overlapping 256x256 tiles\n";
   }
   const auto tv1 = std::chrono::steady_clock::now();
-  double psq = 0.0; float pmax = 0.0f;
-  for (float v : rgb_patches) { psq += double(v)*v; pmax = std::max(pmax, std::fabs(v)); }
-  std::cout << "[H3] Image ViT-VAE decoded in "
-            << std::chrono::duration<double>(tv1 - tv0).count() << " s"
-            << " (rgb_std=" << std::sqrt(psq / rgb_patches.size()) << " rgb_max=" << pmax << ")\n";
+  std::cout << "[H3] Image ViT-VAE total decode time: "
+            << std::chrono::duration<double>(tv1 - tv0).count() << " s\n";
 
-  std::vector<uint8_t> rgb;
-  uint32_t ow = 0, oh = 0;
-  if (!felsic::video::unpatchify_h3_image_to_rgb24(rgb_patches.data(), ph * 2u, pw * 2u, rgb, ow, oh) ||
-      !felsic::image::write_rgb_png(out_path, rgb.data(), ow, oh)) {
-    std::cerr << "Postprocess / PNG write failed\n";
+  if (!felsic::image::write_rgb_png(out_path, rgb.data(), ow, oh)) {
+    std::cerr << "PNG write failed\n";
     return 1;
   }
   const auto t_end = std::chrono::steady_clock::now();
