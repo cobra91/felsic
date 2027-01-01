@@ -437,9 +437,70 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
     if (!linear_gpu("audio_patch_proj.weight", "audio_patch_proj.bias", audio_latents, audio_tokens, H, AUD_PATCH, aud_h)) return false;
   }
 
+  // 2b. Load rope.inv_freq [16] for 3D MM-RoPE (axes: t=32, h=32, w=32, pad=32 -> 128).
+  std::vector<float> inv_freq;
+  if (!read_vec_f32("rope.inv_freq", 16u, inv_freq)) return false;
+
+  // Build default coords [S_total, 3] for 3D MM-RoPE when video_coords is supplied or derived.
+  const uint64_t s_total_u64 = static_cast<uint64_t>(video_tokens) +
+                               (use_aud ? static_cast<uint64_t>(audio_tokens) : 0ULL) +
+                               static_cast<uint64_t>(text_tokens);
+  if (s_total_u64 == 0 || s_total_u64 > std::numeric_limits<uint32_t>::max()) {
+    error = "h3_dit_seq_len_overflow";
+    return false;
+  }
+  const uint32_t S_total = static_cast<uint32_t>(s_total_u64);
+  std::vector<float> rope_coords(static_cast<size_t>(S_total) * 3u, 0.0f);
+  if (video_coords) {
+    std::memcpy(rope_coords.data(), video_coords, static_cast<size_t>(video_tokens) * 3u * sizeof(float));
+  } else {
+    const uint32_t side = static_cast<uint32_t>(std::round(std::sqrt(static_cast<double>(video_tokens))));
+    const uint32_t w_dim = (side > 0u && side * side == video_tokens) ? side : video_tokens;
+    for (uint32_t i = 0; i < video_tokens; ++i) {
+      rope_coords[static_cast<size_t>(i) * 3u + 0u] = 0.0f;
+      rope_coords[static_cast<size_t>(i) * 3u + 1u] = static_cast<float>(i / w_dim);
+      rope_coords[static_cast<size_t>(i) * 3u + 2u] = static_cast<float>(i % w_dim);
+    }
+  }
+  const uint32_t aud_start = video_tokens;
+  const uint32_t txt_start = video_tokens + (use_aud ? audio_tokens : 0u);
+  if (use_aud) {
+    for (uint32_t i = 0; i < audio_tokens; ++i) {
+      rope_coords[static_cast<size_t>(aud_start + i) * 3u + 0u] = static_cast<float>(i);
+    }
+  }
+  for (uint32_t i = 0; i < text_tokens; ++i) {
+    rope_coords[static_cast<size_t>(txt_start + i) * 3u + 0u] = static_cast<float>(i);
+  }
+
+  auto apply_h3_rope_3d = [&](std::vector<float>& vec, uint32_t S) {
+    for (uint32_t t = 0; t < S; ++t) {
+      const float ct = rope_coords[static_cast<size_t>(t) * 3u + 0u];
+      const float ch = rope_coords[static_cast<size_t>(t) * 3u + 1u];
+      const float cw = rope_coords[static_cast<size_t>(t) * 3u + 2u];
+      for (uint32_t h = 0; h < HEADS; ++h) {
+        float* ptr = vec.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
+        // 3 axes of 32 dims (16 pairs each) inside head_dim=128 (last 32 dims unrotated).
+        for (uint32_t axis = 0; axis < 3u; ++axis) {
+          const float pos_a = (axis == 0u) ? ct : ((axis == 1u) ? ch : cw);
+          const uint32_t base = axis * 32u;
+          for (uint32_t p = 0; p < 16u; ++p) {
+            const float ang = pos_a * inv_freq[p];
+            const float c = std::cos(ang);
+            const float s = std::sin(ang);
+            const float x0 = ptr[base + p * 2u];
+            const float x1 = ptr[base + p * 2u + 1u];
+            ptr[base + p * 2u] = x0 * c - x1 * s;
+            ptr[base + p * 2u + 1u] = x0 * s + x1 * c;
+          }
+        }
+      }
+    }
+  };
+
   // 3. Helper for attention + SwiGLU MLP block (shared by token_refiner and main blocks).
   std::vector<float> qkv, attn_out, proj, fc1, act, fc2, n1, n2, qn, kn, norm_buf;
-  auto run_attn = [&](const std::string& pfx, std::vector<float>& x, uint32_t S) -> bool {
+  auto run_attn = [&](const std::string& pfx, std::vector<float>& x, uint32_t S, bool use_rope) -> bool {
     if (!read_vec_f32(pfx + "attn.q_norm.weight", HD, qn) ||
         !read_vec_f32(pfx + "attn.k_norm.weight", HD, kn) ||
         !linear_gpu(pfx + "attn.qkv_proj.weight", "", x.data(), S, QDIM * 3u, H, qkv)) {
@@ -455,6 +516,10 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
     }
     rmsnorm_cpu(q.data(), qn.data(), q.data(), static_cast<size_t>(S) * HEADS, HD);
     rmsnorm_cpu(k.data(), kn.data(), k.data(), static_cast<size_t>(S) * HEADS, HD);
+    if (use_rope) {
+      apply_h3_rope_3d(q, S);
+      apply_h3_rope_3d(k, S);
+    }
     const float sc = 1.0f / std::sqrt(static_cast<float>(HD));
     std::vector<float> scores(S);
     for (uint32_t t = 0; t < S; ++t) {
@@ -503,7 +568,7 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
     if (!read_vec_f32(pfx + "norm1.weight", H, n1) || !read_vec_f32(pfx + "norm2.weight", H, n2)) return false;
     norm_buf.resize(cond_h.size());
     rmsnorm_cpu(cond_h.data(), n1.data(), norm_buf.data(), text_tokens, H);
-    if (!run_attn(pfx, norm_buf, text_tokens)) return false;
+    if (!run_attn(pfx, norm_buf, text_tokens, false)) return false;
     for (size_t i = 0; i < cond_h.size(); ++i) cond_h[i] += proj[i];
     rmsnorm_cpu(cond_h.data(), n2.data(), norm_buf.data(), text_tokens, H);
     if (!run_mlp(pfx, norm_buf, text_tokens)) return false;
@@ -516,14 +581,6 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
   }
 
   // 5. Concatenate joint sequence: [video | (optional audio) | text].
-  const uint64_t s_total_u64 = static_cast<uint64_t>(video_tokens) +
-                               (use_aud ? static_cast<uint64_t>(audio_tokens) : 0ULL) +
-                               static_cast<uint64_t>(text_tokens);
-  if (s_total_u64 == 0 || s_total_u64 > std::numeric_limits<uint32_t>::max()) {
-    error = "h3_dit_seq_len_overflow";
-    return false;
-  }
-  const uint32_t S_total = static_cast<uint32_t>(s_total_u64);
   std::vector<float> x(static_cast<size_t>(S_total) * H);
   std::memcpy(x.data(), vid_h.data(), vid_h.size() * sizeof(float));
   size_t off = vid_h.size();
@@ -533,11 +590,16 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
   }
   std::memcpy(x.data() + off, cond_h.data(), cond_h.size() * sizeof(float));
 
-  // 6. Main DiT blocks (with AdaLN modulation).
+  // 6. Main DiT blocks (with per-modality AdaLN modulation: video=0, audio=1, text=2).
   const uint32_t n_run = (max_blocks_override > 0 && max_blocks_override < num_blocks_)
                              ? max_blocks_override
                              : num_blocks_;
   std::vector<float> mod;
+  auto mod_index = [&](uint32_t t) -> size_t {
+    if (t < aud_start) return 0u; // video
+    if (use_aud && t < txt_start) return 1u; // audio
+    return 2u; // text
+  };
   for (uint32_t bi = 0; bi < n_run; ++bi) {
     const std::string pfx = "blocks." + std::to_string(bi) + ".";
     if (!read_vec_f32(pfx + "norm1.weight", H, n1) ||
@@ -545,22 +607,20 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
         !linear_gpu(pfx + "adaln_proj.linear.weight", pfx + "adaln_proj.linear.bias", t_emb, 1u, 18u * H, 8u, mod)) {
       return false;
     }
-    // First 6*H modulation slice applies to the primary stream (shift/scale/gate x MSA/MLP).
-    const float* sh1 = mod.data() + 0u * H;
-    const float* sc1 = mod.data() + 1u * H;
-    const float* gt1 = mod.data() + 2u * H;
-    const float* sh2 = mod.data() + 3u * H;
-    const float* sc2 = mod.data() + 4u * H;
-    const float* gt2 = mod.data() + 5u * H;
 
     norm_buf.resize(x.size());
     rmsnorm_cpu(x.data(), n1.data(), norm_buf.data(), S_total, H);
     for (uint32_t t = 0; t < S_total; ++t) {
+      const size_t mb = mod_index(t) * 6u * H;
+      const float* sh1 = mod.data() + mb + 0u * H;
+      const float* sc1 = mod.data() + mb + 1u * H;
       float* r = norm_buf.data() + static_cast<size_t>(t) * H;
       for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + sc1[c]) + sh1[c];
     }
-    if (!run_attn(pfx, norm_buf, S_total)) return false;
+    if (!run_attn(pfx, norm_buf, S_total, true)) return false;
     for (uint32_t t = 0; t < S_total; ++t) {
+      const size_t mb = mod_index(t) * 6u * H;
+      const float* gt1 = mod.data() + mb + 2u * H;
       float* xr = x.data() + static_cast<size_t>(t) * H;
       const float* pr = proj.data() + static_cast<size_t>(t) * H;
       for (uint32_t c = 0; c < H; ++c) xr[c] += pr[c] * gt1[c];
@@ -568,11 +628,16 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
 
     rmsnorm_cpu(x.data(), n2.data(), norm_buf.data(), S_total, H);
     for (uint32_t t = 0; t < S_total; ++t) {
+      const size_t mb = mod_index(t) * 6u * H;
+      const float* sh2 = mod.data() + mb + 3u * H;
+      const float* sc2 = mod.data() + mb + 4u * H;
       float* r = norm_buf.data() + static_cast<size_t>(t) * H;
       for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + sc2[c]) + sh2[c];
     }
     if (!run_mlp(pfx, norm_buf, S_total)) return false;
     for (uint32_t t = 0; t < S_total; ++t) {
+      const size_t mb = mod_index(t) * 6u * H;
+      const float* gt2 = mod.data() + mb + 5u * H;
       float* xr = x.data() + static_cast<size_t>(t) * H;
       const float* pr = proj.data() + static_cast<size_t>(t) * H;
       for (uint32_t c = 0; c < H; ++c) xr[c] += pr[c] * gt2[c];
@@ -608,10 +673,6 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
                     aud_final.data(), audio_tokens, AUD_PATCH, H, *out_audio_vel)) {
       return false;
     }
-  }
-  if (video_coords) {
-    error = "h3_dit_3d_rope_not_yet_wired";
-    return false;
   }
   return true;
 #endif
