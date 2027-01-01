@@ -519,16 +519,27 @@ bool test_tc_and_gemv_paths() {
   //    - K=72 (multiple of 8, non-multiple of 64/16 -> exercises cp_async16z K-tail predicates!)
   //    - K=128 (full tile cp.async) & K=131 (odd scalar tail)
   //    - both null bias and non-null bias
-  struct DenseCase { uint32_t m, n, k; bool with_bias; bool expect_tc_bf16; };
+  struct DenseCase { uint32_t m, n, k; bool with_bias; bool expect_tc_bf16; bool non_default_stream; };
   const DenseCase dense_cases[] = {
-      {5u,  29u, 20u,  true,  false},  // F32 warp fallback (M<16) + F16/BF16 small-M fallback
-      {19u, 37u, 11u,  false, false},  // F32 warp fallback (K<16) + F16/BF16 small-K fallback
-      {19u, 37u, 72u,  true,  true},   // M<=64, WFastCpAsync=true + K-tail predicate (72 % 64 != 0, 72 % 16 != 0!)
-      {19u, 37u, 128u, true,  true},   // M<=64, WFastCpAsync=true full tiles
-      {19u, 37u, 131u, false, true},   // M<=64, WFastCpAsync=false, null bias
-      {73u, 67u, 72u,  true,  true},   // M>64,  WFastCpAsync=true + K-tail predicate
-      {73u, 67u, 131u, false, true},   // M>64,  WFastCpAsync=false, null bias
+      {5u,   29u, 20u,   true,  false, false},  // F32 warp fallback (M<16) + F16/BF16 small-M fallback
+      {19u,  37u, 11u,   false, false, false},  // F32 warp fallback (K<16) + F16/BF16 small-K fallback
+      {19u,  37u, 72u,   true,  true,  false},  // M<=64, WFastCpAsync=true + K-tail predicate (sk=1)
+      {19u,  37u, 75u,   true,  true,  false},  // M<=64, non-cp.async F32 TF32 sk=1 + BF16 sk=1
+      {19u,  37u, 128u,  true,  true,  false},  // M<=64, F32 sk=2, F16/BF16 sk=1
+      {19u,  37u, 131u,  false, true,  false},  // M<=64, BF16 non-cp.async sk=1 + F32 non-cp.async sk=2
+      {19u,  37u, 264u,  true,  true,  false},  // M<=64, Split-K=2 with bias + K-tail (264 % 64 != 0)
+      {19u,  37u, 1024u, true,  true,  true},   // M<=64, Split-K=4 with bias on non-default stream
+      {19u,  37u, 1031u, false, true,  false},  // M<=64, Split-K=4 odd K-tail, null bias
+      {73u,  67u, 32u,   true,  true,  false},  // 64<M<=256, 3-stage BF16 n_iters=1
+      {73u,  67u, 64u,   true,  true,  false},  // 64<M<=256, 3-stage BF16 n_iters=2
+      {73u,  67u, 72u,   true,  true,  false},  // 64<M<=256, 3-stage BM=64 BN=64 + K-tail (n_iters=3)
+      {73u,  67u, 160u,  true,  true,  false},  // 64<M<=256, 3-stage BF16 ring wrap-around (n_iters=5)
+      {73u,  67u, 131u,  false, true,  false},  // 64<M<=256, WFastCpAsync=false, null bias
+      {260u, 67u, 72u,   true,  true,  false},  // M>256, BM=128 BN=64 cp.async + K-tail
+      {260u, 67u, 131u,  false, true,  false},  // M>256, BM=128 BN=64 non-cp.async
   };
+  cudaStream_t nb_stream = nullptr;
+  if (!check_cuda(cudaStreamCreateWithFlags(&nb_stream, cudaStreamNonBlocking), "nb stream")) return false;
   float worst_f16 = 0.0f, worst_bf16 = 0.0f, worst_f32 = 0.0f;
   for (const auto& cs : dense_cases) {
     std::vector<uint16_t> w16(static_cast<size_t>(cs.n) * cs.k), b16(cs.n);
@@ -568,6 +579,7 @@ bool test_tc_and_gemv_paths() {
 
     uint16_t *d_w16 = nullptr, *d_b16 = nullptr, *d_wbf = nullptr, *d_bbf = nullptr;
     float *d_wf32 = nullptr, *d_bf32 = nullptr, *d_x = nullptr, *d_y16 = nullptr, *d_ybf = nullptr, *d_yf32 = nullptr;
+    cudaStream_t use_s = cs.non_default_stream ? nb_stream : nullptr;
     bool ok_cuda = check_cuda(cudaMalloc(&d_w16, w16.size() * sizeof(uint16_t)), "tc w16") &&
                    check_cuda(cudaMalloc(&d_b16, b16.size() * sizeof(uint16_t)), "tc b16") &&
                    check_cuda(cudaMalloc(&d_wbf, wbf.size() * sizeof(uint16_t)), "tc wbf") &&
@@ -578,19 +590,24 @@ bool test_tc_and_gemv_paths() {
                    check_cuda(cudaMalloc(&d_y16, got16.size() * sizeof(float)), "tc y16") &&
                    check_cuda(cudaMalloc(&d_ybf, gotbf.size() * sizeof(float)), "tc ybf") &&
                    check_cuda(cudaMalloc(&d_yf32, gotf32.size() * sizeof(float)), "tc yf32") &&
-                   check_cuda(cudaMemcpy(d_w16, w16.data(), w16.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cp w16") &&
-                   check_cuda(cudaMemcpy(d_b16, b16.data(), b16.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cp b16") &&
-                   check_cuda(cudaMemcpy(d_wbf, wbf.data(), wbf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cp wbf") &&
-                   check_cuda(cudaMemcpy(d_bbf, bbf.data(), bbf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cp bbf") &&
-                   check_cuda(cudaMemcpy(d_wf32, wf32.data(), wf32.size() * sizeof(float), cudaMemcpyHostToDevice), "cp wf32") &&
-                   check_cuda(cudaMemcpy(d_bf32, bf32.data(), bf32.size() * sizeof(float), cudaMemcpyHostToDevice), "cp bf32") &&
-                   check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cp x") &&
-                   felsic::kernels::launch_h3_f16_gemm_f32(d_w16, cs.with_bias ? d_b16 : nullptr, d_x, d_y16, cs.m, cs.n, cs.k) == 0 &&
-                   felsic::kernels::launch_h3_bf16_gemm_f32(d_wbf, cs.with_bias ? d_bbf : nullptr, d_x, d_ybf, cs.m, cs.n, cs.k) == 0 &&
-                   felsic::kernels::launch_h3_f32_gemm_f32(d_wf32, cs.with_bias ? d_bf32 : nullptr, d_x, d_yf32, cs.m, cs.n, cs.k) == 0 &&
-                   check_cuda(cudaMemcpy(got16.data(), d_y16, got16.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h y16") &&
-                   check_cuda(cudaMemcpy(gotbf.data(), d_ybf, gotbf.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h ybf") &&
-                   check_cuda(cudaMemcpy(gotf32.data(), d_yf32, gotf32.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h yf32");
+                   // Pre-poison output buffers so Split-K cudaMemsetAsync is actively verified!
+                   check_cuda(cudaMemsetAsync(d_y16, 0x5A, got16.size() * sizeof(float), use_s), "poison y16") &&
+                   check_cuda(cudaMemsetAsync(d_ybf, 0x5A, gotbf.size() * sizeof(float), use_s), "poison ybf") &&
+                   check_cuda(cudaMemsetAsync(d_yf32, 0x5A, gotf32.size() * sizeof(float), use_s), "poison yf32") &&
+                   check_cuda(cudaMemcpyAsync(d_w16, w16.data(), w16.size() * sizeof(uint16_t), cudaMemcpyHostToDevice, use_s), "cp w16") &&
+                   check_cuda(cudaMemcpyAsync(d_b16, b16.data(), b16.size() * sizeof(uint16_t), cudaMemcpyHostToDevice, use_s), "cp b16") &&
+                   check_cuda(cudaMemcpyAsync(d_wbf, wbf.data(), wbf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice, use_s), "cp wbf") &&
+                   check_cuda(cudaMemcpyAsync(d_bbf, bbf.data(), bbf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice, use_s), "cp bbf") &&
+                   check_cuda(cudaMemcpyAsync(d_wf32, wf32.data(), wf32.size() * sizeof(float), cudaMemcpyHostToDevice, use_s), "cp wf32") &&
+                   check_cuda(cudaMemcpyAsync(d_bf32, bf32.data(), bf32.size() * sizeof(float), cudaMemcpyHostToDevice, use_s), "cp bf32") &&
+                   check_cuda(cudaMemcpyAsync(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice, use_s), "cp x") &&
+                   felsic::kernels::launch_h3_f16_gemm_f32(d_w16, cs.with_bias ? d_b16 : nullptr, d_x, d_y16, cs.m, cs.n, cs.k, use_s) == 0 &&
+                   felsic::kernels::launch_h3_bf16_gemm_f32(d_wbf, cs.with_bias ? d_bbf : nullptr, d_x, d_ybf, cs.m, cs.n, cs.k, use_s) == 0 &&
+                   felsic::kernels::launch_h3_f32_gemm_f32(d_wf32, cs.with_bias ? d_bf32 : nullptr, d_x, d_yf32, cs.m, cs.n, cs.k, use_s) == 0 &&
+                   check_cuda(cudaMemcpyAsync(got16.data(), d_y16, got16.size() * sizeof(float), cudaMemcpyDeviceToHost, use_s), "d2h y16") &&
+                   check_cuda(cudaMemcpyAsync(gotbf.data(), d_ybf, gotbf.size() * sizeof(float), cudaMemcpyDeviceToHost, use_s), "d2h ybf") &&
+                   check_cuda(cudaMemcpyAsync(gotf32.data(), d_yf32, gotf32.size() * sizeof(float), cudaMemcpyDeviceToHost, use_s), "d2h yf32") &&
+                   check_cuda(cudaStreamSynchronize(use_s), "sync dense");
     if (d_w16) cudaFree(d_w16);
     if (d_b16) cudaFree(d_b16);
     if (d_wbf) cudaFree(d_wbf);
@@ -601,33 +618,45 @@ bool test_tc_and_gemv_paths() {
     if (d_y16) cudaFree(d_y16);
     if (d_ybf) cudaFree(d_ybf);
     if (d_yf32) cudaFree(d_yf32);
-    if (!ok_cuda) return false;
+    if (!ok_cuda) { cudaStreamDestroy(nb_stream); return false; }
     if (cs.expect_tc_bf16) {
       worst_f16 = std::max(worst_f16, rel_l2_err(ref16, got16));
       worst_bf16 = std::max(worst_bf16, rel_l2_err(refbf, gotbf));
     } else {
       if (max_abs_err(ref16, got16) >= 1e-4f || max_abs_err(refbf, gotbf) >= 1e-4f) {
         std::cerr << "[FAIL] small-M/K dense fallback accuracy mismatch\n";
+        cudaStreamDestroy(nb_stream);
         return false;
       }
     }
     worst_f32 = std::max(worst_f32, max_abs_err(reff32, gotf32));
   }
+  int cur_dev = 0;
+  int sm_major = 0;
+  (void)cudaGetDevice(&cur_dev);
+  (void)cudaDeviceGetAttribute(&sm_major, cudaDevAttrComputeCapabilityMajor, cur_dev);
+  const char* tc_tag = (sm_major >= 8) ? "TC" : "scalar fallback";
   const bool ok_dense = (worst_f16 < 5e-3f) && (worst_bf16 < 5e-3f) && (worst_f32 < 1e-4f);
-  std::cout << (ok_dense ? "[PASS] " : "[FAIL] ")
-            << "h3_tc_dense_gemm (M=5,19,73 K=11,20,72,128,131 cp.async+tail+nullbias) f16_rel=" << worst_f16
+  std::cout << (ok_dense ? "[PASS, " : "[FAIL, ") << tc_tag << "] "
+            << "h3_tc_dense_gemm (M=5,19,73,260 K=11..1031 SplitK+3stage+nondef-stream) f16_rel=" << worst_f16
             << " bf16_rel=" << worst_bf16 << " f32_tf32_abs=" << worst_f32 << "\n";
-  if (!ok_dense) return false;
+  if (!ok_dense) { cudaStreamDestroy(nb_stream); return false; }
 
-  // 2) Quantized TC (M=19,73) AND M=1 GEMV (aligned X, unaligned X, odd nb=1 K=256, 2B-aligned !4B-aligned W,
-  //    AND 1B-unaligned W fallback!). Also verifies Q3_K/Q4_K at M=1.
-  struct QuantCase { uint32_t m, n, k; uint32_t x_off_floats; uint32_t w_off_bytes; };
+  // 2) Quantized TC (M=19,73, Split-K=1/2/4 + non-divisible nb=9) AND M=1 GEMV (aligned/unaligned X,
+  //    odd nb=1 K=256, 2B-aligned !4B-aligned W, AND 1B-unaligned W fallback!).
+  struct QuantCase { uint32_t m, n, k; uint32_t x_off_floats; uint32_t w_off_bytes; bool non_default_stream; };
   const QuantCase qcases[] = {
-      {1u,  37u, 512u, 0u, 0u},  // M=1 aligned float4 X + aligned W
-      {1u,  37u, 256u, 0u, 2u},  // M=1 odd nb=1 (lanes 16..31 idle in Q2_K) + 2B-aligned !4B-aligned W!
-      {1u,  37u, 512u, 1u, 1u},  // M=1 unaligned X + odd-byte 1B-aligned W (pack(1) byte-safe fallback!)
-      {19u, 37u, 512u, 0u, 2u},  // M=19 TC with 2B-aligned !4B-aligned W
-      {73u, 37u, 512u, 0u, 0u},  // M=73 TC multi-tile with aligned X & W
+      {1u,  37u, 512u,  0u, 0u, false},  // M=1 aligned float4 X + aligned W
+      {1u,  37u, 512u,  1u, 0u, false},  // M=1 unaligned X + 4B-aligned W (XAligned16=false, WAligned4=true)
+      {1u,  37u, 512u,  1u, 2u, false},  // M=1 unaligned X + 2B-aligned W (XAligned16=false, WAligned4=false)
+      {1u,  37u, 256u,  0u, 2u, false},  // M=1 odd nb=1 + 2B-aligned !4B-aligned W
+      {1u,  37u, 512u,  1u, 1u, false},  // M=1 unaligned X + odd-byte 1B-aligned W (scalar byte-safe fallback)
+      {19u, 37u, 512u,  0u, 2u, false},  // M=19 TC (sk=1) with 2B-aligned !4B-aligned W
+      {19u, 37u, 512u,  1u, 0u, false},  // M=19 TC (sk=1) with unaligned X (x_fast4=false)
+      {19u, 37u, 1024u, 0u, 0u, false},  // M=19 TC Split-K=2 (nb=4)
+      {19u, 37u, 2048u, 0u, 2u, true},   // M=19 TC Split-K=4 (nb=8) on non-default stream + 2B-aligned W
+      {19u, 37u, 2304u, 0u, 0u, false},  // M=19 TC Split-K=4 non-divisible nb=9 (z=3 early-return b_start>=b_end)
+      {73u, 37u, 512u,  0u, 0u, false},  // M=73 TC multi-tile with aligned X & W
   };
   float w_m1_abs = 0.0f;
   float w_iq2_tc = 0.0f, w_q2k_tc = 0.0f, w_q3k_tc = 0.0f, w_q4k_tc = 0.0f;
@@ -681,24 +710,30 @@ bool test_tc_and_gemv_paths() {
                 check_cuda(cudaMalloc(&d_x, x.size() * sizeof(float)), "q x") &&
                 check_cuda(cudaMalloc(&d_y, g_iq2.size() * sizeof(float)), "q y");
     if (ok_q) {
+      cudaStream_t use_qs = qc.non_default_stream ? nb_stream : nullptr;
       const auto* d_wiq2 = reinterpret_cast<const felsic::kernels::BlockIQ2XXS*>(d_biq2 + qc.w_off_bytes);
       const auto* d_wq2k = reinterpret_cast<const felsic::kernels::BlockQ2K*>(d_bq2k + qc.w_off_bytes);
       const auto* d_wq3k = reinterpret_cast<const felsic::kernels::BlockQ3K*>(d_bq3k + qc.w_off_bytes);
       const auto* d_wq4k = reinterpret_cast<const felsic::kernels::BlockQ4K*>(d_bq4k + qc.w_off_bytes);
       const float* d_xp = d_x + qc.x_off_floats;
-      ok_q = check_cuda(cudaMemcpy(d_biq2 + qc.w_off_bytes, w_iq2.data(), sz_iq2, cudaMemcpyHostToDevice), "cp iq2") &&
-             check_cuda(cudaMemcpy(d_bq2k + qc.w_off_bytes, w_q2k.data(), sz_q2k, cudaMemcpyHostToDevice), "cp q2k") &&
-             check_cuda(cudaMemcpy(d_bq3k + qc.w_off_bytes, w_q3k.data(), sz_q3k, cudaMemcpyHostToDevice), "cp q3k") &&
-             check_cuda(cudaMemcpy(d_bq4k + qc.w_off_bytes, w_q4k.data(), sz_q4k, cudaMemcpyHostToDevice), "cp q4k") &&
-             check_cuda(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cp qx") &&
-             felsic::kernels::launch_h3_iq2xxs_gemm_f32(d_wiq2, d_xp, d_y, qc.m, qc.n, qc.k) == 0 &&
-             check_cuda(cudaMemcpy(g_iq2.data(), d_y, g_iq2.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h iq2") &&
-             felsic::kernels::launch_h3_q2k_gemm_f32(d_wq2k, d_xp, d_y, qc.m, qc.n, qc.k) == 0 &&
-             check_cuda(cudaMemcpy(g_q2k.data(), d_y, g_q2k.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h q2k") &&
-             felsic::kernels::launch_h3_q3k_gemm_f32(d_wq3k, d_xp, d_y, qc.m, qc.n, qc.k) == 0 &&
-             check_cuda(cudaMemcpy(g_q3k.data(), d_y, g_q3k.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h q3k") &&
-             felsic::kernels::launch_h3_q4k_gemm_f32(d_wq4k, d_xp, d_y, qc.m, qc.n, qc.k) == 0 &&
-             check_cuda(cudaMemcpy(g_q4k.data(), d_y, g_q4k.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h q4k");
+      ok_q = check_cuda(cudaMemcpyAsync(d_biq2 + qc.w_off_bytes, w_iq2.data(), sz_iq2, cudaMemcpyHostToDevice, use_qs), "cp iq2") &&
+             check_cuda(cudaMemcpyAsync(d_bq2k + qc.w_off_bytes, w_q2k.data(), sz_q2k, cudaMemcpyHostToDevice, use_qs), "cp q2k") &&
+             check_cuda(cudaMemcpyAsync(d_bq3k + qc.w_off_bytes, w_q3k.data(), sz_q3k, cudaMemcpyHostToDevice, use_qs), "cp q3k") &&
+             check_cuda(cudaMemcpyAsync(d_bq4k + qc.w_off_bytes, w_q4k.data(), sz_q4k, cudaMemcpyHostToDevice, use_qs), "cp q4k") &&
+             check_cuda(cudaMemcpyAsync(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice, use_qs), "cp qx") &&
+             check_cuda(cudaMemsetAsync(d_y, 0x5A, g_iq2.size() * sizeof(float), use_qs), "poison iq2") &&
+             felsic::kernels::launch_h3_iq2xxs_gemm_f32(d_wiq2, d_xp, d_y, qc.m, qc.n, qc.k, use_qs) == 0 &&
+             check_cuda(cudaMemcpyAsync(g_iq2.data(), d_y, g_iq2.size() * sizeof(float), cudaMemcpyDeviceToHost, use_qs), "d2h iq2") &&
+             check_cuda(cudaMemsetAsync(d_y, 0x5A, g_q2k.size() * sizeof(float), use_qs), "poison q2k") &&
+             felsic::kernels::launch_h3_q2k_gemm_f32(d_wq2k, d_xp, d_y, qc.m, qc.n, qc.k, use_qs) == 0 &&
+             check_cuda(cudaMemcpyAsync(g_q2k.data(), d_y, g_q2k.size() * sizeof(float), cudaMemcpyDeviceToHost, use_qs), "d2h q2k") &&
+             check_cuda(cudaMemsetAsync(d_y, 0x5A, g_q3k.size() * sizeof(float), use_qs), "poison q3k") &&
+             felsic::kernels::launch_h3_q3k_gemm_f32(d_wq3k, d_xp, d_y, qc.m, qc.n, qc.k, use_qs) == 0 &&
+             check_cuda(cudaMemcpyAsync(g_q3k.data(), d_y, g_q3k.size() * sizeof(float), cudaMemcpyDeviceToHost, use_qs), "d2h q3k") &&
+             check_cuda(cudaMemsetAsync(d_y, 0x5A, g_q4k.size() * sizeof(float), use_qs), "poison q4k") &&
+             felsic::kernels::launch_h3_q4k_gemm_f32(d_wq4k, d_xp, d_y, qc.m, qc.n, qc.k, use_qs) == 0 &&
+             check_cuda(cudaMemcpyAsync(g_q4k.data(), d_y, g_q4k.size() * sizeof(float), cudaMemcpyDeviceToHost, use_qs), "d2h q4k") &&
+             check_cuda(cudaStreamSynchronize(use_qs), "sync q");
     }
     if (d_biq2) cudaFree(d_biq2);
     if (d_bq2k) cudaFree(d_bq2k);
@@ -706,7 +741,7 @@ bool test_tc_and_gemv_paths() {
     if (d_bq4k) cudaFree(d_bq4k);
     if (d_x) cudaFree(d_x);
     if (d_y) cudaFree(d_y);
-    if (!ok_q) return false;
+    if (!ok_q) { cudaStreamDestroy(nb_stream); return false; }
     if (qc.m == 1u) {
       w_m1_abs = std::max({w_m1_abs, max_abs_err(r_iq2, g_iq2), max_abs_err(r_q2k, g_q2k),
                            max_abs_err(r_q3k, g_q3k), max_abs_err(r_q4k, g_q4k)});
@@ -717,10 +752,11 @@ bool test_tc_and_gemv_paths() {
       w_q4k_tc = std::max(w_q4k_tc, rel_l2_err(r_q4k, g_q4k));
     }
   }
+  cudaStreamDestroy(nb_stream);
   const bool ok_quant = (w_m1_abs < 1e-3f) &&
                         (w_iq2_tc < 5e-3f) && (w_q2k_tc < 5e-3f) && (w_q3k_tc < 5e-3f) && (w_q4k_tc < 5e-3f);
-  std::cout << (ok_quant ? "[PASS] " : "[FAIL] ")
-            << "h3_quant_m1_and_tc (M=1,19,73 K=256,512 align=0,1,2B) m1_abs=" << w_m1_abs
+  std::cout << (ok_quant ? "[PASS, " : "[FAIL, ") << tc_tag << "] "
+            << "h3_quant_m1_and_tc (M=1,19,73 K=256..2304 SplitK+align=0,1,2B+nondef-stream) m1_abs=" << w_m1_abs
             << " iq2_rel=" << w_iq2_tc << " q2k_rel=" << w_q2k_tc << " q3k_rel=" << w_q3k_tc << " q4k_rel=" << w_q4k_tc << "\n";
   if (!ok_quant) return false;
 
@@ -861,7 +897,7 @@ bool test_tc_and_gemv_paths() {
             << " ab_err=" << e_ab4 << "\n";
   if (!ok_rmod) return false;
 
-  // 5) Large-angle RoPE accuracy check (tok coord up to 5000 -> verifies Cody-Waite fast_sincosf!).
+  // 5) Large-angle RoPE accuracy check (tok coord up to 4007 -> verifies Cody-Waite fast_sincosf!).
   constexpr uint32_t RT = 5u, RH = 4u, RHD = 128u;
   std::vector<float> qkv(static_cast<size_t>(RT) * RH * RHD * 3u);
   std::vector<float> qn(RHD), kn(RHD), coords(static_cast<size_t>(RT) * 3u), invf(16u);
@@ -1040,6 +1076,8 @@ double measure_median_ms(Fn&& fn, int warmup, int iters) {
 }
 
 bool run_benchmarks() {
+  const std::ios_base::fmtflags saved_flags = std::cout.flags();
+  const std::streamsize saved_prec = std::cout.precision();
   std::cout << "\n--- H3 CUDA Kernels Roofline Benchmarks ---\n" << std::fixed << std::setprecision(4);
   constexpr uint32_t M64 = 64u, M256 = 256u, N4K = 4096u, K4K = 4096u;
   constexpr uint32_t NB = K4K / felsic::kernels::kQkK;
@@ -1160,6 +1198,7 @@ bool run_benchmarks() {
              check_cuda(cudaMemset(d_s16, 0x3C, static_cast<size_t>(D) * sizeof(uint16_t)), "ms s16") &&
              check_cuda(cudaMemset(d_bi16, 0x3C, static_cast<size_t>(D) * sizeof(uint16_t)), "ms bi16") &&
              check_cuda(cudaMemset(d_qkv, 0x3C, static_cast<size_t>(R) * 32u * 128u * 3u * sizeof(float)), "ms qkv") &&
+             check_cuda(cudaMemset(d_q, 0x3C, static_cast<size_t>(R) * 32u * 128u * sizeof(float)), "ms q") &&
              check_cuda(cudaMemset(d_coords, 0x3C, static_cast<size_t>(R) * 3u * sizeof(float)), "ms coords") &&
              check_cuda(cudaMemset(d_freq, 0x3C, static_cast<size_t>(64u) * sizeof(float)), "ms freq") &&
              check_cuda(cudaMemset(d_qn, 0x3C, static_cast<size_t>(128u) * sizeof(float)), "ms qn") &&
@@ -1224,6 +1263,8 @@ bool run_benchmarks() {
   if (d_freq) cudaFree(d_freq);
   if (d_qn) cudaFree(d_qn);
   if (d_kn) cudaFree(d_kn);
+  std::cout.flags(saved_flags);
+  std::cout.precision(saved_prec);
   return bench_ok;
 }
 
