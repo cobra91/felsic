@@ -221,7 +221,7 @@ __global__ void qwen4_grouped_moe_gate_up_swiglu_kernel(uint32_t gate_type,
 }
 
 // Grid: (ceil(hidden / warps_per_blk))
-// Loops over k=0..top_k-1, loads act[k] into SMEM once per k, accumulates w[k] * dot(down[eid[k], row], act[k]).
+// Loads ALL top_k act[k][0..inter-1] into SMEM ONCE (1 __syncthreads instead of 2*top_k!).
 template <int kWarpsPerBlock>
 __global__ void qwen4_grouped_moe_down_sum_kernel(uint32_t down_type,
                                                   const uint8_t* __restrict__ down_base,
@@ -240,31 +240,29 @@ __global__ void qwen4_grouped_moe_down_sum_kernel(uint32_t down_type,
   const uint32_t lane = tid & 31u;
   const uint32_t warp = tid >> 5;
   const uint32_t nthreads = kWarpsPerBlock * 32u;
-  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
-  const bool active = (row < hidden);
 
-  const uint32_t i4 = inter >> 2;
+  const uint32_t total4 = (top_k * inter) >> 2;
+  const float4* a4 = reinterpret_cast<const float4*>(act);
   float4* sa4 = reinterpret_cast<float4*>(s_act);
-  float total = 0.0f;
-
-  for (uint32_t k = 0; k < top_k; ++k) {
-    const float4* a4 = reinterpret_cast<const float4*>(act + static_cast<size_t>(k) * inter);
-    for (uint32_t i = tid; i < i4; i += nthreads) {
-      sa4[i] = a4[i];
-    }
-    __syncthreads();
-    if (active) {
-      const int32_t raw_eid = topk_idx[k];
-      const uint32_t eid = (raw_eid < 0) ? 0u : (static_cast<uint32_t>(raw_eid) >= num_experts ? (num_experts - 1u) : static_cast<uint32_t>(raw_eid));
-      const uint8_t* d_row = down_base + static_cast<size_t>(eid) * down_exp_bytes + static_cast<size_t>(row) * down_row_bytes;
-      const float dv = dot_quant_row_smem(down_type, d_row, s_act, inter, lane);
-      if (lane == 0) {
-        total = fmaf(topk_w[k], dv, total);
-      }
-    }
-    __syncthreads();
+  for (uint32_t i = tid; i < total4; i += nthreads) {
+    sa4[i] = a4[i];
   }
-  if (active && lane == 0) {
+  __syncthreads();
+
+  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
+  if (row >= hidden) return;
+
+  float total = 0.0f;
+  for (uint32_t k = 0; k < top_k; ++k) {
+    const int32_t raw_eid = topk_idx[k];
+    const uint32_t eid = (raw_eid < 0) ? 0u : (static_cast<uint32_t>(raw_eid) >= num_experts ? (num_experts - 1u) : static_cast<uint32_t>(raw_eid));
+    const uint8_t* d_row = down_base + static_cast<size_t>(eid) * down_exp_bytes + static_cast<size_t>(row) * down_row_bytes;
+    const float dv = dot_quant_row_smem(down_type, d_row, s_act + static_cast<size_t>(k) * inter, inter, lane);
+    if (lane == 0) {
+      total = fmaf(topk_w[k], dv, total);
+    }
+  }
+  if (lane == 0) {
     out[row] = total;
   }
 }
@@ -410,6 +408,141 @@ __global__ void q6k_gemv_fast_kernel(const BlockQ6K* __restrict__ w,
   if (lane == 0) y[row] = acc;
 }
 
+// Track A Fusion 1: router + shexp_gate_inp(sigmoid) + shexp_gate + shexp_up in ONE launch.
+template <int kWarpsPerBlock>
+__global__ void qwen4_moe_front_fused_kernel(const float* __restrict__ router_f32,
+                                             const float* __restrict__ shexp_gate_inp_f32,
+                                             const uint8_t* __restrict__ shexp_gate_q8,
+                                             const uint8_t* __restrict__ shexp_up_q8,
+                                             const float* __restrict__ x,
+                                             float* __restrict__ router_logits,
+                                             float* __restrict__ shexp_gate_out,
+                                             float* __restrict__ ffn_gate,
+                                             float* __restrict__ ffn_up,
+                                             uint32_t router_blocks,
+                                             uint32_t shexp_blocks,
+                                             uint32_t num_experts,
+                                             uint32_t hidden,
+                                             uint32_t inter) {
+  extern __shared__ float s_x[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t nthreads = kWarpsPerBlock * 32u;
+
+  const uint32_t h4 = hidden >> 2;
+  const float4* x4 = reinterpret_cast<const float4*>(x);
+  float4* sx4 = reinterpret_cast<float4*>(s_x);
+  for (uint32_t i = tid; i < h4; i += nthreads) {
+    sx4[i] = x4[i];
+  }
+  __syncthreads();
+
+  const uint32_t b = blockIdx.x;
+  if (b < router_blocks) {
+    const uint32_t row = b * kWarpsPerBlock + warp;
+    if (row >= num_experts) return;
+    const float4* w4 = reinterpret_cast<const float4*>(router_f32 + static_cast<size_t>(row) * hidden);
+    float acc = 0.0f;
+    for (uint32_t i = lane; i < h4; i += 32u) {
+      const float4 wv = w4[i];
+      const float4 xv = sx4[i];
+      acc = fmaf(wv.x, xv.x, fmaf(wv.y, xv.y, fmaf(wv.z, xv.z, fmaf(wv.w, xv.w, acc))));
+    }
+    acc = warp_sum_d(acc);
+    if (lane == 0) router_logits[row] = acc;
+  } else if (b == router_blocks) {
+    if (warp != 0) return;
+    const float4* w4 = reinterpret_cast<const float4*>(shexp_gate_inp_f32);
+    float acc = 0.0f;
+    for (uint32_t i = lane; i < h4; i += 32u) {
+      const float4 wv = w4[i];
+      const float4 xv = sx4[i];
+      acc = fmaf(wv.x, xv.x, fmaf(wv.y, xv.y, fmaf(wv.z, xv.z, fmaf(wv.w, xv.w, acc))));
+    }
+    acc = warp_sum_d(acc);
+    if (lane == 0) *shexp_gate_out = 1.0f / (1.0f + __expf(-acc));
+  } else {
+    const uint32_t rel = b - (router_blocks + 1u);
+    const bool is_up = (rel >= shexp_blocks);
+    const uint32_t row = (is_up ? (rel - shexp_blocks) : rel) * kWarpsPerBlock + warp;
+    if (row >= inter) return;
+    const uint64_t rb = static_cast<uint64_t>(hidden >> 5) * 34u;
+    const uint8_t* wptr = (is_up ? shexp_up_q8 : shexp_gate_q8) + static_cast<size_t>(row) * rb;
+    const float v = dot_quant_row_smem(8u, wptr, s_x, hidden, lane);
+    if (lane == 0) (is_up ? ffn_up : ffn_gate)[row] = v;
+  }
+}
+
+// Track A Fusion 2: shared-expert SwiGLU + down projection (Q8_0) in ONE launch.
+template <int kWarpsPerBlock>
+__global__ void qwen4_shexp_swiglu_down_kernel(const uint8_t* __restrict__ shexp_down_q8,
+                                               const float* __restrict__ ffn_gate,
+                                               const float* __restrict__ ffn_up,
+                                               float* __restrict__ y,
+                                               uint32_t hidden,
+                                               uint32_t inter) {
+  extern __shared__ float s_act[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t nthreads = kWarpsPerBlock * 32u;
+
+  for (uint32_t i = tid; i < inter; i += nthreads) {
+    s_act[i] = silu_d(ffn_gate[i]) * ffn_up[i];
+  }
+  __syncthreads();
+
+  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
+  if (row >= hidden) return;
+  const uint64_t rb = static_cast<uint64_t>(inter >> 5) * 34u;
+  const float v = dot_quant_row_smem(8u, shexp_down_q8 + static_cast<size_t>(row) * rb, s_act, inter, lane);
+  if (lane == 0) y[row] = v;
+}
+
+// Track A Fusion 3: residual inject_add + per-stream RMSNorm in ONE launch (1 block per stream).
+__global__ void hc_inject_add_and_norm_kernel(float* __restrict__ H,
+                                              const float* __restrict__ inject,
+                                              const float* __restrict__ y,
+                                              const float* __restrict__ y2,
+                                              const float* __restrict__ y2_gate,
+                                              const float* __restrict__ norm_w,
+                                              float* __restrict__ N,
+                                              uint32_t dim,
+                                              float eps) {
+  __shared__ float smem[32];
+  const uint32_t s = blockIdx.x;
+  const size_t base = static_cast<size_t>(s) * static_cast<size_t>(dim);
+  const float inj = inject[s];
+  const bool has_y2 = (y2 != nullptr);
+  const float g2 = (has_y2 && y2_gate != nullptr) ? *y2_gate : 1.0f;
+
+  float ss = 0.0f;
+  for (uint32_t d = threadIdx.x; d < dim; d += blockDim.x) {
+    float add_v = y[d];
+    if (has_y2) add_v = fmaf(g2, y2[d], add_v);
+    const float h = fmaf(inj, add_v, H[base + d]);
+    H[base + d] = h;
+    ss = fmaf(h, h, ss);
+  }
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  const int nwarps = blockDim.x >> 5;
+  ss = warp_sum_d(ss);
+  if (lane == 0) smem[warp] = ss;
+  __syncthreads();
+  float acc = (threadIdx.x < static_cast<uint32_t>(nwarps)) ? smem[threadIdx.x] : 0.0f;
+  if (warp == 0) {
+    acc = warp_sum_d(acc);
+    if (lane == 0) smem[0] = acc;
+  }
+  __syncthreads();
+  const float inv = rsqrtf(smem[0] / static_cast<float>(dim) + eps);
+  for (uint32_t d = threadIdx.x; d < dim; d += blockDim.x) {
+    N[base + d] = H[base + d] * inv * norm_w[base + d];
+  }
+}
+
 uint64_t moe_row_bytes(uint32_t ggml_type, uint32_t cols) noexcept {
   switch (ggml_type) {
     case 8u:  return (cols % 32u == 0) ? (static_cast<uint64_t>(cols / 32u) * 34ULL) : 0;
@@ -469,14 +602,15 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
                                           uint32_t inter,
                                           void* stream) noexcept {
   if (!d_down_base || !d_topk_idx || !d_topk_w || !d_act || !d_out ||
-      num_experts == 0 || top_k == 0 || hidden == 0 || inter == 0 || (inter & 3u) != 0) {
+      num_experts == 0 || top_k == 0 || hidden == 0 || inter == 0 || (inter & 3u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_act) & 15u) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
   const uint64_t drb = moe_row_bytes(down_type, inter);
   if (drb == 0) return static_cast<int>(cudaErrorInvalidValue);
 
   constexpr int kWarps = 8;
-  const size_t smem = static_cast<size_t>(inter) * sizeof(float);
+  const size_t smem = static_cast<size_t>(top_k) * static_cast<size_t>(inter) * sizeof(float);
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
   const dim3 grid((hidden + kWarps - 1u) / kWarps);
   const dim3 block(kWarps * 32u);
@@ -546,6 +680,82 @@ int launch_q6k_gemv_fast_f32(const uint8_t* d_w,
   const dim3 block(kWarps * 32u);
   q6k_gemv_fast_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
       reinterpret_cast<const BlockQ6K*>(d_w), d_x, d_y, rows, cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_moe_front_fused_f32(const float* d_router_f32,
+                                     const float* d_shexp_gate_inp_f32,
+                                     const uint8_t* d_shexp_gate_q8,
+                                     const uint8_t* d_shexp_up_q8,
+                                     const float* d_x,
+                                     float* d_router_logits,
+                                     float* d_shexp_gate_out,
+                                     float* d_ffn_gate,
+                                     float* d_ffn_up,
+                                     uint32_t num_experts,
+                                     uint32_t hidden,
+                                     uint32_t inter,
+                                     void* stream) noexcept {
+  if (!d_router_f32 || !d_shexp_gate_inp_f32 || !d_shexp_gate_q8 || !d_shexp_up_q8 ||
+      !d_x || !d_router_logits || !d_shexp_gate_out || !d_ffn_gate || !d_ffn_up ||
+      hidden == 0 || (hidden % 32u) != 0 || num_experts == 0 || inter == 0 ||
+      ((reinterpret_cast<uintptr_t>(d_x) | reinterpret_cast<uintptr_t>(d_router_f32) |
+        reinterpret_cast<uintptr_t>(d_shexp_gate_inp_f32)) & 15u) != 0 ||
+      ((reinterpret_cast<uintptr_t>(d_shexp_gate_q8) | reinterpret_cast<uintptr_t>(d_shexp_up_q8)) & 1u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const size_t smem = static_cast<size_t>(hidden) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  constexpr int kWarps = 8;
+  const uint32_t r_blks = (num_experts + kWarps - 1u) / kWarps;
+  const uint32_t s_blks = (inter + kWarps - 1u) / kWarps;
+  const dim3 grid(r_blks + 1u + 2u * s_blks);
+  const dim3 block(kWarps * 32u);
+  qwen4_moe_front_fused_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      d_router_f32, d_shexp_gate_inp_f32, d_shexp_gate_q8, d_shexp_up_q8,
+      d_x, d_router_logits, d_shexp_gate_out, d_ffn_gate, d_ffn_up,
+      r_blks, s_blks, num_experts, hidden, inter);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qwen4_shexp_swiglu_down_f32(const uint8_t* d_shexp_down_q8,
+                                       const float* d_ffn_gate,
+                                       const float* d_ffn_up,
+                                       float* d_y,
+                                       uint32_t hidden,
+                                       uint32_t inter,
+                                       void* stream) noexcept {
+  if (!d_shexp_down_q8 || !d_ffn_gate || !d_ffn_up || !d_y ||
+      hidden == 0 || inter == 0 || (inter % 32u) != 0 ||
+      (reinterpret_cast<uintptr_t>(d_shexp_down_q8) & 1u) != 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const size_t smem = static_cast<size_t>(inter) * sizeof(float);
+  if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
+  constexpr int kWarps = 8;
+  const dim3 grid((hidden + kWarps - 1u) / kWarps);
+  const dim3 block(kWarps * 32u);
+  qwen4_shexp_swiglu_down_kernel<kWarps><<<grid, block, smem, static_cast<cudaStream_t>(stream)>>>(
+      d_shexp_down_q8, d_ffn_gate, d_ffn_up, d_y, hidden, inter);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_hc_inject_add_and_norm_f32(float* d_H,
+                                      const float* d_inject,
+                                      const float* d_y,
+                                      const float* d_y2,
+                                      const float* d_y2_gate,
+                                      const float* d_norm_w,
+                                      float* d_N,
+                                      uint32_t streams,
+                                      uint32_t dim,
+                                      float eps,
+                                      void* stream) noexcept {
+  if (!d_H || !d_inject || !d_y || !d_norm_w || !d_N || streams == 0 || dim == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  hc_inject_add_and_norm_kernel<<<streams, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_H, d_inject, d_y, d_y2, d_y2_gate, d_norm_w, d_N, dim, eps);
   return static_cast<int>(cudaGetLastError());
 }
 

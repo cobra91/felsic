@@ -638,9 +638,9 @@ struct Agnes31Runner::Impl {
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
 
-      launch_hc_inject_add_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr, 4u, 2048u, st);
-
-      launch_hc_norm_streams_f32(S.d_H, ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
+      // Fused inject_add (attn output) + FFN per-stream RMSNorm (saves 1 launch & H round-trip)
+      launch_hc_inject_add_and_norm_f32(S.d_H, S.d_inject, S.d_y, nullptr, nullptr,
+                                        ly.hc_ffn_norm, S.d_N, 4u, 2048u, Agnes31Config::kRmsEps, st);
       dispatch_gemv(ly.hc_ffn_down_inject.type, ly.hc_ffn_down_inject.d_ptr,
                     S.d_N, S.d_down_out, 260u, 8192u, st);
       launch_hc_low_and_inject_f32(S.d_down_out, S.d_low, S.d_inject, 256u, 4u, st);
@@ -648,20 +648,31 @@ struct Agnes31Runner::Impl {
                     S.d_low, S.d_up_out, 8192u, 256u, st);
       launch_hc_mix_f32(S.d_up_out, S.d_N, S.d_x, 4u, 2048u, st);
 
-      dispatch_gemv(ly.router.type, ly.router.d_ptr,
-                    S.d_x, S.d_router_logits, 256u, 2048u, st);
+      // Fused MoE front: router + shexp_gate_inp(sigmoid) + shexp_gate + shexp_up in ONE launch!
+      if (ly.router.type == 0u && ly.shexp_gate_inp.type == 0u &&
+          ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
+        launch_qwen4_moe_front_fused_f32(
+            reinterpret_cast<const float*>(ly.router.d_ptr),
+            reinterpret_cast<const float*>(ly.shexp_gate_inp.d_ptr),
+            ly.shexp_gate.d_ptr, ly.shexp_up.d_ptr,
+            S.d_x, S.d_router_logits, S.d_shexp_gate, S.d_ffn_gate, S.d_ffn_up,
+            256u, 2048u, 512u, st);
+      } else {
+        dispatch_gemv(ly.router.type, ly.router.d_ptr, S.d_x, S.d_router_logits, 256u, 2048u, st);
+        dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr, S.d_x, S.d_shexp_gate, 1u, 2048u, st);
+        launch_sigmoid_scalar_f32(S.d_shexp_gate, st);
+        dispatch_gemv(ly.shexp_gate.type, ly.shexp_gate.d_ptr, S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+        dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, S.d_x, S.d_ffn_up, 512u, 2048u, st);
+      }
       launch_moe_topk_softmax_f32(S.d_router_logits, 1u, 256u, 8u, S.d_topk_idx, S.d_topk_w, st);
-      dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr,
-                    S.d_x, S.d_shexp_gate, 1u, 2048u, st);
-      launch_sigmoid_scalar_f32(S.d_shexp_gate, st);
 
-      dispatch_gemv(ly.shexp_gate.type, ly.shexp_gate.d_ptr,
-                    S.d_x, S.d_ffn_gate, 512u, 2048u, st);
-      dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr,
-                    S.d_x, S.d_ffn_up, 512u, 2048u, st);
-      launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
-      dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr,
-                    S.d_ffn_act, S.d_y, 2048u, 512u, st);
+      // Fused shared-expert SwiGLU + down projection in ONE launch!
+      if (ly.shexp_down.type == 8u) {
+        launch_qwen4_shexp_swiglu_down_f32(ly.shexp_down.d_ptr, S.d_ffn_gate, S.d_ffn_up, S.d_y, 2048u, 512u, st);
+      } else {
+        launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+        dispatch_gemv(ly.shexp_down.type, ly.shexp_down.d_ptr, S.d_ffn_act, S.d_y, 2048u, 512u, st);
+      }
 
       launch_qwen4_grouped_moe_gate_up_swiglu_f32(
           ly.gate_exps.type, ly.d_gate_all, ly.gate_exps.expert_bytes,
