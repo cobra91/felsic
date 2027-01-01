@@ -99,9 +99,14 @@
             <div class="composer-bot">
               <div class="mode-pills">
                 <button class="chip img-active" id="pillImage">Image</button>
+                <button class="chip" id="pillVideo">Video</button>
                 <button class="chip" id="pillChat">Chat</button>
                 <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
                 <button type="button" class="chip" id="attachImgBtn" title="Attach image" aria-label="Attach image">&#128206;</button>
+                <select class="chip" id="imageModelSelect" aria-label="Image model" title="Image model">
+                  <option value="klein-9b">Klein 9B</option>
+                  <option value="h3-image">H3 Image</option>
+                </select>
                 <select class="chip" id="presetSelect" title="Image format">
                   <option value="512x512">Square (Fast)</option>
                   <option value="768x768">Square (Sharp)</option>

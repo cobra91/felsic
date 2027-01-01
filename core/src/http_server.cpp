@@ -283,8 +283,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":24663487968,\"fits_in_vram\":" << fits(24663487968ULL)
        << ",\"status\":\"not_installed\"},"
-       << "{\"id\":\"h3-video\",\"kind\":\"video\",\"quant\":\"planned\","
-       << "\"repo\":\"\",\"estimated_bytes\":0,\"fits_in_vram\":false,\"status\":\"planned_phase4\"}"
+       << "{\"id\":\"h3-image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\","
+       << "\"repo\":\"MiniMaxAI/H3-Image\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
+       << ",\"status\":\"" << (media_.is_h3_image_configured() ? "installed" : "not_installed") << "\"},"
+       << "{\"id\":\"h3-video\",\"kind\":\"video\",\"quant\":\"Q4_K_M\","
+       << "\"repo\":\"MiniMaxAI/H3-FL2VA\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
+       << ",\"status\":\"" << (media_.is_h3_video_configured() ? "installed" : "not_installed") << "\"}"
        << "]}";
     return {200, "OK", "application/json", os.str()};
   }
@@ -296,7 +300,10 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
        << (media_.is_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.status_json() << "},"
-       << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\"in_progress\",\"adapter\":" << media_.h3_status_json() << "}"
+       << "{\"id\":\"h3-image\",\"kind\":\"image\",\"status\":\""
+       << (media_.is_h3_image_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "},"
+       << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\""
+       << (media_.is_h3_video_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "}"
        << "]}";
     return {200, "OK", "application/json", os.str()};
   }
@@ -351,12 +358,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     }
 
     const bool use_h3 = (model == "h3-image" || model == "h3" || model == "minimax-h3-image");
-    if (use_h3) {
-      return {501, "Not Implemented", "application/json",
-              "{\"error\":\"h3_native_kernels_in_progress\"}"};
+    if (use_h3 && !media_.is_h3_image_configured()) {
+      return {400, "Bad Request", "application/json",
+              "{\"error\":\"h3_image_not_configured\"}"};
     }
 
-    const JobRecord rec = sched_.submit({0, JobKind::Image, model, body});
+    const JobRecord rec = sched_.submit({0, JobKind::Image, use_h3 ? "h3-image" : model, body});
     if (rec.status == JobStatus::Rejected) {
       return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
     }
@@ -364,12 +371,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     ImageGenTask task;
     task.job_id = rec.id;
     task.gpu_index = rec.gpu_index;
-    task.use_h3 = false;
+    task.use_h3 = use_h3;
     task.is_video = false;
     task.prompt = prompt;
     task.width = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "width", 512), 256, 1536));
     task.height = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "height", 512), 256, 1536));
-    task.steps = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "steps", 4), 1, 50));
+    task.steps = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "steps", use_h3 ? 6 : 4), 1, 50));
     task.cfg_scale = json::get_double(body, "cfg_scale", 1.0);
     task.seed = json::get_int(body, "seed", 42);
 
@@ -382,8 +389,27 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     if (prompt.empty()) {
       return {400, "Bad Request", "application/json", "{\"error\":\"prompt_required\"}"};
     }
-    return {501, "Not Implemented", "application/json",
-            "{\"error\":\"h3_native_kernels_in_progress\"}"};
+    if (!media_.is_h3_video_configured()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"h3_video_not_configured\"}"};
+    }
+    const JobRecord rec = sched_.submit({0, JobKind::Video, "h3-video", body});
+    if (rec.status == JobStatus::Rejected) {
+      return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
+    }
+    ImageGenTask task;
+    task.job_id = rec.id;
+    task.gpu_index = rec.gpu_index;
+    task.use_h3 = true;
+    task.is_video = true;
+    task.prompt = prompt;
+    task.width = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "width", 512), 64, 1536));
+    task.height = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "height", 512), 64, 1536));
+    task.steps = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "steps", 8), 1, 50));
+    task.video_frames = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "frames", 16), 4, 124));
+    task.fps = static_cast<int>(std::clamp<int64_t>(json::get_int(body, "fps", 24), 1, 60));
+    task.seed = json::get_int(body, "seed", 42);
+    media_.enqueue(std::move(task));
+    return {202, "Accepted", "application/json", Scheduler::record_to_json(rec)};
   }
 
   if (method == "POST" && path == "/v1/chat/completions") {
@@ -395,28 +421,39 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       const size_t sp = content.find(' ');
       const std::string media_prompt = (sp != std::string::npos) ? content.substr(sp + 1) : "";
       if (!media_prompt.empty()) {
-        if (is_vid_cmd || use_h3_img) {
-          return {501, "Not Implemented", "application/json",
-                  "{\"error\":\"h3_native_kernels_in_progress\"}"};
+        if (is_vid_cmd && !media_.is_h3_video_configured()) {
+          return {400, "Bad Request", "application/json", "{\"error\":\"h3_video_not_configured\"}"};
         }
-        const JobRecord mrec = sched_.submit({0, JobKind::Image, "klein-9b", body});
+        if (use_h3_img && !media_.is_h3_image_configured()) {
+          return {400, "Bad Request", "application/json", "{\"error\":\"h3_image_not_configured\"}"};
+        }
+        const JobKind kind = is_vid_cmd ? JobKind::Video : JobKind::Image;
+        const std::string mdl = is_vid_cmd ? "h3-video" : (use_h3_img ? "h3-image" : "klein-9b");
+        const JobRecord mrec = sched_.submit({0, kind, mdl, body});
         if (mrec.status != JobStatus::Rejected) {
           ImageGenTask task;
           task.job_id = mrec.id;
           task.gpu_index = mrec.gpu_index;
-          task.use_h3 = false;
-          task.is_video = false;
+          task.use_h3 = (is_vid_cmd || use_h3_img);
+          task.is_video = is_vid_cmd;
           task.prompt = media_prompt;
           task.width = 512;
           task.height = 512;
-          task.steps = 4;
+          task.steps = is_vid_cmd ? 8 : (use_h3_img ? 6 : 4);
+          task.video_frames = 16;
+          task.fps = 24;
           task.seed = 42;
           media_.enqueue(std::move(task));
         }
+        const std::string reply_msg =
+            (mrec.status == JobStatus::Rejected)
+                ? ("Request rejected (" + mrec.message + ").")
+                : ("Generating " + std::string(is_vid_cmd ? "video" : "image") + " (" + mdl +
+                   ") on GPU " + std::to_string(mrec.gpu_index) + " (job #" + std::to_string(mrec.id) + ").");
         std::ostringstream os;
         os << "{\"id\":\"chatcmpl-crosscall-" << mrec.id << "\",\"object\":\"chat.completion\","
            << "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
-           << "Generating image on GPU " << mrec.gpu_index << " (job #" << mrec.id << ").\"},"
+           << json::escape(reply_msg) << "\"},"
            << "\"finish_reason\":\"stop\"}],"
            << "\"felsic_cross_call\":" << Scheduler::record_to_json(mrec) << "}";
         return {mrec.status == JobStatus::Rejected ? 409 : 200,

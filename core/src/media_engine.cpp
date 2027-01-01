@@ -12,16 +12,40 @@
 #include "felsic/image/safetensors_reader.hpp"
 #include "felsic/image/vae_decoder.hpp"
 #include "felsic/json_utils.hpp"
+#include "felsic/video/h3_audio_vae.hpp"
 #include "felsic/video/h3_config.hpp"
+#include "felsic/video/h3_dit_runner.hpp"
+#include "felsic/video/h3_postprocess.hpp"
+#include "felsic/video/h3_qwen3vl_runner.hpp"
+#include "felsic/video/h3_vae.hpp"
+#include "felsic/video/h3_vae_decoder.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <sstream>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 namespace felsic {
 
@@ -165,12 +189,12 @@ std::string MediaEngine::status_json() const {
 }
 
 std::string MediaEngine::h3_status_json() const {
-  const bool img_ok = file_exists(cfg_.h3_img_dit_path) && file_exists(cfg_.h3_te_path) && file_exists(cfg_.h3_img_vae_path);
-  const bool vid_ok = file_exists(cfg_.h3_vid_dit_path) && file_exists(cfg_.h3_te_path) && file_exists(cfg_.h3_vid_vae_path);
+  const bool img_ok = is_h3_image_configured();
+  const bool vid_ok = is_h3_video_configured();
   const std::string img_name = std::filesystem::path(cfg_.h3_img_dit_path).filename().string();
   const std::string vid_name = std::filesystem::path(cfg_.h3_vid_dit_path).filename().string();
   std::ostringstream os;
-  os << "{\"backend\":\"minimax-h3-native (zero sd-cli; engines/video + kernels/ in progress)\""
+  os << "{\"backend\":\"minimax-h3-native (in-process C++/CUDA, zero sd-cli)\""
      << ",\"image_models_present\":" << (img_ok ? "true" : "false")
      << ",\"video_models_present\":" << (vid_ok ? "true" : "false")
      << ",\"h3_image_model\":\"" << json::escape(img_name) << "\""
@@ -215,8 +239,585 @@ void MediaEngine::worker_loop() {
 
 void MediaEngine::run_task(const ImageGenTask& task) {
   if (task.use_h3) {
-    sched_.update_job(task.job_id, JobStatus::Failed,
-                      "h3_native_kernels_in_progress", "", 0);
+    if (task.is_video) {
+      if (!is_h3_video_configured()) {
+        sched_.update_job(task.job_id, JobStatus::Failed, "h3_video_not_configured", "", 0);
+        return;
+      }
+      if (task.width < 64 || task.height < 64 || task.width > 1536 || task.height > 1536 ||
+          (task.width % 32) != 0 || (task.height % 32) != 0 || task.steps < 1 || task.steps > 50) {
+        sched_.update_job(task.job_id, JobStatus::Failed, "invalid_video_dimensions_or_steps", "", 0);
+        return;
+      }
+      dm_.refresh_memory();
+      const LeaseResult lease = dm_.acquire_lease(task.gpu_index, "h3-video-job-" + std::to_string(task.job_id),
+                                                  cfg_.h3_vram_lease_bytes);
+      if (!lease.ok) {
+        sched_.update_job(task.job_id, JobStatus::Failed, "vram_lease_denied:" + lease.error, "", 0);
+        return;
+      }
+      struct LeaseGuard {
+        DeviceManager& dm;
+        uint64_t id;
+        bool active = true;
+        ~LeaseGuard() { if (active) { dm.release_lease(id); dm.refresh_memory(); } }
+      } lease_guard{dm_, lease.lease_id};
+      const std::string out_name = "h3_video_job" + std::to_string(task.job_id) + ".mp4";
+      std::error_code ec;
+      const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name, ec);
+      if (ec) {
+        sched_.update_job(task.job_id, JobStatus::Failed, "output_path_error", "", 0);
+        return;
+      }
+      std::filesystem::create_directories(out_path.parent_path(), ec);
+      sched_.update_job(task.job_id, JobStatus::Running, "generating_h3_video_on_gpu_" + std::to_string(task.gpu_index));
+      const auto t0 = std::chrono::steady_clock::now();
+      std::string err;
+      bool ok = false;
+      const int dev = task.gpu_index >= 0 ? task.gpu_index : 0;
+      const uint32_t ph = static_cast<uint32_t>(task.height / 32);
+      const uint32_t pw = static_cast<uint32_t>(task.width / 32);
+      const uint32_t pt = static_cast<uint32_t>(std::clamp((task.video_frames + 3) / 4, 1, 32));
+      const uint32_t vid_tokens = pt * ph * pw;
+      const uint32_t out_f = pt * 4u;
+      const uint32_t fps = static_cast<uint32_t>(std::clamp(task.fps, 1, 60));
+      const double duration_s = static_cast<double>(out_f) / static_cast<double>(fps);
+      const uint32_t aud_t = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(duration_s * 12.5)));
+      const uint32_t aud_tokens = 2u * aud_t;
+      const bool with_audio = file_exists(cfg_.h3_audio_vae_path);
+
+      auto f16_to_f32_local = [](uint16_t h) noexcept -> float {
+        const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+        const uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1Fu;
+        const uint32_t mant = static_cast<uint32_t>(h) & 0x3FFu;
+        uint32_t bits = 0;
+        if (exp == 0) {
+          if (mant == 0) bits = sign;
+          else {
+            uint32_t m = mant;
+            int e = -14;
+            while ((m & 0x400u) == 0) { m <<= 1; --e; }
+            m &= 0x3FFu;
+            bits = sign | (static_cast<uint32_t>(e + 127) << 23) | (m << 13);
+          }
+        } else if (exp == 31) {
+          bits = sign | 0x7F800000u | (mant << 13);
+        } else {
+          bits = sign | ((exp + 112u) << 23) | (mant << 13);
+        }
+        float out = 0.0f;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+      };
+      auto run_ffmpeg = [&](const std::vector<std::string>& args) -> int {
+        const std::string exe = cfg_.ffmpeg_path.empty() ? "ffmpeg" : cfg_.ffmpeg_path;
+#ifdef _WIN32
+        auto quote = [](const std::string& arg) {
+          std::string out = "\"";
+          size_t bs = 0;
+          for (char c : arg) {
+            if (c == '\\') ++bs;
+            else if (c == '"') { out.append(bs * 2u + 1u, '\\'); out.push_back('"'); bs = 0; }
+            else { out.append(bs, '\\'); out.push_back(c); bs = 0; }
+          }
+          out.append(bs * 2u, '\\');
+          out.push_back('"');
+          return out;
+        };
+        std::string cmdline = quote(exe);
+        for (const auto& a : args) { cmdline.push_back(' '); cmdline += quote(a); }
+        std::vector<char> buf(cmdline.begin(), cmdline.end());
+        buf.push_back('\0');
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return -1;
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return static_cast<int>(code);
+#else
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 2u);
+        argv.push_back(const_cast<char*>(exe.c_str()));
+        for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        pid_t pid = -1;
+        if (posix_spawnp(&pid, exe.c_str(), nullptr, nullptr, argv.data(), environ) != 0) return -1;
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0) {
+          if (errno != EINTR) return -1;
+        }
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+      };
+
+      do {
+        image::Qwen3TextEncoderLoader te_loader;
+        if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
+        const std::string wrapped = "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n";
+        const auto ids = te_loader.encode(wrapped);
+        if (ids.empty()) { err = "empty_prompt_tokens"; break; }
+        video::H3Qwen3VlRunner te(te_loader);
+        std::vector<float> cond;
+        if (!te.encode_conditioning_f32(ids, cond, err, dev)) break;
+
+        std::mt19937 rng(static_cast<uint32_t>(task.seed));
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        std::vector<float> vlat(static_cast<size_t>(vid_tokens) * 96u);
+        std::vector<float> alat(static_cast<size_t>(aud_tokens) * 32u);
+        for (auto& v : vlat) v = nd(rng);
+        for (auto& v : alat) v = nd(rng);
+        std::vector<float> vcoords(static_cast<size_t>(vid_tokens) * 3u);
+        for (uint32_t t = 0; t < pt; ++t) {
+          for (uint32_t y = 0; y < ph; ++y) {
+            for (uint32_t x = 0; x < pw; ++x) {
+              const size_t idx = (static_cast<size_t>(t) * ph + y) * pw + x;
+              vcoords[idx * 3u + 0u] = static_cast<float>(t);
+              vcoords[idx * 3u + 1u] = static_cast<float>(y);
+              vcoords[idx * 3u + 2u] = static_cast<float>(x);
+            }
+          }
+        }
+        auto h3_shift = [](float s, float sh) -> float { return (sh * s) / (1.0f + (sh - 1.0f) * s); };
+        video::H3DitRunner dit(cfg_.h3_vid_dit_path, dev);
+        if (!dit.load_index(err) || !dit.has_audio()) { if (err.empty()) err = "h3_vid_dit_invalid"; break; }
+        std::vector<float> vvel, avel;
+        bool step_ok = true;
+        for (int s = 0; s < task.steps; ++s) {
+          const float lc = 1.0f - static_cast<float>(s) / static_cast<float>(task.steps);
+          const float ln = 1.0f - static_cast<float>(s + 1) / static_cast<float>(task.steps);
+          const float sv_c = h3_shift(lc, 12.0f), sv_n = h3_shift(ln, 12.0f);
+          const float sa_c = h3_shift(lc, 3.0f), sa_n = h3_shift(ln, 3.0f);
+          const float dt_v = sv_n - sv_c, dt_a = sa_n - sa_c;
+          if (!dit.predict_velocity_f32(vlat.data(), vid_tokens, vcoords.data(), cond.data(),
+                                        static_cast<uint32_t>(ids.size()), 1.0f - sv_c, vvel, err,
+                                        alat.data(), aud_tokens, &avel, 0u)) {
+            step_ok = false;
+            break;
+          }
+          for (size_t i = 0; i < vlat.size(); ++i) vlat[i] += dt_v * vvel[i];
+          for (size_t i = 0; i < alat.size(); ++i) alat[i] += dt_a * avel[i];
+        }
+        dit.release_cache();
+        if (!step_ok) break;
+
+        const uint32_t lat_h = ph * 2u, lat_w = pw * 2u;
+        const uint32_t out_h = lat_h * 16u, out_w = lat_w * 16u;
+        std::vector<float> vae_tokens(static_cast<size_t>(pt) * lat_h * lat_w * 24u, 0.0f);
+        for (uint32_t t = 0; t < pt; ++t) {
+          for (uint32_t y = 0; y < ph; ++y) {
+            for (uint32_t x = 0; x < pw; ++x) {
+              const float* p = vlat.data() + ((static_cast<size_t>(t) * ph + y) * pw + x) * 96u;
+              for (uint32_t py = 0; py < 2u; ++py) {
+                for (uint32_t px = 0; px < 2u; ++px) {
+                  float* dst = vae_tokens.data() + ((static_cast<size_t>(t) * lat_h + (y * 2u + py)) * lat_w + (x * 2u + px)) * 24u;
+                  for (uint32_t c = 0; c < 24u; ++c) dst[c] = p[c * 4u + py * 2u + px];
+                }
+              }
+            }
+          }
+        }
+        video::H3ImageVaeLoader vvae_loader;
+        if (!vvae_loader.load_index(cfg_.h3_vid_vae_path, err)) break;
+        if (vvae_loader.has_latents_stats()) {
+          std::vector<uint16_t> mh, sh;
+          if (!vvae_loader.read_tensor_f16(vvae_loader.latents_mean(), mh, err) ||
+              !vvae_loader.read_tensor_f16(vvae_loader.latents_std(), sh, err) ||
+              mh.size() != 24 || sh.size() != 24) {
+            if (err.empty()) err = "vvae_latents_stats_invalid";
+            break;
+          }
+          const size_t ntok = static_cast<size_t>(pt) * lat_h * lat_w;
+          for (size_t t = 0; t < ntok; ++t) {
+            float* p = vae_tokens.data() + t * 24u;
+            for (uint32_t c = 0; c < 24u; ++c) p[c] = p[c] * f16_to_f32_local(sh[c]) + f16_to_f32_local(mh[c]);
+          }
+        }
+        video::H3VaeDecoder vvae(vvae_loader);
+        std::vector<uint8_t> frames_rgb;
+        uint32_t got_f = out_f, got_w = out_w, got_h = out_h;
+        if (lat_h <= 16u && lat_w <= 16u) {
+          std::vector<float> vid_patches;
+          if (!vvae.decode_tokens_cuda_f32(vae_tokens.data(), pt * lat_h * lat_w, vid_patches, err, dev, pt, lat_h, lat_w)) break;
+          if (!video::unpatchify_h3_video_to_rgb24(vid_patches.data(), pt, lat_h, lat_w, frames_rgb, got_f, got_w, got_h)) {
+            err = "video_unpatchify_failed";
+            break;
+          }
+        } else {
+          constexpr uint32_t kTile = 16u, kStride = 8u;
+          constexpr float kBlendPx = 64.0f;
+          auto build_starts = [](uint32_t full) -> std::vector<uint32_t> {
+            if (full <= kTile) return {0u};
+            std::vector<uint32_t> st;
+            for (uint32_t s = 0u; s + kTile < full; s += kStride) st.push_back(s);
+            const uint32_t last = full - kTile;
+            if (st.empty() || st.back() != last) st.push_back(last);
+            return st;
+          };
+          const auto ys = build_starts(lat_h);
+          const auto xs = build_starts(lat_w);
+          const size_t frame_px = static_cast<size_t>(out_h) * out_w;
+          std::vector<float> acc(static_cast<size_t>(out_f) * frame_px * 3u, 0.0f);
+          std::vector<float> wacc(frame_px, 0.0f);
+          std::vector<float> tile_in(static_cast<size_t>(pt) * kTile * kTile * 24u);
+          std::vector<float> tile_out;
+          bool tile_ok = true;
+          for (size_t iy = 0; iy < ys.size() && tile_ok; ++iy) {
+            const uint32_t y0 = ys[iy], th = std::min(kTile, lat_h - y0);
+            for (size_t ix = 0; ix < xs.size() && tile_ok; ++ix) {
+              const uint32_t x0 = xs[ix], tw = std::min(kTile, lat_w - x0);
+              for (uint32_t tb = 0; tb < pt; ++tb) {
+                for (uint32_t y = 0; y < th; ++y) {
+                  for (uint32_t x = 0; x < tw; ++x) {
+                    const float* src = vae_tokens.data() + ((static_cast<size_t>(tb) * lat_h + (y0 + y)) * lat_w + (x0 + x)) * 24u;
+                    float* dst = tile_in.data() + ((static_cast<size_t>(tb) * th + y) * tw + x) * 24u;
+                    std::memcpy(dst, src, 24u * sizeof(float));
+                  }
+                }
+              }
+              if (!vvae.decode_tokens_cuda_f32(tile_in.data(), pt * th * tw, tile_out, err, dev, pt, th, tw)) {
+                tile_ok = false;
+                break;
+              }
+              const uint32_t py_full = th * 16u, px_full = tw * 16u;
+              for (uint32_t ly = 0; ly < py_full; ++ly) {
+                float wy = 1.0f;
+                if (iy > 0) wy = std::min(wy, (static_cast<float>(ly) + 0.5f) / kBlendPx);
+                if (iy + 1u < ys.size()) wy = std::min(wy, (static_cast<float>(py_full - 1u - ly) + 0.5f) / kBlendPx);
+                wy = std::clamp(wy, 0.0f, 1.0f);
+                const uint32_t oy = y0 * 16u + ly;
+                for (uint32_t lx = 0; lx < px_full; ++lx) {
+                  float wx = 1.0f;
+                  if (ix > 0) wx = std::min(wx, (static_cast<float>(lx) + 0.5f) / kBlendPx);
+                  if (ix + 1u < xs.size()) wx = std::min(wx, (static_cast<float>(px_full - 1u - lx) + 0.5f) / kBlendPx);
+                  wx = std::clamp(wx, 0.0f, 1.0f);
+                  wacc[static_cast<size_t>(oy) * out_w + (x0 * 16u + lx)] += wy * wx;
+                }
+              }
+              for (uint32_t tb = 0; tb < pt; ++tb) {
+                for (uint32_t yb = 0; yb < th; ++yb) {
+                  for (uint32_t xb = 0; xb < tw; ++xb) {
+                    const float* p = tile_out.data() + ((static_cast<size_t>(tb) * th + yb) * tw + xb) * 3072u;
+                    for (uint32_t lt = 0; lt < 4u; ++lt) {
+                      float* facc = acc.data() + static_cast<size_t>(tb * 4u + lt) * frame_px * 3u;
+                      for (uint32_t py = 0; py < 16u; ++py) {
+                        const uint32_t ly = yb * 16u + py, oy = y0 * 16u + ly;
+                        float wy = 1.0f;
+                        if (iy > 0) wy = std::min(wy, (static_cast<float>(ly) + 0.5f) / kBlendPx);
+                        if (iy + 1u < ys.size()) wy = std::min(wy, (static_cast<float>(py_full - 1u - ly) + 0.5f) / kBlendPx);
+                        wy = std::clamp(wy, 0.0f, 1.0f);
+                        for (uint32_t px = 0; px < 16u; ++px) {
+                          const uint32_t lx = xb * 16u + px, ox = x0 * 16u + lx;
+                          float wx = 1.0f;
+                          if (ix > 0) wx = std::min(wx, (static_cast<float>(lx) + 0.5f) / kBlendPx);
+                          if (ix + 1u < xs.size()) wx = std::min(wx, (static_cast<float>(px_full - 1u - lx) + 0.5f) / kBlendPx);
+                          wx = std::clamp(wx, 0.0f, 1.0f);
+                          const float w = wy * wx;
+                          const size_t oidx = (static_cast<size_t>(oy) * out_w + ox) * 3u;
+                          const size_t off = static_cast<size_t>(lt) * 256u + static_cast<size_t>(py) * 16u + px;
+                          facc[oidx + 0u] += w * p[0u * 1024u + off];
+                          facc[oidx + 1u] += w * p[1u * 1024u + off];
+                          facc[oidx + 2u] += w * p[2u * 1024u + off];
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (!tile_ok) break;
+          static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+          static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+          frames_rgb.resize(static_cast<size_t>(out_f) * frame_px * 3u);
+          for (uint32_t fi = 0; fi < out_f; ++fi) {
+            const float* facc = acc.data() + static_cast<size_t>(fi) * frame_px * 3u;
+            uint8_t* fdst = frames_rgb.data() + static_cast<size_t>(fi) * frame_px * 3u;
+            for (size_t i = 0; i < frame_px; ++i) {
+              const float inv = (wacc[i] > 0.0f) ? (1.0f / wacc[i]) : 1.0f;
+              for (uint32_t c = 0; c < 3u; ++c) {
+                const float v = facc[i * 3u + c] * inv;
+                const float u = std::isfinite(v) ? std::clamp(v * kStd[c] + kMean[c], 0.0f, 1.0f) : 0.0f;
+                fdst[i * 3u + c] = static_cast<uint8_t>(std::clamp(std::lround(u * 255.0f), 0L, 255L));
+              }
+            }
+          }
+        }
+        vvae.release_cache();
+
+        const std::string raw_vid = out_path.string() + ".rgb24";
+        const std::string tmp_wav = out_path.string() + ".wav";
+        struct TempFileGuard {
+          std::string path;
+          bool active = false;
+          ~TempFileGuard() { if (active && !path.empty()) std::remove(path.c_str()); }
+        };
+        TempFileGuard raw_guard{raw_vid, true};
+        TempFileGuard wav_guard{tmp_wav, false};
+        {
+          std::ofstream rf(raw_vid, std::ios::binary | std::ios::trunc);
+          rf.write(reinterpret_cast<const char*>(frames_rgb.data()), static_cast<std::streamsize>(frames_rgb.size()));
+          if (!rf.good()) { err = "rawvideo_write_failed"; break; }
+        }
+        bool has_wav = false;
+        if (with_audio) {
+          std::vector<float> wav_l, wav_r;
+          if (!video::decode_h3_audio_vae_f32(cfg_.h3_audio_vae_path, alat.data(), aud_t, wav_l, wav_r, err)) {
+            break;
+          }
+          wav_guard.active = true;
+          if (!video::write_wav_stereo_pcm16(tmp_wav, wav_l.data(), wav_r.data(), wav_l.size(), 32000u)) {
+            err = "wav_write_failed";
+            break;
+          }
+          has_wav = true;
+        }
+        std::vector<std::string> ff_args = {
+            "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", std::to_string(got_w) + "x" + std::to_string(got_h),
+            "-r", std::to_string(fps), "-i", raw_vid};
+        if (has_wav) {
+          ff_args.push_back("-i");
+          ff_args.push_back(tmp_wav);
+        }
+        ff_args.insert(ff_args.end(), {"-c:v", "libx264", "-pix_fmt", "yuv420p"});
+        if (has_wav) ff_args.insert(ff_args.end(), {"-c:a", "aac", "-shortest"});
+        ff_args.push_back(out_path.string());
+        const int rc = run_ffmpeg(ff_args);
+        if (rc != 0) { err = "ffmpeg_mux_failed:" + std::to_string(rc); break; }
+        ok = true;
+      } while (false);
+
+      const uint64_t elapsed_ms = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+      if (ok && file_exists(out_path.string())) {
+        sched_.update_job(task.job_id, JobStatus::Completed, "video_generated_h3_native", out_name, elapsed_ms);
+      } else {
+        sched_.update_job(task.job_id, JobStatus::Failed, "native_h3_video_failed:" + err, "", elapsed_ms);
+      }
+      return;
+    }
+
+    // Native H3 Image generation
+    if (!is_h3_image_configured()) {
+      sched_.update_job(task.job_id, JobStatus::Failed, "h3_image_not_configured", "", 0);
+      return;
+    }
+    if (task.width < 64 || task.height < 64 || task.width > 1536 || task.height > 1536 ||
+        (task.width % 32) != 0 || (task.height % 32) != 0 || task.steps < 1 || task.steps > 50) {
+      sched_.update_job(task.job_id, JobStatus::Failed, "invalid_image_dimensions_or_steps", "", 0);
+      return;
+    }
+    dm_.refresh_memory();
+    const LeaseResult lease = dm_.acquire_lease(task.gpu_index, "h3-image-job-" + std::to_string(task.job_id),
+                                                cfg_.h3_vram_lease_bytes);
+    if (!lease.ok) {
+      sched_.update_job(task.job_id, JobStatus::Failed, "vram_lease_denied:" + lease.error, "", 0);
+      return;
+    }
+    struct LeaseGuard {
+      DeviceManager& dm;
+      uint64_t id;
+      bool active = true;
+      ~LeaseGuard() { if (active) { dm.release_lease(id); dm.refresh_memory(); } }
+    } lease_guard{dm_, lease.lease_id};
+    const std::string out_name = "h3_image_job" + std::to_string(task.job_id) + ".png";
+    std::error_code ec;
+    const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name, ec);
+    if (ec) {
+      sched_.update_job(task.job_id, JobStatus::Failed, "output_path_error", "", 0);
+      return;
+    }
+    std::filesystem::create_directories(out_path.parent_path(), ec);
+    sched_.update_job(task.job_id, JobStatus::Running, "generating_h3_image_on_gpu_" + std::to_string(task.gpu_index));
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string err;
+    bool ok = false;
+    const int dev = task.gpu_index >= 0 ? task.gpu_index : 0;
+    const uint32_t ph = static_cast<uint32_t>(task.height / 32);
+    const uint32_t pw = static_cast<uint32_t>(task.width / 32);
+    const uint32_t vid_tokens = ph * pw;
+
+    do {
+      image::Qwen3TextEncoderLoader te_loader;
+      if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
+      const std::string wrapped = "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n";
+      const auto ids = te_loader.encode(wrapped);
+      if (ids.empty()) { err = "empty_prompt_tokens"; break; }
+      video::H3Qwen3VlRunner te(te_loader);
+      std::vector<float> cond;
+      if (!te.encode_conditioning_f32(ids, cond, err, dev)) break;
+
+      std::mt19937 rng(static_cast<uint32_t>(task.seed));
+      std::normal_distribution<float> nd(0.0f, 1.0f);
+      std::vector<float> lat(static_cast<size_t>(vid_tokens) * 96u);
+      for (auto& v : lat) v = nd(rng);
+
+      video::H3DitRunner dit(cfg_.h3_img_dit_path, dev);
+      if (!dit.load_index(err)) break;
+      const uint32_t out_dim = dit.video_out_dim();
+      static constexpr float kH3ImagePddSigmas[7] = {1.0f, 0.9675f, 0.8875f, 0.75f, 0.5328f, 0.232f, 0.0f};
+      auto h3_shift = [](float s, float sh) -> float { return (sh * s) / (1.0f + (sh - 1.0f) * s); };
+      const bool use_pdd_grid = (out_dim == 576u && task.steps == 6);
+      std::vector<float> vel;
+      bool step_ok = true;
+      for (int s = 0; s < task.steps; ++s) {
+        const float lc = 1.0f - static_cast<float>(s) / static_cast<float>(task.steps);
+        const float ln = 1.0f - static_cast<float>(s + 1) / static_cast<float>(task.steps);
+        const float sc = use_pdd_grid ? kH3ImagePddSigmas[s] : h3_shift(lc, 12.0f);
+        const float sn = use_pdd_grid ? kH3ImagePddSigmas[s + 1] : h3_shift(ln, 12.0f);
+        const float dt = sn - sc;
+        if (!dit.predict_velocity_f32(lat.data(), vid_tokens, nullptr, cond.data(),
+                                      static_cast<uint32_t>(ids.size()), 1.0f - sc, vel, err,
+                                      nullptr, 0, nullptr, 0u)) {
+          step_ok = false;
+          break;
+        }
+        const uint32_t pdd_head = (out_dim == 576u) ? std::min<uint32_t>(static_cast<uint32_t>(s), 5u) : 0u;
+        for (uint32_t i = 0; i < vid_tokens; ++i) {
+          float* lp = lat.data() + static_cast<size_t>(i) * 96u;
+          const float* vp0 = vel.data() + static_cast<size_t>(i) * out_dim;
+          const float* vps = vp0 + static_cast<size_t>(pdd_head) * 96u;
+          for (uint32_t c = 0; c < 96u; ++c) {
+            const float v = (pdd_head == 0u) ? vp0[c] : (vp0[c] + vps[c]);
+            lp[c] += dt * v;
+          }
+        }
+      }
+      dit.release_cache();
+      if (!step_ok) break;
+
+      const uint32_t lat_h = ph * 2u, lat_w = pw * 2u;
+      const uint32_t img_h = lat_h * 16u, img_w = lat_w * 16u;
+      std::vector<float> vae_tokens(static_cast<size_t>(lat_h) * lat_w * 24u, 0.0f);
+      for (uint32_t y = 0; y < ph; ++y) {
+        for (uint32_t x = 0; x < pw; ++x) {
+          const float* p = lat.data() + (static_cast<size_t>(y) * pw + x) * 96u;
+          for (uint32_t py = 0; py < 2u; ++py) {
+            for (uint32_t px = 0; px < 2u; ++px) {
+              float* dst = vae_tokens.data() + (static_cast<size_t>(y * 2u + py) * lat_w + (x * 2u + px)) * 24u;
+              for (uint32_t c = 0; c < 24u; ++c) dst[c] = p[c * 4u + py * 2u + px];
+            }
+          }
+        }
+      }
+      static constexpr float kLatMean[24] = {
+          0.8579f, -0.9604f, 1.0664f, -0.5088f, -0.2727f, -1.3672f, -0.2554f, -0.269f,
+          -0.5376f, -0.0464f, 0.6655f, 0.1969f, -0.5459f, -0.4036f, -0.2368f, 0.2593f,
+          -0.3013f, 0.2113f, -1.1211f, 0.3582f, -0.0422f, 0.2605f, 0.2286f, 0.7056f};
+      static constexpr float kLatStd[24] = {
+          1.2227f, 1.2764f, 1.6836f, 1.7549f, 1.5635f, 2.1934f, 0.9653f, 1.0566f,
+          0.8418f, 0.7729f, 1.8955f, 0.9468f, 0.7998f, 0.45f, 0.7197f, 0.6938f,
+          2.9609f, 2.7695f, 3.0488f, 2.1094f, 3.2754f, 3.1621f, 2.2812f, 2.6133f};
+      for (uint32_t t = 0; t < lat_h * lat_w; ++t) {
+        float* p = vae_tokens.data() + static_cast<size_t>(t) * 24u;
+        for (uint32_t c = 0; c < 24u; ++c) p[c] = p[c] * kLatStd[c] + kLatMean[c];
+      }
+      video::H3ImageVaeLoader vae_loader;
+      if (!vae_loader.load_index(cfg_.h3_img_vae_path, err)) break;
+      video::H3VaeDecoder vae(vae_loader);
+      std::vector<uint8_t> rgb;
+      uint32_t ow = img_w, oh = img_h;
+      if (lat_h <= 16u && lat_w <= 16u) {
+        std::vector<float> rgb_patches;
+        if (!vae.decode_tokens_cuda_f32(vae_tokens.data(), lat_h * lat_w, rgb_patches, err, dev, 1u, lat_h, lat_w)) break;
+        if (!video::unpatchify_h3_image_to_rgb24(rgb_patches.data(), lat_h, lat_w, rgb, ow, oh)) {
+          err = "image_unpatchify_failed";
+          break;
+        }
+      } else {
+        constexpr uint32_t kTile = 16u, kStride = 8u;
+        constexpr float kBlendPx = 64.0f;
+        auto build_starts = [](uint32_t full) -> std::vector<uint32_t> {
+          if (full <= kTile) return {0u};
+          std::vector<uint32_t> st;
+          for (uint32_t s = 0u; s + kTile < full; s += kStride) st.push_back(s);
+          const uint32_t last = full - kTile;
+          if (st.empty() || st.back() != last) st.push_back(last);
+          return st;
+        };
+        const auto ys = build_starts(lat_h);
+        const auto xs = build_starts(lat_w);
+        std::vector<float> acc(static_cast<size_t>(img_h) * img_w * 3u, 0.0f);
+        std::vector<float> wacc(static_cast<size_t>(img_h) * img_w, 0.0f);
+        std::vector<float> tile_in(static_cast<size_t>(kTile) * kTile * 24u);
+        std::vector<float> tile_out;
+        bool tile_ok = true;
+        for (size_t iy = 0; iy < ys.size() && tile_ok; ++iy) {
+          const uint32_t y0 = ys[iy], th = std::min(kTile, lat_h - y0);
+          for (size_t ix = 0; ix < xs.size() && tile_ok; ++ix) {
+            const uint32_t x0 = xs[ix], tw = std::min(kTile, lat_w - x0);
+            for (uint32_t y = 0; y < th; ++y) {
+              for (uint32_t x = 0; x < tw; ++x) {
+                const float* src = vae_tokens.data() + ((static_cast<size_t>(y0 + y) * lat_w) + (x0 + x)) * 24u;
+                float* dst = tile_in.data() + (static_cast<size_t>(y) * tw + x) * 24u;
+                std::memcpy(dst, src, 24u * sizeof(float));
+              }
+            }
+            if (!vae.decode_tokens_cuda_f32(tile_in.data(), th * tw, tile_out, err, dev, 1u, th, tw)) {
+              tile_ok = false;
+              break;
+            }
+            const uint32_t py_full = th * 16u, px_full = tw * 16u;
+            for (uint32_t yb = 0; yb < th; ++yb) {
+              for (uint32_t xb = 0; xb < tw; ++xb) {
+                const float* p = tile_out.data() + (static_cast<size_t>(yb) * tw + xb) * 768u;
+                for (uint32_t py = 0; py < 16u; ++py) {
+                  const uint32_t ly = yb * 16u + py, oy = y0 * 16u + ly;
+                  float wy = 1.0f;
+                  if (iy > 0) wy = std::min(wy, (static_cast<float>(ly) + 0.5f) / kBlendPx);
+                  if (iy + 1u < ys.size()) wy = std::min(wy, (static_cast<float>(py_full - 1u - ly) + 0.5f) / kBlendPx);
+                  wy = std::clamp(wy, 0.0f, 1.0f);
+                  for (uint32_t px = 0; px < 16u; ++px) {
+                    const uint32_t lx = xb * 16u + px, ox = x0 * 16u + lx;
+                    float wx = 1.0f;
+                    if (ix > 0) wx = std::min(wx, (static_cast<float>(lx) + 0.5f) / kBlendPx);
+                    if (ix + 1u < xs.size()) wx = std::min(wx, (static_cast<float>(px_full - 1u - lx) + 0.5f) / kBlendPx);
+                    wx = std::clamp(wx, 0.0f, 1.0f);
+                    const float w = wy * wx;
+                    const size_t oidx = static_cast<size_t>(oy) * img_w + ox;
+                    const size_t off = static_cast<size_t>(py) * 16u + px;
+                    acc[oidx * 3u + 0u] += w * p[0u * 256u + off];
+                    acc[oidx * 3u + 1u] += w * p[1u * 256u + off];
+                    acc[oidx * 3u + 2u] += w * p[2u * 256u + off];
+                    wacc[oidx] += w;
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (!tile_ok) break;
+        static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+        static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+        rgb.resize(static_cast<size_t>(img_h) * img_w * 3u);
+        for (size_t i = 0; i < static_cast<size_t>(img_h) * img_w; ++i) {
+          const float inv = (wacc[i] > 0.0f) ? (1.0f / wacc[i]) : 1.0f;
+          for (uint32_t c = 0; c < 3u; ++c) {
+            const float v = acc[i * 3u + c] * inv;
+            const float u = std::isfinite(v) ? std::clamp(v * kStd[c] + kMean[c], 0.0f, 1.0f) : 0.0f;
+            rgb[i * 3u + c] = static_cast<uint8_t>(std::clamp(std::lround(u * 255.0f), 0L, 255L));
+          }
+        }
+      }
+      vae.release_cache();
+      if (!image::write_rgb_png(out_path.string(), rgb.data(), ow, oh)) {
+        err = "write_png_failed";
+        break;
+      }
+      ok = true;
+    } while (false);
+
+    const uint64_t elapsed_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    if (ok && file_exists(out_path.string())) {
+      sched_.update_job(task.job_id, JobStatus::Completed, "image_generated_h3_native", out_name, elapsed_ms);
+    } else {
+      sched_.update_job(task.job_id, JobStatus::Failed, "native_h3_image_failed:" + err, "", elapsed_ms);
+    }
     return;
   }
 

@@ -77,9 +77,15 @@ function handleAttachFile(file) {
 
 const LANG_KEY = 'felsic_studio_lang_v1';
 const CHAT_MODEL_KEY = 'felsic_studio_chat_model_v1';
+const IMG_MODEL_KEY = 'felsic_studio_img_model_v1';
 let strataModels = [];
 let selectedChatModel = '';
+let selectedImageModel = 'klein-9b';
 try { selectedChatModel = localStorage.getItem(CHAT_MODEL_KEY) || ''; } catch (e) {}
+try {
+  const savedImg = localStorage.getItem(IMG_MODEL_KEY);
+  if (savedImg === 'klein-9b' || savedImg === 'h3-image') selectedImageModel = savedImg;
+} catch (e) {}
 
 const I18N = window.FELSIC_LOCALES || {};
 
@@ -138,6 +144,7 @@ function applyLanguage(lang) {
   const hintEl = document.getElementById('hintLine');
   if (hintEl) hintEl.innerHTML = i18n('hint_line');
   setTxt('pillImage', 'img_chip');
+  setTxt('pillVideo', 'video_chip');
   setTxt('pillChat', 'chat_chip');
   const sendBtn = document.getElementById('sendBtn');
   if (sendBtn) sendBtn.title = i18n('send_title');
@@ -180,7 +187,7 @@ function applyLanguage(lang) {
 let taskMode = 'image';
 let gpuMode = 'cross';
 let gpuCount = 0;
-let modelState = { strata: false, klein: false };
+let modelState = { strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
 let activeSessionId = null;
 let activeView = 'home';
@@ -349,9 +356,10 @@ function openSession(id) {
         metaRow.className = 'media-meta';
         const labelSpan = document.createElement('span');
         const elapsed = Number(t.elapsed_ms);
+        const mLabel = t.model === 'h3-image' ? 'H3 Image' : 'Klein 9B';
         labelSpan.textContent = (Number.isFinite(elapsed) && elapsed > 0)
-          ? `Klein 9B · ${(elapsed / 1000).toFixed(1)}s`
-          : 'Klein 9B';
+          ? `${mLabel} · ${(elapsed / 1000).toFixed(1)}s`
+          : mLabel;
         const dl = document.createElement('a');
         dl.href = fullUrl;
         dl.download = 'felsic-image.png';
@@ -361,6 +369,37 @@ function openSession(id) {
         metaRow.appendChild(labelSpan);
         metaRow.appendChild(dl);
         card.appendChild(img);
+        card.appendChild(metaRow);
+        el.appendChild(card);
+        rendered = true;
+      }
+    } else if (t.kind === 'video' && t.output_url) {
+      const fullUrl = safeOutputUrl(t.output_url);
+      if (fullUrl) {
+        const card = document.createElement('div');
+        card.className = 'media-card';
+        const vid = document.createElement('video');
+        vid.src = fullUrl;
+        vid.controls = true;
+        vid.loop = true;
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.style.cssText = 'width:100%;max-height:512px;display:block;border-radius:10px';
+        const metaRow = document.createElement('div');
+        metaRow.className = 'media-meta';
+        const labelSpan = document.createElement('span');
+        const elapsed = Number(t.elapsed_ms);
+        labelSpan.textContent = (Number.isFinite(elapsed) && elapsed > 0)
+          ? `H3 Video · ${(elapsed / 1000).toFixed(1)}s`
+          : 'H3 Video';
+        const dl = document.createElement('a');
+        dl.href = fullUrl;
+        dl.download = 'felsic-video.mp4';
+        dl.style.cssText = 'color:var(--cyan);text-decoration:none';
+        dl.textContent = i18n('save_mp4');
+        metaRow.appendChild(labelSpan);
+        metaRow.appendChild(dl);
+        card.appendChild(vid);
         card.appendChild(metaRow);
         el.appendChild(card);
         rendered = true;
@@ -415,8 +454,12 @@ function updateModelSub() {
   const expert = document.body.classList.contains('expert');
   if (taskMode === 'image') {
     document.getElementById('modelSub').textContent = expert
-      ? 'Flux.2 Q4_0 · Media GPU'
+      ? (selectedImageModel === 'h3-image' ? 'H3 Image UD-Q2_K_XL · Media GPU' : 'Flux.2 Q4_0 · Media GPU')
       : i18n('sub_image');
+  } else if (taskMode === 'video') {
+    document.getElementById('modelSub').textContent = expert
+      ? 'H3 FL2VA Q4_K_M · Media GPU'
+      : i18n('sub_video');
   } else {
     document.getElementById('modelSub').textContent = expert
       ? 'Strata HTTP bridge · LLM GPU'
@@ -427,21 +470,32 @@ function updateModelSub() {
 function setTaskMode(m) {
   taskMode = m;
   const isImg = m === 'image';
+  const isVid = m === 'video';
+  const isChat = m === 'chat';
   document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active' : '');
-  document.getElementById('pillChat').className = 'chip ' + (!isImg ? 'chat-active' : '');
-  document.getElementById('presetSelect').classList.toggle('hidden', !isImg);
+  const pv = document.getElementById('pillVideo');
+  if (pv) pv.className = 'chip ' + (isVid ? 'img-active' : '');
+  document.getElementById('pillChat').className = 'chip ' + (isChat ? 'chat-active' : '');
+  document.getElementById('presetSelect').classList.toggle('hidden', isChat);
+  const imSel = document.getElementById('imageModelSelect');
+  if (imSel) {
+    imSel.value = selectedImageModel;
+    imSel.classList.toggle('hidden', !isImg);
+  }
   const cmSel = document.getElementById('chatModelSelect');
-  if (cmSel) cmSel.classList.toggle('hidden', isImg || strataModels.length === 0);
+  if (cmSel) cmSel.classList.toggle('hidden', !isChat || strataModels.length === 0);
   const attachBtn = document.getElementById('attachImgBtn');
-  if (attachBtn) attachBtn.classList.toggle('hidden', isImg);
-  if (isImg) clearPendingImage();
-  document.getElementById('advBtn').classList.toggle('hidden', !isImg);
-  if (!isImg) document.getElementById('advDrawer').classList.add('hidden');
+  if (attachBtn) attachBtn.classList.toggle('hidden', !isChat);
+  if (!isChat) clearPendingImage();
+  document.getElementById('advBtn').classList.toggle('hidden', isChat);
+  if (isChat) document.getElementById('advDrawer').classList.add('hidden');
 
-  document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : '&#9679;';
-  document.getElementById('modelTitle').textContent = isImg ? 'Klein 9B' : (selectedChatModel || i18n('chat_chip'));
-  document.getElementById('heroSub').textContent = isImg ? i18n('hero_image') : i18n('hero_chat');
-  document.getElementById('promptInput').placeholder = isImg ? i18n('ph_image') : i18n('ph_chat');
+  document.getElementById('modelIcon').innerHTML = isImg ? '&#10022;' : (isVid ? '&#9654;' : '&#9679;');
+  document.getElementById('modelTitle').textContent = isImg
+    ? (selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B')
+    : (isVid ? 'H3 Video' : (selectedChatModel || i18n('chat_chip')));
+  document.getElementById('heroSub').textContent = isImg ? i18n('hero_image') : (isVid ? i18n('hero_video') : i18n('hero_chat'));
+  document.getElementById('promptInput').placeholder = isImg ? i18n('ph_image') : (isVid ? i18n('ph_video') : i18n('ph_chat'));
   updateModelSub();
   updateModelChip();
 }
@@ -449,8 +503,12 @@ function setTaskMode(m) {
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
   if (taskMode === 'image') {
-    chip.textContent = modelState.klein ? i18n('st_ready') : i18n('st_setup');
-    chip.className = 'status-chip ' + (modelState.klein ? 'ready' : 'off');
+    const ok = selectedImageModel === 'h3-image' ? modelState.h3Image : modelState.klein;
+    chip.textContent = ok ? i18n('st_ready') : i18n('st_setup');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
+  } else if (taskMode === 'video') {
+    chip.textContent = modelState.h3Video ? i18n('st_ready') : i18n('st_setup');
+    chip.className = 'status-chip ' + (modelState.h3Video ? 'ready' : 'off');
   } else {
     chip.textContent = modelState.strata ? i18n('st_connected') : i18n('st_not_connected');
     chip.className = 'status-chip ' + (modelState.strata ? 'ready' : 'off');
@@ -490,6 +548,8 @@ async function submitPrompt() {
 
   if (taskMode === 'image') {
     await runImageTurn(s, turnEl, text);
+  } else if (taskMode === 'video') {
+    await runVideoTurn(s, turnEl, text);
   } else {
     await runChatTurn(s, turnEl, text);
   }
@@ -497,7 +557,8 @@ async function submitPrompt() {
 }
 
 async function runImageTurn(session, turnEl, prompt) {
-  const record = { kind: 'image', prompt };
+  const mdl = selectedImageModel || 'klein-9b';
+  const record = { kind: 'image', model: mdl, prompt };
   session.turns.push(record);
   saveSessions();
 
@@ -506,12 +567,14 @@ async function runImageTurn(session, turnEl, prompt) {
   card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n('creating_img'))}</span></div>`;
   turnEl.appendChild(card);
 
+  const defaultSteps = mdl === 'h3-image' ? 6 : 4;
+  const rawSteps = parseInt(document.getElementById('optSteps').value, 10);
   const payload = {
-    model: 'klein-9b',
+    model: mdl,
     prompt,
     width: parseInt(document.getElementById('optW').value, 10) || 512,
     height: parseInt(document.getElementById('optH').value, 10) || 512,
-    steps: parseInt(document.getElementById('optSteps').value, 10) || 4,
+    steps: (Number.isFinite(rawSteps) && rawSteps > 0) ? rawSteps : defaultSteps,
     seed: parseInt(document.getElementById('optSeed').value, 10) || 42
   };
 
@@ -564,8 +627,9 @@ async function runImageTurn(session, turnEl, prompt) {
           const expert = document.body.classList.contains('expert');
           const elapsed = Number(j.elapsed_ms);
           const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
+          const mLabel = mdl === 'h3-image' ? 'H3 Image' : 'Klein 9B';
           const label = expert
-            ? (timeStr ? `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `Klein 9B &middot; GPU ${escapeHtml(j.gpu_index)}`)
+            ? (timeStr ? `${mLabel} &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `${mLabel} &middot; GPU ${escapeHtml(j.gpu_index)}`)
             : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
           card.innerHTML = `<img src="${safeUrl}?t=${Date.now()}" alt="Generated image" />
             <div class="media-meta"><span>${label}</span>
@@ -603,6 +667,116 @@ async function runImageTurn(session, turnEl, prompt) {
       }
     }
   }, 850);
+}
+
+async function runVideoTurn(session, turnEl, prompt) {
+  const record = { kind: 'video', model: 'h3-video', prompt };
+  session.turns.push(record);
+  saveSessions();
+
+  const card = document.createElement('div');
+  card.className = 'media-card';
+  card.innerHTML = `<div class="media-loading"><span>${escapeHtml(i18n('creating_vid'))}</span></div>`;
+  turnEl.appendChild(card);
+
+  const rawSteps = parseInt(document.getElementById('optSteps').value, 10);
+  const payload = {
+    model: 'h3-video',
+    prompt,
+    width: parseInt(document.getElementById('optW').value, 10) || 512,
+    height: parseInt(document.getElementById('optH').value, 10) || 512,
+    steps: (Number.isFinite(rawSteps) && rawSteps > 0) ? rawSteps : 8,
+    frames: 16,
+    fps: 24,
+    seed: parseInt(document.getElementById('optSeed').value, 10) || 42
+  };
+
+  let r, job;
+  try {
+    r = await fetch(API_BASE + '/v1/videos/generations', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    job = await r.json();
+  } catch (e) {
+    record.error = 'Local engine unreachable.';
+    saveSessions();
+    const errEl = document.createElement('div');
+    errEl.className = 'bubble-err';
+    errEl.textContent = record.error;
+    card.replaceWith(errEl);
+    return;
+  }
+
+  if (!r.ok) {
+    const friendly = (job.message === 'split_mode_active_switch_to_cross_required')
+      ? i18n('split_err')
+      : (job.message || job.error || i18n('start_err'));
+    record.error = friendly;
+    saveSessions();
+    const errEl = document.createElement('div');
+    errEl.className = 'bubble-err';
+    errEl.textContent = friendly;
+    card.replaceWith(errEl);
+    return;
+  }
+
+  const stream = document.getElementById('stream');
+  let pollFailures = 0;
+  const maxPollFailures = 10;
+  const timer = setInterval(async () => {
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs/' + job.id);
+      if (!jr.ok) throw new Error('HTTP ' + jr.status);
+      const j = await jr.json();
+      pollFailures = 0;
+      if (j.status === 'completed') {
+        clearInterval(timer);
+        record.output_url = j.output_url;
+        record.elapsed_ms = j.elapsed_ms;
+        saveSessions();
+        const fullUrl = safeOutputUrl(j.output_url);
+        if (fullUrl) {
+          const safeUrl = escapeHtml(fullUrl);
+          const expert = document.body.classList.contains('expert');
+          const elapsed = Number(j.elapsed_ms);
+          const timeStr = (Number.isFinite(elapsed) && elapsed > 0) ? `${(elapsed / 1000).toFixed(1)}s` : '';
+          const label = expert
+            ? (timeStr ? `H3 Video &middot; GPU ${escapeHtml(j.gpu_index)} &middot; ${timeStr}` : `H3 Video &middot; GPU ${escapeHtml(j.gpu_index)}`)
+            : (timeStr ? `${i18n('done_in')} ${timeStr}` : i18n('done_lbl'));
+          card.innerHTML = `<video src="${safeUrl}?t=${Date.now()}" controls autoplay loop muted playsinline style="width:100%;max-height:512px;display:block;border-radius:10px"></video>
+            <div class="media-meta"><span>${label}</span>
+            <a href="${safeUrl}" download="felsic-video.mp4" style="color:var(--cyan);text-decoration:none">${escapeHtml(i18n('save_mp4'))}</a></div>`;
+        } else {
+          const errEl = document.createElement('div');
+          errEl.className = 'bubble-err';
+          errEl.textContent = 'Invalid output path returned by daemon.';
+          card.replaceWith(errEl);
+        }
+        stream.scrollTop = stream.scrollHeight;
+        refreshGpus();
+      } else if (j.status === 'failed' || j.status === 'rejected') {
+        clearInterval(timer);
+        record.error = j.message || 'Video generation failed.';
+        saveSessions();
+        const errEl = document.createElement('div');
+        errEl.className = 'bubble-err';
+        errEl.textContent = record.error;
+        card.replaceWith(errEl);
+        refreshGpus();
+      }
+    } catch (e) {
+      pollFailures += 1;
+      if (pollFailures >= maxPollFailures) {
+        clearInterval(timer);
+        record.error = 'Lost connection to local engine while rendering video.';
+        saveSessions();
+        const errEl = document.createElement('div');
+        errEl.className = 'bubble-err';
+        errEl.textContent = record.error;
+        card.replaceWith(errEl);
+      }
+    }
+  }, 1200);
 }
 
 async function runChatTurn(session, turnEl, text) {
@@ -775,8 +949,12 @@ async function refreshModels() {
     const list = Array.isArray(data.data) ? data.data : [];
     const strataEntry = list.find(m => m && m.id === 'strata-llm');
     const kleinEntry = list.find(m => m && m.id === 'klein-9b');
+    const h3ImgEntry = list.find(m => m && m.id === 'h3-image');
+    const h3VidEntry = list.find(m => m && m.id === 'h3');
     modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
+    modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
+    modelState.h3Video = !!(h3VidEntry && h3VidEntry.status === 'ready');
     updateModelSub();
     updateModelChip();
     if (modelState.strata) refreshStrataModels();
@@ -794,7 +972,8 @@ async function refreshModels() {
     const labels = {
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
-      'h3': { title: i18n('h3_title'), desc: i18n('h3_desc') }
+      'h3-image': { title: i18n('h3_img_title'), desc: modelState.h3Image ? i18n('h3_img_desc_ready') : i18n('h3_img_desc_missing') },
+      'h3': { title: i18n('h3_title'), desc: modelState.h3Video ? i18n('h3_desc_ready') : i18n('h3_desc_missing') }
     };
     const grid = document.getElementById('modelsGrid');
     grid.innerHTML = list.map(m => {
@@ -1041,7 +1220,21 @@ function bindEvents() {
   on('advBtn', 'click', toggleAdv);
   on('promptInput', 'keydown', onComposerKey);
   on('pillImage', 'click', () => setTaskMode('image'));
+  on('pillVideo', 'click', () => setTaskMode('video'));
   on('pillChat', 'click', () => setTaskMode('chat'));
+  on('imageModelSelect', 'change', () => {
+    const imSel = document.getElementById('imageModelSelect');
+    if (!imSel || !imSel.value) return;
+    selectedImageModel = imSel.value;
+    try { localStorage.setItem(IMG_MODEL_KEY, selectedImageModel); } catch (e) {}
+    const optSteps = document.getElementById('optSteps');
+    if (optSteps) optSteps.value = selectedImageModel === 'h3-image' ? '6' : '4';
+    if (taskMode === 'image') {
+      document.getElementById('modelTitle').textContent = selectedImageModel === 'h3-image' ? 'H3 Image' : 'Klein 9B';
+      updateModelSub();
+      updateModelChip();
+    }
+  });
   on('attachImgBtn', 'click', () => {
     const input = document.getElementById('imgFileInput');
     if (input) input.click();
@@ -1056,7 +1249,7 @@ function bindEvents() {
     if (!cmSel || !cmSel.value) return;
     selectedChatModel = cmSel.value;
     try { localStorage.setItem(CHAT_MODEL_KEY, selectedChatModel); } catch (e) {}
-    if (taskMode !== 'image') {
+    if (taskMode === 'chat') {
       document.getElementById('modelTitle').textContent = selectedChatModel;
     }
   });
