@@ -377,6 +377,12 @@ struct Agnes31Runner::Impl {
   std::unordered_map<ExpertKey, ExpertCacheEntry, ExpertKeyHash> lru_map;
   cudaStream_t prefetch_stream = nullptr;
   cudaEvent_t miss_events[8] = {nullptr};
+  // Track C+: pinned host bounce ring (zero pageable staging stall on PCIe DMA)
+  static constexpr uint32_t kPinRingSlots = 32;
+  uint8_t* h_pin_slot[kPinRingSlots] = {nullptr};
+  uint64_t pin_slot_bytes[kPinRingSlots] = {0};
+  cudaEvent_t pin_events[kPinRingSlots] = {nullptr};
+  uint32_t pin_next = 0;
   uint64_t cache_hits = 0;
   uint64_t cache_misses = 0;
   double accum_gpu0_ms = 0.0;
@@ -550,7 +556,37 @@ struct Agnes31Runner::Impl {
       d_slot = d_exp_stage[k];
     }
 
-    if (cudaMemcpyAsync(d_slot, h_src, he.expert_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
+    uint8_t* h_dma = nullptr;
+    uint32_t pslot = 0;
+    bool use_pin = false;
+    {
+      pslot = pin_next;
+      pin_next = (pin_next + 1u) % kPinRingSlots;
+      if (pin_events[pslot] == nullptr) {
+        cudaEventCreateWithFlags(&pin_events[pslot], cudaEventDisableTiming);
+      } else {
+        cudaEventSynchronize(pin_events[pslot]);
+      }
+      if (pin_slot_bytes[pslot] < he.expert_bytes) {
+        if (h_pin_slot[pslot]) {
+          cudaFreeHost(h_pin_slot[pslot]);
+          h_pin_slot[pslot] = nullptr;
+          pin_slot_bytes[pslot] = 0;
+        }
+        if (cudaHostAlloc(&h_pin_slot[pslot], he.expert_bytes, cudaHostAllocPortable) == cudaSuccess) {
+          pin_slot_bytes[pslot] = he.expert_bytes;
+        } else {
+          cudaGetLastError();
+        }
+      }
+      if (h_pin_slot[pslot] && pin_slot_bytes[pslot] >= he.expert_bytes) {
+        std::memcpy(h_pin_slot[pslot], h_src, static_cast<size_t>(he.expert_bytes));
+        h_dma = h_pin_slot[pslot];
+        use_pin = true;
+      }
+    }
+
+    if (cudaMemcpyAsync(d_slot, use_pin ? h_dma : h_src, he.expert_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
       if (inserted_in_lru) {
         auto mit = lru_map.find(key);
         if (mit != lru_map.end()) {
@@ -559,6 +595,9 @@ struct Agnes31Runner::Impl {
         }
       }
       return nullptr;
+    }
+    if (use_pin && pin_events[pslot]) {
+      cudaEventRecord(pin_events[pslot], cs);
     }
     return d_slot;
   }
@@ -1104,9 +1143,6 @@ struct Agnes31Runner::Impl {
           bool is_miss[8] = {false};
 
           // Phase 1: resolve all hits immediately, enqueue all misses on prefetch_stream!
-          if (use_async) {
-            cudaStreamSynchronize(prefetch_stream);
-          }
           for (uint32_t k = 0; k < 8u; ++k) {
             const uint32_t eid = static_cast<uint32_t>(std::max(0, std::min(255, h_topk_idx[k])));
             bool mg = false, mu = false, md = false;
@@ -1512,6 +1548,11 @@ void Agnes31Runner::unload() noexcept {
   }
   if (impl_->sc[0].device_index >= 0) cudaSetDevice(impl_->sc[0].device_index);
   if (impl_->prefetch_stream) cudaStreamSynchronize(impl_->prefetch_stream);
+  for (uint32_t i = 0; i < Impl::kPinRingSlots; ++i) {
+    if (impl_->pin_events[i]) { cudaEventDestroy(impl_->pin_events[i]); impl_->pin_events[i] = nullptr; }
+    if (impl_->h_pin_slot[i]) { cudaFreeHost(impl_->h_pin_slot[i]); impl_->h_pin_slot[i] = nullptr; }
+    impl_->pin_slot_bytes[i] = 0;
+  }
   for (int i = 0; i < 8; ++i) {
     if (impl_->miss_events[i]) { cudaEventDestroy(impl_->miss_events[i]); impl_->miss_events[i] = nullptr; }
   }
