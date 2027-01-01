@@ -2,9 +2,9 @@
 // Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
 
 #include "felsic_kernels/omni_kquant.hpp"
+#include "internal/kquant_helpers.cuh"
 
-#include <cmath>
-#include <cstring>
+#include <cstddef>
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -13,151 +13,7 @@ namespace felsic::kernels {
 
 namespace {
 
-inline float fp16_bits_to_f32_host(uint16_t h) noexcept {
-  const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
-  const uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1Fu;
-  const uint32_t mant = static_cast<uint32_t>(h) & 0x03FFu;
-  uint32_t f_bits = 0;
-  if (exp == 0) {
-    if (mant == 0) {
-      f_bits = sign;
-    } else {
-      uint32_t m = mant;
-      int32_t e = -14;
-      while ((m & 0x0400u) == 0) {
-        m <<= 1;
-        --e;
-      }
-      m &= 0x03FFu;
-      f_bits = sign | (static_cast<uint32_t>(e + 127) << 23) | (m << 13);
-    }
-  } else if (exp == 31) {
-    f_bits = sign | 0x7F800000u | (mant << 13);
-  } else {
-    f_bits = sign | ((exp + 112u) << 23) | (mant << 13);
-  }
-  float out = 0.0f;
-  std::memcpy(&out, &f_bits, sizeof(out));
-  return out;
-}
-
-__device__ __forceinline__ float fp16_bits_to_f32_dev(uint16_t h) {
-  __half_raw raw;
-  raw.x = h;
-  return __half2float(__half(raw));
-}
-
-__device__ __forceinline__ float2 u32_to_half2_f2(uint32_t bits) {
-  __half2 h2;
-  std::memcpy(&h2, &bits, sizeof(h2));
-  return __half22float2(h2);
-}
-
-__device__ __forceinline__ uint32_t pack_q6_s8x4(uint32_t u) {
-  return (u & 0x1F1F1F1Fu) | (((~u) & 0x20202020u) * 7u);
-}
-
-__device__ __forceinline__ float warp_reduce_sum(float v) {
-  #pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    v += __shfl_xor_sync(0xffffffffu, v, offset);
-  }
-  return v;
-}
-
-// Safe alignment-parameterized loaders (zero runtime branch on aligned cudaMalloc pointers!).
-template <bool ALIGNED>
-__device__ __forceinline__ float4 load_f4(const float* p) {
-  if constexpr (ALIGNED) {
-    return __ldg(reinterpret_cast<const float4*>(p));
-  } else {
-    return make_float4(__ldg(p), __ldg(p + 1), __ldg(p + 2), __ldg(p + 3));
-  }
-}
-
-template <bool ALIGNED>
-__device__ __forceinline__ uint32_t load_u32_a2(const void* p) {
-  if constexpr (ALIGNED) {
-    const uint16_t* q = static_cast<const uint16_t*>(p);
-    return static_cast<uint32_t>(__ldg(q)) | (static_cast<uint32_t>(__ldg(q + 1)) << 16);
-  } else {
-    const uint8_t* b = static_cast<const uint8_t*>(p);
-    return static_cast<uint32_t>(__ldg(b)) |
-           (static_cast<uint32_t>(__ldg(b + 1)) << 8) |
-           (static_cast<uint32_t>(__ldg(b + 2)) << 16) |
-           (static_cast<uint32_t>(__ldg(b + 3)) << 24);
-  }
-}
-
-template <bool ALIGNED>
-__device__ __forceinline__ uint16_t load_u16_safe(const void* p) {
-  if constexpr (ALIGNED) {
-    return __ldg(static_cast<const uint16_t*>(p));
-  } else {
-    const uint8_t* b = static_cast<const uint8_t*>(p);
-    return static_cast<uint16_t>(static_cast<uint32_t>(__ldg(b)) | (static_cast<uint32_t>(__ldg(b + 1)) << 8));
-  }
-}
-
-template <bool ALIGNED>
-__device__ __forceinline__ uint32_t load_u32_a4(const void* p) {
-  if constexpr (ALIGNED) {
-    return __ldg(static_cast<const uint32_t*>(p));
-  } else {
-    return load_u32_a2<false>(p);
-  }
-}
-
-template <bool ALIGNED>
-__device__ __forceinline__ uint2 load_u2_a8(const void* p) {
-  if constexpr (ALIGNED) {
-    return __ldg(static_cast<const uint2*>(p));
-  } else {
-    const uint8_t* b = static_cast<const uint8_t*>(p);
-    return make_uint2(load_u32_a2<false>(b), load_u32_a2<false>(b + 4));
-  }
-}
-
-// Bit-exact full-rate FP32 conversion for uint8 [0..255] and int8 [-128..127] (avoids quarter-rate I2F on sm_86!).
-__device__ __forceinline__ float u8_to_f32_fast(uint32_t u) {
-  return __fsub_rn(__uint_as_float(0x4B000000u | (u & 0xFFu)), 8388608.0f);
-}
-
-__device__ __forceinline__ float i8_to_f32_fast(uint32_t b) {
-  return __fsub_rn(__uint_as_float(0x4B000000u | ((b & 0xFFu) ^ 0x80u)), 8388736.0f);
-}
-
-__device__ __forceinline__ float dot_u8x4_f4(uint32_t q4, float4 xv) {
-  return fmaf(u8_to_f32_fast(q4), xv.x,
-              fmaf(u8_to_f32_fast(q4 >> 8), xv.y,
-                   fmaf(u8_to_f32_fast(q4 >> 16), xv.z, u8_to_f32_fast(q4 >> 24) * xv.w)));
-}
-
-__device__ __forceinline__ float dot_i8x4_f4(uint32_t q4, float4 xv) {
-  return fmaf(i8_to_f32_fast(q4), xv.x,
-              fmaf(i8_to_f32_fast(q4 >> 8), xv.y,
-                   fmaf(i8_to_f32_fast(q4 >> 16), xv.z, i8_to_f32_fast(q4 >> 24) * xv.w)));
-}
-
-// Zero-memory pure-register IQ4_NL 8-nibble codebook decoder via hardware __byte_perm (0 constant-cache stalls!).
-// Exact GGML IQ4_NL codebook: {-127,-104,-83,-65,-49,-35,-22,-10, 1,13,25,38,53,69,89,113}.
-__device__ __forceinline__ uint32_t iq4nl_unpack4_reg(uint32_t nibs4) {
-  constexpr uint32_t kLut0 = 0xBFAD9881u;  // -127, -104, -83, -65
-  constexpr uint32_t kLut1 = 0xF6EADDCFu;  // -49,  -35,  -22, -10
-  constexpr uint32_t kLut2 = 0x26190D01u;  //  1,    13,   25,  38
-  constexpr uint32_t kLut3 = 0x71594535u;  //  53,   69,   89,  113
-  const uint32_t s = (nibs4 | (nibs4 >> 4)) & 0x00FF00FFu;
-  const uint32_t sel = (s | (s >> 8)) & 0x7777u;
-  const uint32_t lo_v = __byte_perm(kLut0, kLut1, sel);
-  const uint32_t hi_v = __byte_perm(kLut2, kLut3, sel);
-  const uint32_t mask = ((nibs4 & 0x08080808u) >> 3) * 0xFFu;
-  return (lo_v & ~mask) | (hi_v & mask);
-}
-
-__device__ __forceinline__ void iq4nl_unpack8_reg(uint32_t packed_4bytes, uint32_t& lo_s8x4, uint32_t& hi_s8x4) {
-  lo_s8x4 = iq4nl_unpack4_reg(packed_4bytes & 0x0F0F0F0Fu);
-  hi_s8x4 = iq4nl_unpack4_reg((packed_4bytes >> 4) & 0x0F0F0F0Fu);
-}
+using namespace kq;
 
 // Exact GGML Q3_K 6-bit scale unpacking (16 signed scales with -32 bias).
 __host__ __device__ __forceinline__ int8_t unpack_q3k_scale(const uint8_t scales[12], int idx) {
@@ -183,7 +39,7 @@ __device__ __forceinline__ float unpack_q3k_scale_words(uint32_t sw0, uint32_t s
   const int hi_sh = (idx < 8 ? 0 : 4) + 2 * (k >> 2);
   const uint32_t hi2 = (hi_byte >> hi_sh) & 0x03u;
   const uint32_t u6 = lo4 | (hi2 << 4);
-  return __fsub_rn(__uint_as_float(0x4B000000u | u6), 8388640.0f);  // exact float(int(u6) - 32)!
+  return __fsub_rn(__uint_as_float(0x4B000000u | u6), 8388640.0f); // exact float(int(u6) - 32)
 }
 
 // Exact GGML Q4_K / Q5_K 6-bit scale & min unpacking (8 pairs).
@@ -222,12 +78,57 @@ __device__ __forceinline__ void unpack_q4k_pair_words(uint32_t sw0, uint32_t sw1
   m1 = u8_to_f32_fast(u_m1);
 }
 
+template <bool X_A16>
+__device__ __forceinline__ float q3k_eval_block(float d, uint32_t hm, uint32_t qs0, uint32_t qs1,
+                                                uint32_t sw0, uint32_t sw1, uint32_t sw2,
+                                                const float* xb, int is_hi) {
+  float block_acc = 0.0f;
+  #pragma unroll
+  for (int n = 0; n < 2; ++n) {
+    const uint32_t qw = (n == 0) ? qs0 : qs1;
+    const float* xn = xb + n * 128;
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const uint32_t lo2 = (qw >> (2 * j)) & 0x03030303u;
+      const uint32_t hb = (hm >> (n * 4 + j)) & 0x01010101u;
+      const uint32_t u3 = lo2 | (hb << 2);
+      const float sc = unpack_q3k_scale_words(sw0, sw1, sw2, n * 8 + 2 * j + is_hi);
+      block_acc = fmaf(sc, dot_u8x4_bias_f4<4>(u3, load_f4<X_A16>(xn + j * 32)), block_acc);
+    }
+  }
+  return d * block_acc;
+}
+
+template <bool X_A16>
+__device__ __forceinline__ float q6k_eval_half(uint32_t ql0, uint32_t ql1, uint32_t qh,
+                                               uint32_t sc_w0, uint32_t sc_w1,
+                                               const float* xn, int sh_is) {
+  const float s0 = i8_to_f32_fast(sc_w0 >> sh_is);
+  const float s2 = i8_to_f32_fast(sc_w0 >> (16 + sh_is));
+  const float s4 = i8_to_f32_fast(sc_w1 >> sh_is);
+  const float s6 = i8_to_f32_fast(sc_w1 >> (16 + sh_is));
+
+  const uint32_t u1 = (ql0 & 0x0F0F0F0Fu) | (((qh >> 0) & 0x03030303u) << 4);
+  const uint32_t u2 = (ql1 & 0x0F0F0F0Fu) | (((qh >> 2) & 0x03030303u) << 4);
+  const uint32_t u3 = ((ql0 >> 4) & 0x0F0F0F0Fu) | (((qh >> 4) & 0x03030303u) << 4);
+  const uint32_t u4 = ((ql1 >> 4) & 0x0F0F0F0Fu) | (((qh >> 6) & 0x03030303u) << 4);
+
+  float acc = s0 * dot_u8x4_bias_f4<32>(u1, load_f4<X_A16>(xn + 0));
+  acc = fmaf(s2, dot_u8x4_bias_f4<32>(u2, load_f4<X_A16>(xn + 32)), acc);
+  acc = fmaf(s4, dot_u8x4_bias_f4<32>(u3, load_f4<X_A16>(xn + 64)), acc);
+  acc = fmaf(s6, dot_u8x4_bias_f4<32>(u4, load_f4<X_A16>(xn + 96)), acc);
+  return acc;
+}
+
 // ---------------------------------------------------------------------------
 // Ampere-Vectorized Multi-Block Warp-per-Row GEMV Kernels (0B SMEM, 0B spills)
 // ---------------------------------------------------------------------------
 
-// 1. Q3_K (110B/256): 8 lanes/superblock (4 superblocks/warp step), 32-bit word loads + float4 x
-template <bool W_A2, bool X_A16>
+// 1. Q3_K (110B/256):
+//    W_MODE=2: 4B-aligned d_w + even bpr -> zero-divergence 220B pair-aligned 32-bit __ldg + __funnelshift_r.
+//    W_MODE=1: 2B-aligned fallback.
+//    W_MODE=0: byte-safe unaligned fallback.
+template <int W_MODE, bool X_A16>
 __global__ void __launch_bounds__(128) q3k_gemv_f32_kernel(const BlockQ3K* __restrict__ w,
                                                            const float* __restrict__ x,
                                                            float* __restrict__ y,
@@ -238,48 +139,68 @@ __global__ void __launch_bounds__(128) q3k_gemv_f32_kernel(const BlockQ3K* __res
   const uint32_t row = blockIdx.x * 4u + warp_in_block;
   if (row >= rows) return;
 
-  const uint32_t sb_lane = lane >> 3;      // 0..3 (4 superblocks per warp step)
+  const uint32_t sb_lane = lane >> 3;      // 0..3
   const uint32_t l8 = lane & 7u;           // 0..7
-  const uint32_t off = l8 * 4u;            // 0, 4, ..., 28 (4-float aligned!)
+  const uint32_t off = l8 * 4u;            // 0, 4, ..., 28 (4-float aligned)
   const int is_hi = static_cast<int>(l8 >> 2);
   const BlockQ3K* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
 
   float acc = 0.0f;
-  #pragma unroll 2
-  for (uint32_t b = sb_lane; b < blocks_per_row; b += 4u) {
-    const BlockQ3K* blk = row_ptr + b;
-    const float d = fp16_bits_to_f32_dev(load_u16_safe<W_A2>(&blk->d));
-    const uint32_t hm = load_u32_a2<W_A2>(blk->hmask + off);
-    const uint32_t qs0 = load_u32_a2<W_A2>(blk->qs + off);
-    const uint32_t qs1 = load_u32_a2<W_A2>(blk->qs + 32u + off);
-    const uint32_t sw0 = load_u32_a2<W_A2>(blk->scales);
-    const uint32_t sw1 = load_u32_a2<W_A2>(blk->scales + 4);
-    const uint32_t sw2 = load_u32_a2<W_A2>(blk->scales + 8);
-    const float* xb = x + static_cast<size_t>(b) * kQkK + off;
+  uint32_t b_base = 0u;
+  if constexpr (W_MODE == 2) {
+    // 2 contiguous BlockQ3K = 220B = 55 uint32_t words (p[0..54]).
+    for (; b_base + 8u <= blocks_per_row; b_base += 8u) {
+      const uint32_t b0 = b_base + sb_lane * 2u;
+      const uint32_t* p = reinterpret_cast<const uint32_t*>(row_ptr + b0);
+      // Even block (blk0, 4B aligned): hmask[0..7], qs[8..23], scales[24..26], d0 in lo16(p[27]).
+      const uint32_t hm0 = __ldg(p + l8);
+      const uint32_t qs0_0 = __ldg(p + 8u + l8);
+      const uint32_t qs1_0 = __ldg(p + 16u + l8);
+      const uint32_t sw0_0 = __ldg(p + 24u);
+      const uint32_t sw1_0 = __ldg(p + 25u);
+      const uint32_t sw2_0 = __ldg(p + 26u);
+      const float d0 = fp16_bits_to_f32_dev(static_cast<uint16_t>(__ldg(p + 27u) & 0xFFFFu));
+      const float* xb0 = x + static_cast<size_t>(b0) * kQkK + off;
+      acc += q3k_eval_block<X_A16>(d0, hm0, qs0_0, qs1_0, sw0_0, sw1_0, sw2_0, xb0, is_hi);
 
-    float block_acc = 0.0f;
-    #pragma unroll
-    for (int n = 0; n < 2; ++n) {
-      const uint32_t qw = (n == 0) ? qs0 : qs1;
-      const float* xn = xb + n * 128;
-      #pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        const uint32_t lo2 = (qw >> (2 * j)) & 0x03030303u;
-        const uint32_t hb = (hm >> (n * 4 + j)) & 0x01010101u;
-        const uint32_t q_s8 = lo2 | (((~hb) & 0x01010101u) * 0xFCu);
-        const float sc = unpack_q3k_scale_words(sw0, sw1, sw2, n * 8 + 2 * j + is_hi);
-        block_acc = fmaf(sc, dot_i8x4_f4(q_s8, load_f4<X_A16>(xn + j * 32)), block_acc);
-      }
+      // Odd block (blk1, offset +110B = hi16(p[27]) .. hi16(p[54])).
+      const uint32_t hm1 = load_u32_off2_a4(p + 27u + l8);
+      const uint32_t qs0_1 = load_u32_off2_a4(p + 35u + l8);
+      const uint32_t qs1_1 = load_u32_off2_a4(p + 43u + l8);
+      const uint32_t u51 = __ldg(p + 51u);
+      const uint32_t u52 = __ldg(p + 52u);
+      const uint32_t u53 = __ldg(p + 53u);
+      const uint32_t u54 = __ldg(p + 54u);
+      const uint32_t sw0_1 = __funnelshift_r(u51, u52, 16u);
+      const uint32_t sw1_1 = __funnelshift_r(u52, u53, 16u);
+      const uint32_t sw2_1 = __funnelshift_r(u53, u54, 16u);
+      const float d1 = fp16_bits_to_f32_dev(static_cast<uint16_t>(u54 >> 16));
+      const float* xb1 = xb0 + kQkK;
+      acc += q3k_eval_block<X_A16>(d1, hm1, qs0_1, qs1_1, sw0_1, sw1_1, sw2_1, xb1, is_hi);
     }
-    acc = fmaf(d, block_acc, acc);
+  }
+
+  constexpr bool kA2 = (W_MODE >= 1);
+  #pragma unroll 2
+  for (uint32_t b = b_base + sb_lane; b < blocks_per_row; b += 4u) {
+    const BlockQ3K* blk = row_ptr + b;
+    const float d = fp16_bits_to_f32_dev(load_u16_safe<kA2>(&blk->d));
+    const uint32_t hm = load_u32_a2<kA2>(blk->hmask + off);
+    const uint32_t qs0 = load_u32_a2<kA2>(blk->qs + off);
+    const uint32_t qs1 = load_u32_a2<kA2>(blk->qs + 32u + off);
+    const uint32_t sw0 = load_u32_a2<kA2>(blk->scales);
+    const uint32_t sw1 = load_u32_a2<kA2>(blk->scales + 4);
+    const uint32_t sw2 = load_u32_a2<kA2>(blk->scales + 8);
+    const float* xb = x + static_cast<size_t>(b) * kQkK + off;
+    acc += q3k_eval_block<X_A16>(d, hm, qs0, qs1, sw0, sw1, sw2, xb, is_hi);
   }
 
   acc = warp_reduce_sum(acc);
   if (lane == 0u) y[row] = acc;
 }
 
-// 2. Q4_K (144B/256): 8 lanes/superblock (4 superblocks/warp step), contiguous off = l8*4 -> 100% coalesced L1 x & qs!
-template <bool W_A16, bool X_A16>
+// 2. Q4_K (144B = 9*16B): 8 lanes/superblock, 1x LDG.E.128 header + 100% coalesced off = l8*4 (1 L1 line/step)!
+template <int W_MODE, bool X_A16>
 __global__ void __launch_bounds__(128) q4k_gemv_f32_kernel(const BlockQ4K* __restrict__ w,
                                                            const float* __restrict__ x,
                                                            float* __restrict__ y,
@@ -290,18 +211,18 @@ __global__ void __launch_bounds__(128) q4k_gemv_f32_kernel(const BlockQ4K* __res
   const uint32_t row = blockIdx.x * 4u + warp_in_block;
   if (row >= rows) return;
 
-  const uint32_t sb_lane = lane >> 3;        // 0..3 (4 superblocks = 576B/warp step!)
+  const uint32_t sb_lane = lane >> 3;        // 0..3 (4 superblocks = 576B/warp step)
   const uint32_t l8 = lane & 7u;             // 0..7
   const uint32_t off = l8 * 4u;              // 0, 4, ..., 28 -> 8 contiguous float4 = 1 L1 cache line!
   const BlockQ4K* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  constexpr bool kA4 = (W_MODE >= 1);
 
   float acc = 0.0f;
+  #pragma unroll 2
   for (uint32_t b = sb_lane; b < blocks_per_row; b += 4u) {
     const BlockQ4K* blk = row_ptr + b;
-    const float2 dm = u32_to_half2_f2(load_u32_a4<W_A16>(blk));
-    const uint32_t sw0 = load_u32_a4<W_A16>(blk->scales);
-    const uint32_t sw1 = load_u32_a4<W_A16>(blk->scales + 4);
-    const uint32_t sw2 = load_u32_a4<W_A16>(blk->scales + 8);
+    const uint4 hdr = load_u4_mode<W_MODE>(blk);
+    const float2 dm = u32_to_half2_f2(hdr.x);
     const float* xb = x + static_cast<size_t>(b) * kQkK + off;
 
     float d_acc = 0.0f;
@@ -309,8 +230,8 @@ __global__ void __launch_bounds__(128) q4k_gemv_f32_kernel(const BlockQ4K* __res
     #pragma unroll
     for (int grp = 0; grp < 4; ++grp) {
       float sc0, m0, sc1, m1;
-      unpack_q4k_pair_words(sw0, sw1, sw2, grp, sc0, m0, sc1, m1);
-      const uint32_t qw = load_u32_a4<W_A16>(blk->qs + static_cast<uint32_t>(grp) * 32u + off);
+      unpack_q4k_pair_words(hdr.y, hdr.z, hdr.w, grp, sc0, m0, sc1, m1);
+      const uint32_t qw = load_u32_a4<kA4>(blk->qs + static_cast<uint32_t>(grp) * 32u + off);
       const float4 xlo = load_f4<X_A16>(xb + static_cast<uint32_t>(grp) * 64u);
       const float4 xhi = load_f4<X_A16>(xb + static_cast<uint32_t>(grp) * 64u + 32u);
       const float sum_lo = (xlo.x + xlo.y) + (xlo.z + xlo.w);
@@ -326,7 +247,7 @@ __global__ void __launch_bounds__(128) q4k_gemv_f32_kernel(const BlockQ4K* __res
   if (lane == 0u) y[row] = acc;
 }
 
-// 3. Q6_K (210B/256): 8 lanes/superblock (4 superblocks/warp step = 840B/step!), 32-bit loads + float4 x
+// 3. Q6_K (210B/256): 8 lanes/superblock (4 superblocks/warp step = 840B/step), bias-32 PRMT dot + float4 x.
 template <bool W_A2, bool X_A16>
 __global__ void __launch_bounds__(128) q6k_gemv_f32_kernel(const BlockQ6K* __restrict__ w,
                                                            const float* __restrict__ x,
@@ -341,7 +262,7 @@ __global__ void __launch_bounds__(128) q6k_gemv_f32_kernel(const BlockQ6K* __res
   const uint32_t sb_lane = lane >> 3;        // 0..3
   const uint32_t l8 = lane & 7u;
   const uint32_t off = l8 * 4u;              // 0, 4, ..., 28
-  const uint32_t is = l8 >> 2;               // 0 or 1
+  const int sh_is = static_cast<int>(l8 >> 2) * 8;
   const BlockQ6K* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
 
   float acc = 0.0f;
@@ -359,22 +280,7 @@ __global__ void __launch_bounds__(128) q6k_gemv_f32_kernel(const BlockQ6K* __res
       const uint32_t qh = load_u32_a2<W_A2>(blk->qh + n * 32 + off);
       const uint32_t sc_w0 = load_u32_a2<W_A2>(blk->scales + n * 8);
       const uint32_t sc_w1 = load_u32_a2<W_A2>(blk->scales + n * 8 + 4);
-      const int sh_is = static_cast<int>(is) * 8;
-      const float s0 = i8_to_f32_fast(sc_w0 >> sh_is);
-      const float s2 = i8_to_f32_fast(sc_w0 >> (16 + sh_is));
-      const float s4 = i8_to_f32_fast(sc_w1 >> sh_is);
-      const float s6 = i8_to_f32_fast(sc_w1 >> (16 + sh_is));
-
-      const uint32_t q1 = pack_q6_s8x4((ql0 & 0x0F0F0F0Fu) | (((qh >> 0) & 0x03030303u) << 4));
-      const uint32_t q2 = pack_q6_s8x4((ql1 & 0x0F0F0F0Fu) | (((qh >> 2) & 0x03030303u) << 4));
-      const uint32_t q3 = pack_q6_s8x4(((ql0 >> 4) & 0x0F0F0F0Fu) | (((qh >> 4) & 0x03030303u) << 4));
-      const uint32_t q4 = pack_q6_s8x4(((ql1 >> 4) & 0x0F0F0F0Fu) | (((qh >> 6) & 0x03030303u) << 4));
-
-      const float* xn = xb + n * 128;
-      block_acc = fmaf(s0, dot_i8x4_f4(q1, load_f4<X_A16>(xn + 0)), block_acc);
-      block_acc = fmaf(s2, dot_i8x4_f4(q2, load_f4<X_A16>(xn + 32)), block_acc);
-      block_acc = fmaf(s4, dot_i8x4_f4(q3, load_f4<X_A16>(xn + 64)), block_acc);
-      block_acc = fmaf(s6, dot_i8x4_f4(q4, load_f4<X_A16>(xn + 96)), block_acc);
+      block_acc += q6k_eval_half<X_A16>(ql0, ql1, qh, sc_w0, sc_w1, xb + n * 128, sh_is);
     }
     acc = fmaf(d, block_acc, acc);
   }
@@ -383,8 +289,10 @@ __global__ void __launch_bounds__(128) q6k_gemv_f32_kernel(const BlockQ6K* __res
   if (lane == 0u) y[row] = acc;
 }
 
-// 4. Q8_0 (34B/32): 4 lanes/block (8 blocks/warp step = 272B/step!), 2x 32-bit loads + 2x float4 x!
-template <bool W_A2, bool X_A16>
+// 4. Q8_0 (34B/32):
+//    W_MODE=2: 4B-aligned d_w + even bpr -> zero-divergence 68B pair-aligned 32-bit __ldg + __funnelshift_r!
+//    5 aligned 32-bit loads for 2 blocks (64 weights), zero 16-bit loads, warp-uniform loop.
+template <int W_MODE, bool X_A16>
 __global__ void __launch_bounds__(128) q8_0_gemv_f32_kernel(const BlockQ8_0* __restrict__ w,
                                                             const float* __restrict__ x,
                                                             float* __restrict__ y,
@@ -396,16 +304,51 @@ __global__ void __launch_bounds__(128) q8_0_gemv_f32_kernel(const BlockQ8_0* __r
   if (row >= rows) return;
 
   const uint32_t b_lane = lane >> 2;        // 0..7 (8 blocks/warp step)
-  const uint32_t sub = (lane & 3u) * 8u;    // 0, 8, 16, 24
+  const uint32_t l4 = lane & 3u;            // 0..3
+  const uint32_t sub = l4 * 8u;             // 0, 8, 16, 24
   const BlockQ8_0* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
 
   float acc = 0.0f;
+  uint32_t b_base = 0u;
+  if constexpr (W_MODE == 2) {
+    // 2 contiguous BlockQ8_0 = 68B = 17 uint32_t words (p[0..16]):
+    //   p[0] = [d0 | qs0[0..1]], p[1..7] = qs0[2..29], p[8] = [qs0[30..31] | d1], p[9..16] = qs1[0..31].
+    const int base_lane = static_cast<int>(lane & ~3u);
+    #pragma unroll 2
+    for (; b_base + 16u <= blocks_per_row; b_base += 16u) {
+      const uint32_t b0 = b_base + b_lane * 2u;
+      const uint32_t* p = reinterpret_cast<const uint32_t*>(row_ptr + b0);
+      const uint32_t u0 = __ldg(p + 2u * l4);
+      const uint32_t u1 = __ldg(p + 2u * l4 + 1u);
+      const uint32_t u2 = __ldg(p + 2u * l4 + 2u);
+      const uint32_t v0 = __ldg(p + 9u + 2u * l4);
+      const uint32_t v1 = __ldg(p + 10u + 2u * l4);
+
+      const uint32_t w0_hdr = __shfl_sync(0xFFFFFFFFu, u0, base_lane);
+      const uint32_t w8_hdr = __shfl_sync(0xFFFFFFFFu, u2, base_lane + 3);
+      const float d0 = fp16_bits_to_f32_dev(static_cast<uint16_t>(w0_hdr & 0xFFFFu));
+      const float d1 = fp16_bits_to_f32_dev(static_cast<uint16_t>(w8_hdr >> 16));
+
+      const uint32_t q0_0 = __funnelshift_r(u0, u1, 16u);
+      const uint32_t q0_1 = __funnelshift_r(u1, u2, 16u);
+      const float* xb0 = x + static_cast<size_t>(b0) * kQk80 + sub;
+      const float* xb1 = xb0 + kQk80;
+
+      const float dot0 = dot_i8x4_f4(q0_0, load_f4<X_A16>(xb0)) +
+                         dot_i8x4_f4(q0_1, load_f4<X_A16>(xb0 + 4u));
+      const float dot1 = dot_i8x4_f4(v0, load_f4<X_A16>(xb1)) +
+                         dot_i8x4_f4(v1, load_f4<X_A16>(xb1 + 4u));
+      acc = fmaf(d0, dot0, fmaf(d1, dot1, acc));
+    }
+  }
+
+  constexpr bool kA2 = (W_MODE >= 1);
   #pragma unroll 2
-  for (uint32_t b = b_lane; b < blocks_per_row; b += 8u) {
+  for (uint32_t b = b_base + b_lane; b < blocks_per_row; b += 8u) {
     const BlockQ8_0* blk = row_ptr + b;
-    const float d = fp16_bits_to_f32_dev(load_u16_safe<W_A2>(&blk->d));
-    const uint32_t q0 = load_u32_a2<W_A2>(blk->qs + sub);
-    const uint32_t q1 = load_u32_a2<W_A2>(blk->qs + sub + 4u);
+    const float d = fp16_bits_to_f32_dev(load_u16_safe<kA2>(&blk->d));
+    const uint32_t q0 = load_u32_a2<kA2>(blk->qs + sub);
+    const uint32_t q1 = load_u32_a2<kA2>(blk->qs + sub + 4u);
     const float* xb = x + static_cast<size_t>(b) * kQk80 + sub;
     const float dot = dot_i8x4_f4(q0, load_f4<X_A16>(xb)) + dot_i8x4_f4(q1, load_f4<X_A16>(xb + 4u));
     acc = fmaf(d, dot, acc);
@@ -415,8 +358,8 @@ __global__ void __launch_bounds__(128) q8_0_gemv_f32_kernel(const BlockQ8_0* __r
   if (lane == 0u) y[row] = acc;
 }
 
-// 5. Q5_K (176B/256): 8 lanes/superblock (4 superblocks/warp step), contiguous off = l8*4 -> 100% coalesced L1 x, qh & qs!
-template <bool W_A16, bool X_A16>
+// 5. Q5_K (176B = 11*16B): 8 lanes/superblock, 1x LDG.E.128 header + 100% coalesced off = l8*4 (1 L1 line/step)!
+template <int W_MODE, bool X_A16>
 __global__ void __launch_bounds__(128) q5k_gemv_f32_kernel(const BlockQ5K* __restrict__ w,
                                                            const float* __restrict__ x,
                                                            float* __restrict__ y,
@@ -431,15 +374,15 @@ __global__ void __launch_bounds__(128) q5k_gemv_f32_kernel(const BlockQ5K* __res
   const uint32_t l8 = lane & 7u;             // 0..7
   const uint32_t off = l8 * 4u;              // 0, 4, ..., 28 -> 100% contiguous 32B qs/qh & 128B L1 x!
   const BlockQ5K* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
+  constexpr bool kA4 = (W_MODE >= 1);
 
   float acc = 0.0f;
+  #pragma unroll 2
   for (uint32_t b = sb_lane; b < blocks_per_row; b += 4u) {
     const BlockQ5K* blk = row_ptr + b;
-    const float2 dm = u32_to_half2_f2(load_u32_a4<W_A16>(blk));
-    const uint32_t sw0 = load_u32_a4<W_A16>(blk->scales);
-    const uint32_t sw1 = load_u32_a4<W_A16>(blk->scales + 4);
-    const uint32_t sw2 = load_u32_a4<W_A16>(blk->scales + 8);
-    const uint32_t qh = load_u32_a4<W_A16>(blk->qh + off);
+    const uint4 hdr = load_u4_mode<W_MODE>(blk);
+    const float2 dm = u32_to_half2_f2(hdr.x);
+    const uint32_t qh = load_u32_a4<kA4>(blk->qh + off);
     const float* xb = x + static_cast<size_t>(b) * kQkK + off;
 
     float d_acc = 0.0f;
@@ -447,8 +390,8 @@ __global__ void __launch_bounds__(128) q5k_gemv_f32_kernel(const BlockQ5K* __res
     #pragma unroll
     for (int grp = 0; grp < 4; ++grp) {
       float sc0, m0, sc1, m1;
-      unpack_q4k_pair_words(sw0, sw1, sw2, grp, sc0, m0, sc1, m1);
-      const uint32_t qs = load_u32_a4<W_A16>(blk->qs + static_cast<uint32_t>(grp) * 32u + off);
+      unpack_q4k_pair_words(hdr.y, hdr.z, hdr.w, grp, sc0, m0, sc1, m1);
+      const uint32_t qs = load_u32_a4<kA4>(blk->qs + static_cast<uint32_t>(grp) * 32u + off);
       const uint32_t q_lo = (qs & 0x0F0F0F0Fu) | (((qh >> (2 * grp)) & 0x01010101u) << 4);
       const uint32_t q_hi = ((qs >> 4) & 0x0F0F0F0Fu) | (((qh >> (2 * grp + 1)) & 0x01010101u) << 4);
       const float4 xlo = load_f4<X_A16>(xb + static_cast<uint32_t>(grp) * 64u);
@@ -465,8 +408,8 @@ __global__ void __launch_bounds__(128) q5k_gemv_f32_kernel(const BlockQ5K* __res
   if (lane == 0u) y[row] = acc;
 }
 
-// 6. IQ4_XS (136B/256): 16 lanes/superblock (2 superblocks/warp step), 4 contiguous lanes/sub-block!
-//    16 lanes read 64 contiguous bytes of qs in 1 transaction + coalesced float4 x + pure-register __byte_perm codebook!
+// 6. IQ4_XS (136B = 17*8B): 16 lanes/superblock, 4 contiguous lanes/sub-block -> 100% coalesced qs & float4 x!
+//    Uses shared sm86::iq4nl_unpack8 + PRMT dot_i8x4_f4.
 template <bool W_A8, bool X_A16>
 __global__ void __launch_bounds__(128) iq4xs_gemv_f32_kernel(const BlockIQ4XS* __restrict__ w,
                                                              const float* __restrict__ x,
@@ -485,6 +428,7 @@ __global__ void __launch_bounds__(128) iq4xs_gemv_f32_kernel(const BlockIQ4XS* _
   const BlockIQ4XS* row_ptr = w + static_cast<size_t>(row) * blocks_per_row;
 
   float acc = 0.0f;
+  #pragma unroll 2
   for (uint32_t b = sb_lane; b < blocks_per_row; b += 2u) {
     const BlockIQ4XS* blk = row_ptr + b;
     const uint2 hdr = load_u2_a8<W_A8>(blk);
@@ -501,10 +445,10 @@ __global__ void __launch_bounds__(128) iq4xs_gemv_f32_kernel(const BlockIQ4XS* _
       const uint32_t ls_hi = (sh >> (2u * ib)) & 0x03u;
       const float sc = __fsub_rn(__uint_as_float(0x4B000000u | (ls_lo | (ls_hi << 4))), 8388640.0f);
       const uint32_t qw = load_u32_a4<W_A8>(blk->qs + ib * 16u + sub);
-      uint32_t qlo, qhi;
-      iq4nl_unpack8_reg(qw, qlo, qhi);
-      const float dot = dot_i8x4_f4(qlo, load_f4<X_A16>(xb + ib * 32u)) +
-                        dot_i8x4_f4(qhi, load_f4<X_A16>(xb + ib * 32u + 16u));
+      int qlo, qhi;
+      sm86::iq4nl_unpack8(qw, qlo, qhi);
+      const float dot = dot_i8x4_f4(static_cast<uint32_t>(qlo), load_f4<X_A16>(xb + ib * 32u)) +
+                        dot_i8x4_f4(static_cast<uint32_t>(qhi), load_f4<X_A16>(xb + ib * 32u + 16u));
       block_acc = fmaf(sc, dot, block_acc);
     }
     acc = fmaf(d, block_acc, acc);
@@ -513,9 +457,6 @@ __global__ void __launch_bounds__(128) iq4xs_gemv_f32_kernel(const BlockIQ4XS* _
   acc = warp_reduce_sum(acc);
   if (lane == 0u) y[row] = acc;
 }
-
-static constexpr int8_t kIq4NlTableHost[16] = {
-    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
 } // namespace
 
@@ -668,8 +609,8 @@ void iq4xs_gemv_ref_f32(const BlockIQ4XS* w, const float* x, float* y, uint32_t 
         const float dl = d * static_cast<float>(static_cast<int>(ls_lo | (ls_hi << 4)) - 32);
         for (uint32_t j = 0; j < 16u; ++j) {
           const uint8_t qbyte = blk.qs[ib * 16u + j];
-          const float w0 = dl * static_cast<float>(kIq4NlTableHost[qbyte & 0x0Fu]);
-          const float w1 = dl * static_cast<float>(kIq4NlTableHost[qbyte >> 4]);
+          const float w0 = dl * static_cast<float>(sm86::iq4nl_val(qbyte & 0x0Fu));
+          const float w1 = dl * static_cast<float>(sm86::iq4nl_val(qbyte >> 4));
           acc += static_cast<double>(w0) * static_cast<double>(xb[ib * 32u + j]);
           acc += static_cast<double>(w1) * static_cast<double>(xb[ib * 32u + j + 16u]);
         }
@@ -679,22 +620,20 @@ void iq4xs_gemv_ref_f32(const BlockIQ4XS* w, const float* x, float* y, uint32_t 
   }
 }
 
-// ---- CUDA Launchers (fast aligned dispatch + safe unaligned fallback) ----
+// ---- CUDA Launchers (independent alignment dispatch + pair-aligned 32-bit / 128-bit fast paths) ----
 
 int launch_q8_0_gemv_f32(const BlockQ8_0* d_w, const float* d_x, float* d_y,
                          uint32_t rows, uint32_t cols, void* stream) noexcept {
   if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQk80) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const uint32_t bpr = cols / kQk80;
   const uint32_t grid = 1u + (rows - 1u) / 4u;
   auto st = static_cast<cudaStream_t>(stream);
-  const bool w_ok = ((reinterpret_cast<uintptr_t>(d_w) & 1u) == 0u);
+  const uintptr_t wa = reinterpret_cast<uintptr_t>(d_w);
+  const int w_mode = (((wa & 3u) == 0u) && ((bpr & 1u) == 0u)) ? 2 : (((wa & 1u) == 0u) ? 1 : 0);
   const bool x_ok = ((reinterpret_cast<uintptr_t>(d_x) & 15u) == 0u);
-  if (w_ok && x_ok) {
-    q8_0_gemv_f32_kernel<true, true><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQk80);
-  } else {
-    q8_0_gemv_f32_kernel<false, false><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQk80);
-  }
+  FELSIC_KQ_DISPATCH_3X2(q8_0_gemv_f32_kernel, w_mode, x_ok, grid, 128, st, d_w, d_x, d_y, rows, bpr);
   return static_cast<int>(cudaGetLastError());
 }
 
@@ -703,15 +642,13 @@ int launch_q5k_gemv_f32(const BlockQ5K* d_w, const float* d_x, float* d_y,
   if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const uint32_t bpr = cols / kQkK;
   const uint32_t grid = 1u + (rows - 1u) / 4u;
   auto st = static_cast<cudaStream_t>(stream);
-  const bool w_ok = ((reinterpret_cast<uintptr_t>(d_w) & 3u) == 0u);
+  const uintptr_t wa = reinterpret_cast<uintptr_t>(d_w);
+  const int w_mode = ((wa & 15u) == 0u) ? 2 : (((wa & 3u) == 0u) ? 1 : 0);
   const bool x_ok = ((reinterpret_cast<uintptr_t>(d_x) & 15u) == 0u);
-  if (w_ok && x_ok) {
-    q5k_gemv_f32_kernel<true, true><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  } else {
-    q5k_gemv_f32_kernel<false, false><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  }
+  FELSIC_KQ_DISPATCH_3X2(q5k_gemv_f32_kernel, w_mode, x_ok, grid, 128, st, d_w, d_x, d_y, rows, bpr);
   return static_cast<int>(cudaGetLastError());
 }
 
@@ -720,15 +657,12 @@ int launch_iq4xs_gemv_f32(const BlockIQ4XS* d_w, const float* d_x, float* d_y,
   if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const uint32_t bpr = cols / kQkK;
   const uint32_t grid = 1u + (rows - 1u) / 4u;
   auto st = static_cast<cudaStream_t>(stream);
   const bool w_ok = ((reinterpret_cast<uintptr_t>(d_w) & 7u) == 0u);
   const bool x_ok = ((reinterpret_cast<uintptr_t>(d_x) & 15u) == 0u);
-  if (w_ok && x_ok) {
-    iq4xs_gemv_f32_kernel<true, true><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  } else {
-    iq4xs_gemv_f32_kernel<false, false><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  }
+  FELSIC_KQ_DISPATCH_2X2(iq4xs_gemv_f32_kernel, w_ok, x_ok, grid, 128, st, d_w, d_x, d_y, rows, bpr);
   return static_cast<int>(cudaGetLastError());
 }
 
@@ -737,15 +671,13 @@ int launch_q3k_gemv_f32(const BlockQ3K* d_w, const float* d_x, float* d_y,
   if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const uint32_t bpr = cols / kQkK;
   const uint32_t grid = 1u + (rows - 1u) / 4u;
   auto st = static_cast<cudaStream_t>(stream);
-  const bool w_ok = ((reinterpret_cast<uintptr_t>(d_w) & 1u) == 0u);
+  const uintptr_t wa = reinterpret_cast<uintptr_t>(d_w);
+  const int w_mode = (((wa & 3u) == 0u) && ((bpr & 1u) == 0u)) ? 2 : (((wa & 1u) == 0u) ? 1 : 0);
   const bool x_ok = ((reinterpret_cast<uintptr_t>(d_x) & 15u) == 0u);
-  if (w_ok && x_ok) {
-    q3k_gemv_f32_kernel<true, true><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  } else {
-    q3k_gemv_f32_kernel<false, false><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  }
+  FELSIC_KQ_DISPATCH_3X2(q3k_gemv_f32_kernel, w_mode, x_ok, grid, 128, st, d_w, d_x, d_y, rows, bpr);
   return static_cast<int>(cudaGetLastError());
 }
 
@@ -754,15 +686,13 @@ int launch_q4k_gemv_f32(const BlockQ4K* d_w, const float* d_x, float* d_y,
   if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const uint32_t bpr = cols / kQkK;
   const uint32_t grid = 1u + (rows - 1u) / 4u;
   auto st = static_cast<cudaStream_t>(stream);
-  const bool w_ok = ((reinterpret_cast<uintptr_t>(d_w) & 3u) == 0u);
+  const uintptr_t wa = reinterpret_cast<uintptr_t>(d_w);
+  const int w_mode = ((wa & 15u) == 0u) ? 2 : (((wa & 3u) == 0u) ? 1 : 0);
   const bool x_ok = ((reinterpret_cast<uintptr_t>(d_x) & 15u) == 0u);
-  if (w_ok && x_ok) {
-    q4k_gemv_f32_kernel<true, true><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  } else {
-    q4k_gemv_f32_kernel<false, false><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  }
+  FELSIC_KQ_DISPATCH_3X2(q4k_gemv_f32_kernel, w_mode, x_ok, grid, 128, st, d_w, d_x, d_y, rows, bpr);
   return static_cast<int>(cudaGetLastError());
 }
 
@@ -771,15 +701,12 @@ int launch_q6k_gemv_f32(const BlockQ6K* d_w, const float* d_x, float* d_y,
   if (!d_w || !d_x || !d_y || rows == 0 || cols == 0 || (cols % kQkK) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
+  const uint32_t bpr = cols / kQkK;
   const uint32_t grid = 1u + (rows - 1u) / 4u;
   auto st = static_cast<cudaStream_t>(stream);
   const bool w_ok = ((reinterpret_cast<uintptr_t>(d_w) & 1u) == 0u);
   const bool x_ok = ((reinterpret_cast<uintptr_t>(d_x) & 15u) == 0u);
-  if (w_ok && x_ok) {
-    q6k_gemv_f32_kernel<true, true><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  } else {
-    q6k_gemv_f32_kernel<false, false><<<grid, 128, 0, st>>>(d_w, d_x, d_y, rows, cols / kQkK);
-  }
+  FELSIC_KQ_DISPATCH_2X2(q6k_gemv_f32_kernel, w_ok, x_ok, grid, 128, st, d_w, d_x, d_y, rows, bpr);
   return static_cast<int>(cudaGetLastError());
 }
 
