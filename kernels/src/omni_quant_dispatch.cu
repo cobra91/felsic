@@ -5,6 +5,7 @@
 
 #include "felsic_kernels/h3_ops.hpp"
 #include "felsic_kernels/klein9b_ops.hpp"
+#include "felsic_kernels/omni_iq3s_grid.hpp"
 #include "felsic_kernels/omni_kquant.hpp"
 
 #include <cstring>
@@ -227,6 +228,81 @@ __global__ void q8_1_gemv_f32_kernel(const BlockQ8_1* __restrict__ w,
   if (lane == 0u) y[row] = acc;
 }
 
+__global__ void iq3_s_gemv_f32_kernel(const BlockIQ3S* __restrict__ w,
+                                      const float* __restrict__ x,
+                                      float* __restrict__ y,
+                                      uint32_t rows,
+                                      uint32_t bpr) {
+  const uint32_t warp = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t row = blockIdx.x * 4u + warp;
+  if (row >= rows) return;
+  const BlockIQ3S* rp = w + static_cast<size_t>(row) * bpr;
+  // Each lane handles 1 byte of signs (8 weights) -> 32 lanes = 256 weights = 1 super-block!
+  const uint32_t ib32 = lane >> 2;        // 0..7
+  const uint32_t q = lane & 3u;           // 0..3 (8 weights per lane)
+  const uint32_t nib_shift = 4u * (ib32 & 1u);
+  const uint32_t qs_base = ib32 * 8u + q * 2u;
+  const uint32_t qh_bit_base = q * 2u;
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < bpr; ++b) {
+    const BlockIQ3S* blk = rp + b;
+    const float d = fp16_to_f32_dev(blk->d);
+    const float dl = d * static_cast<float>(1u + 2u * ((blk->scales[ib32 >> 1] >> nib_shift) & 0x0Fu));
+    const uint8_t qh = blk->qh[ib32];
+    const uint8_t sgn = blk->signs[lane];
+    const uint32_t idx0 = static_cast<uint32_t>(blk->qs[qs_base + 0u]) | (((qh >> qh_bit_base) & 1u) << 8);
+    const uint32_t idx1 = static_cast<uint32_t>(blk->qs[qs_base + 1u]) | (((qh >> (qh_bit_base + 1u)) & 1u) << 8);
+    const uint32_t g0 = kIq3SGridDev[idx0];
+    const uint32_t g1 = kIq3SGridDev[idx1];
+    const float* xb = x + static_cast<size_t>(b) * 256u + lane * 8u;
+    float local = 0.0f;
+    #pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j) {
+      const float m0 = static_cast<float>((g0 >> (8u * j)) & 0xFFu);
+      const float m1 = static_cast<float>((g1 >> (8u * j)) & 0xFFu);
+      const float s0 = (sgn & (1u << j)) ? -1.0f : 1.0f;
+      const float s1 = (sgn & (1u << (j + 4u))) ? -1.0f : 1.0f;
+      local += s0 * m0 * xb[j] + s1 * m1 * xb[j + 4u];
+    }
+    acc += dl * local;
+  }
+  acc = warp_reduce_sum(acc);
+  if (lane == 0u) y[row] = acc;
+}
+
+void iq3_s_gemv_ref_f32(const BlockIQ3S* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept {
+  const uint32_t bpr = cols / 256u;
+  for (uint32_t r = 0; r < rows; ++r) {
+    const BlockIQ3S* rp = w + static_cast<size_t>(r) * bpr;
+    double acc = 0.0;
+    for (uint32_t b = 0; b < bpr; ++b) {
+      const BlockIQ3S& blk = rp[b];
+      const float d = fp16_to_f32_host(blk.d);
+      const float* xb = x + static_cast<size_t>(b) * 256u;
+      for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+        const float dl = d * static_cast<float>(1u + 2u * ((blk.scales[ib32 >> 1] >> (4u * (ib32 & 1u))) & 0x0Fu));
+        const uint8_t qh = blk.qh[ib32];
+        for (uint32_t q = 0; q < 4u; ++q) {
+          const uint32_t s_idx = ib32 * 4u + q;
+          const uint8_t sgn = blk.signs[s_idx];
+          const uint32_t idx0 = static_cast<uint32_t>(blk.qs[ib32 * 8u + q * 2u]) | (((qh >> (q * 2u)) & 1u) << 8);
+          const uint32_t idx1 = static_cast<uint32_t>(blk.qs[ib32 * 8u + q * 2u + 1u]) | (((qh >> (q * 2u + 1u)) & 1u) << 8);
+          const uint32_t g0 = kIq3SGridHost[idx0];
+          const uint32_t g1 = kIq3SGridHost[idx1];
+          for (uint32_t j = 0; j < 4u; ++j) {
+            const float v0 = dl * ((sgn & (1u << j)) ? -1.0f : 1.0f) * static_cast<float>((g0 >> (8u * j)) & 0xFFu);
+            const float v1 = dl * ((sgn & (1u << (j + 4u))) ? -1.0f : 1.0f) * static_cast<float>((g1 >> (8u * j)) & 0xFFu);
+            acc += static_cast<double>(v0) * xb[s_idx * 8u + j];
+            acc += static_cast<double>(v1) * xb[s_idx * 8u + j + 4u];
+          }
+        }
+      }
+    }
+    y[r] = static_cast<float>(acc);
+  }
+}
+
 // ---- CPU FP32 Oracle Helpers ----
 
 void q4_1_gemv_ref_f32(const BlockQ4_1* w, const float* x, float* y, uint32_t rows, uint32_t cols) noexcept {
@@ -325,6 +401,7 @@ bool quant_type_supported(uint32_t ggml_type) noexcept {
     case 13u: // Q5_K
     case 14u: // Q6_K
     case 16u: // IQ2_XXS
+    case 21u: // IQ3_S
     case 23u: // IQ4_XS
     case 30u: // BF16
       return true;
@@ -351,6 +428,7 @@ uint64_t quant_row_bytes(uint32_t ggml_type, uint32_t cols) noexcept {
     case 13u: return (cols % 256u == 0u) ? static_cast<uint64_t>(cols / 256u) * sizeof(BlockQ5K) : 0ULL;
     case 14u: return (cols % 256u == 0u) ? static_cast<uint64_t>(cols / 256u) * sizeof(BlockQ6K) : 0ULL;
     case 16u: return (cols % 256u == 0u) ? static_cast<uint64_t>(cols / 256u) * sizeof(BlockIQ2XXS) : 0ULL;
+    case 21u: return (cols % 256u == 0u) ? static_cast<uint64_t>(cols / 256u) * sizeof(BlockIQ3S) : 0ULL;
     case 23u: return (cols % 256u == 0u) ? static_cast<uint64_t>(cols / 256u) * sizeof(BlockIQ4XS) : 0ULL;
     default: return 0ULL;
   }
@@ -406,6 +484,7 @@ int quant_gemv_ref_f32(uint32_t ggml_type,
     case 13u: q5k_gemv_ref_f32(static_cast<const BlockQ5K*>(w), x, y, rows, cols); return 0;
     case 14u: q6k_gemv_ref_f32(static_cast<const BlockQ6K*>(w), x, y, rows, cols); return 0;
     case 16u: h3_iq2xxs_gemm_ref_f32(static_cast<const BlockIQ2XXS*>(w), x, y, 1u, rows, cols); return 0;
+    case 21u: iq3_s_gemv_ref_f32(static_cast<const BlockIQ3S*>(w), x, y, rows, cols); return 0;
     case 23u: iq4xs_gemv_ref_f32(static_cast<const BlockIQ4XS*>(w), x, y, rows, cols); return 0;
     default: return -2;
   }
@@ -461,6 +540,9 @@ int launch_quant_gemv_f32(uint32_t ggml_type,
       return launch_q6k_gemv_f32(static_cast<const BlockQ6K*>(d_w), d_x, d_y, rows, cols, stream);
     case 16u:
       return launch_h3_iq2xxs_gemm_f32(static_cast<const BlockIQ2XXS*>(d_w), d_x, d_y, 1u, rows, cols, stream);
+    case 21u:
+      iq3_s_gemv_f32_kernel<<<grid, 128, 0, st>>>(static_cast<const BlockIQ3S*>(d_w), d_x, d_y, rows, cols / 256u);
+      return static_cast<int>(cudaGetLastError());
     case 23u:
       return launch_iq4xs_gemv_f32(static_cast<const BlockIQ4XS*>(d_w), d_x, d_y, rows, cols, stream);
     default:

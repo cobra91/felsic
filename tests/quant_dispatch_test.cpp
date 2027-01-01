@@ -61,7 +61,8 @@ int test_type(uint32_t ggml_type, const char* name, uint32_t rows, uint32_t cols
     for (auto& b : h_w) b = static_cast<uint8_t>(byte_dist(rng));
     // Sanitize FP16 scales/mins inside each block to finite small values.
     const uint32_t blk_n = (ggml_type == 10u || ggml_type == 11u || ggml_type == 12u ||
-                            ggml_type == 13u || ggml_type == 14u || ggml_type == 16u || ggml_type == 23u)
+                            ggml_type == 13u || ggml_type == 14u || ggml_type == 16u ||
+                            ggml_type == 21u || ggml_type == 23u)
                                ? 256u
                                : 32u;
     const uint64_t bsz = rb / (cols / blk_n);
@@ -159,7 +160,7 @@ int main() {
       {2u, "Q4_0"},   {3u, "Q4_1"},   {6u, "Q5_0"},   {7u, "Q5_1"},
       {8u, "Q8_0"},   {9u, "Q8_1"},
       {10u, "Q2_K"},  {11u, "Q3_K"},  {12u, "Q4_K"},  {13u, "Q5_K"},  {14u, "Q6_K"},
-      {16u, "IQ2XXS"},{23u, "IQ4_XS"},
+      {16u, "IQ2XXS"},{21u, "IQ3_S"}, {23u, "IQ4_XS"},
   };
   std::mt19937 rng(2027);
   for (int dev = 0; dev < count; ++dev) {
@@ -176,7 +177,7 @@ int main() {
     std::cerr << "[FAIL] unsupported type guard failed\n";
     return 1;
   }
-  std::cout << "\n[PASS] Unified quant dispatcher (16 formats, nominal + tail-warp) passed on " << count << " GPU(s).\n";
+  std::cout << "\n[PASS] Unified quant dispatcher (17 formats, nominal + tail-warp) passed on " << count << " GPU(s).\n";
   return 0;
 #endif
 }
