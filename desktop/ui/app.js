@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only WITH Kernel-Linking-Exception
 // See LICENSE and NOTICE in the repository root.
 
-const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : 'http://127.0.0.1:8090';
+const _isTauriOrigin =
+  location.hostname === 'tauri.localhost' ||
+  location.hostname.endsWith('.tauri.localhost') ||
+  location.protocol === 'tauri:' ||
+  location.protocol === 'asset:';
+const API_BASE = (!_isTauriOrigin && (location.protocol === 'http:' || location.protocol === 'https:'))
+  ? ''
+  : 'http://127.0.0.1:8090';
 const STORE_KEY = 'felsic_studio_sessions_v1';
 const EXPERT_KEY = 'felsic_studio_expert_v1';
 const TOKEN_KEY = 'felsic_studio_api_token_v1';
@@ -1101,6 +1108,10 @@ async function runChatTurn(session, turnEl, text) {
 async function refreshGpus() {
   try {
     const r = await fetch(API_BASE + '/v1/system/gpus');
+    if (r.status === 401) {
+      document.getElementById('offlineBanner').classList.add('hidden');
+      return;
+    }
     const data = await r.json();
     document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
