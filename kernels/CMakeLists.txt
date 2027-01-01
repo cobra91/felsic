@@ -15,6 +15,7 @@ if(FELSIC_ENABLE_CUDA)
     src/klein9b_double_block.cu
     src/vae_cuda_ops.cu
     src/omni_kquant.cu
+    src/omni_quant_dispatch.cu
     src/h3_ops.cu
   )
 endif()

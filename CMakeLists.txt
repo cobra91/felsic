@@ -145,6 +145,10 @@ target_link_libraries(felsic_h3_video_gen PRIVATE felsic_video felsic_image)
     target_link_libraries(felsic_kquant_bench PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_kquant_parity COMMAND felsic_kquant_bench)
 
+    add_executable(felsic_quant_dispatch_test tests/quant_dispatch_test.cpp)
+    target_link_libraries(felsic_quant_dispatch_test PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_quant_dispatch_parity COMMAND felsic_quant_dispatch_test)
+
     add_executable(felsic_h3_ops_test tests/h3_ops_test.cpp)
     target_link_libraries(felsic_h3_ops_test PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_h3_ops_parity COMMAND felsic_h3_ops_test)
