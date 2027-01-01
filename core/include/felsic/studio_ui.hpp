@@ -1975,12 +1975,16 @@ function highlightGenericCode(src, family) {
       i = j;
       continue;
     }
-    if (family === 'cpp' && ch === '#' && (i === 0 || src[i - 1] === '\n' || /^[ \t]*$/.test(src.slice(src.lastIndexOf('\n', i - 1) + 1, i)))) {
-      let j = i + 1;
-      while (j < n && /[a-zA-Z0-9_]/.test(src[j])) j++;
-      out += tokSpan('tok-kw', src.slice(i, j));
-      i = j;
-      continue;
+    if (family === 'cpp' && ch === '#') {
+      let k = i - 1;
+      while (k >= 0 && (src[k] === ' ' || src[k] === '\t')) k--;
+      if (k < 0 || src[k] === '\n') {
+        let j = i + 1;
+        while (j < n && /[a-zA-Z0-9_]/.test(src[j])) j++;
+        out += tokSpan('tok-kw', src.slice(i, j));
+        i = j;
+        continue;
+      }
     }
     if (slashComment && ch === '/' && next === '/') {
       let j = src.indexOf('\n', i + 2);
@@ -2312,8 +2316,51 @@ function renderLatexMathHtml(rawTex, isDisplay) {
 
         if (cmd === 'begin') {
           const env = (readGroup('{', '}') || '').trim();
+          if (!env) {
+            out += escapeHtml('\\begin');
+            continue;
+          }
+          const beginTok = '\\begin{' + env + '}';
           const endTok = '\\end{' + env + '}';
-          const endIdx = text.indexOf(endTok, p);
+          const isEscapedTok = (idx) => {
+            let bs = 0;
+            for (let q = idx - 1; q >= 0 && text[q] === '\\'; q--) bs++;
+            return (bs & 1) === 1;
+          };
+          const findUnescaped = (tok, from) => {
+            let pos = from;
+            while (pos < len) {
+              if (checkLimit()) return -1;
+              const hit = text.indexOf(tok, pos);
+              if (hit === -1) return -1;
+              if (!isEscapedTok(hit)) return hit;
+              pos = hit + 1;
+            }
+            return -1;
+          };
+          let endIdx = -1;
+          let envDepth = 1;
+          let scan = p;
+          let nextBegin = findUnescaped(beginTok, scan);
+          let nextEnd = findUnescaped(endTok, scan);
+          while (scan < len && nextEnd !== -1) {
+            if (checkLimit()) break;
+            if (nextBegin !== -1 && nextBegin < nextEnd) {
+              envDepth++;
+              scan = nextBegin + beginTok.length;
+              nextBegin = findUnescaped(beginTok, scan);
+              if (nextEnd < scan) nextEnd = findUnescaped(endTok, scan);
+            } else {
+              envDepth--;
+              if (envDepth === 0) {
+                endIdx = nextEnd;
+                break;
+              }
+              scan = nextEnd + endTok.length;
+              nextEnd = findUnescaped(endTok, scan);
+              if (nextBegin !== -1 && nextBegin < scan) nextBegin = findUnescaped(beginTok, scan);
+            }
+          }
           const body = endIdx === -1 ? text.slice(p) : text.slice(p, endIdx);
           p = endIdx === -1 ? len : endIdx + endTok.length;
           const rows = splitTopLevel(body.trim(), '\\\\');
@@ -2754,6 +2801,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         continue;
       }
       const mathLines = [];
+      let trailingAfter = '';
       if (rest.trim()) mathLines.push(rest);
       i++;
       while (i < total) {
@@ -2762,6 +2810,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         if (endIdx !== -1) {
           const before = cur.slice(0, endIdx).trim();
           if (before) mathLines.push(before);
+          trailingAfter = cur.slice(endIdx + 2).trim();
           i++;
           break;
         }
@@ -2769,6 +2818,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         i++;
       }
       blocks.push('<div class="math-block">' + renderLatexMathHtml(mathLines.join('\n'), true) + '</div>');
+      if (trailingAfter) blocks.push('<p class="md-p">' + renderInlineMarkdown(trailingAfter) + '</p>');
       continue;
     }
 
@@ -2782,6 +2832,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         continue;
       }
       const mathLines = [];
+      let trailingAfter = '';
       if (rest.trim()) mathLines.push(rest);
       i++;
       while (i < total) {
@@ -2790,6 +2841,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         if (endIdx !== -1) {
           const before = cur.slice(0, endIdx).trim();
           if (before) mathLines.push(before);
+          trailingAfter = cur.slice(endIdx + 2).trim();
           i++;
           break;
         }
@@ -2797,6 +2849,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         i++;
       }
       blocks.push('<div class="math-block">' + renderLatexMathHtml(mathLines.join('\n'), true) + '</div>');
+      if (trailingAfter) blocks.push('<p class="md-p">' + renderInlineMarkdown(trailingAfter) + '</p>');
       continue;
     }
 
@@ -3575,6 +3628,7 @@ async function runChatTurn(session, turnEl, text) {
     if (r.ok && ctype.includes('text/event-stream') && r.body && r.body.getReader) {
       b.style.color = '';
       b.textContent = '';
+      b.dataset.rawText = '';
       const reader = r.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let buf = '';
@@ -3594,9 +3648,7 @@ async function runChatTurn(session, turnEl, text) {
           }
           const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
           if (delta && typeof delta.content === 'string' && delta.content) {
-            fullReply += delta.content;
-            b.textContent = fullReply;
-            if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+            fullReply = appendBotBubbleChunk(b, delta.content);
           }
         } catch (e) {}
       };
@@ -3610,18 +3662,23 @@ async function runChatTurn(session, turnEl, text) {
       }
       if (buf.trim()) processSseLine(buf);
       if (streamErr && !fullReply) {
+        cancelBotBubbleRender(b);
+        delete b.dataset.rawText;
         record.error = streamErr;
         b.className = 'bubble-err';
         b.textContent = streamErr;
       } else if (!fullReply) {
+        cancelBotBubbleRender(b);
+        delete b.dataset.rawText;
         record.error = 'Empty streaming response.';
         b.className = 'bubble-err';
         b.textContent = record.error;
       } else {
         record.reply = fullReply;
+        flushBotBubbleRender(b);
       }
       saveSessions();
-      if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+      if (streamEl && b.isConnected) streamEl.scrollTop = streamEl.scrollHeight;
       return;
     }
     const txt = await r.text();
