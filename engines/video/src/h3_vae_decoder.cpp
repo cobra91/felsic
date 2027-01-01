@@ -305,20 +305,17 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
   };
 
   const float sdpa_scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
-  DevBuf d_q, d_k, d_v, d_ff1, d_ff_act, d_gate, d_up;
+  DevBuf d_q, d_k, d_v, d_ff1, d_ff_act, d_coords, d_inv_freq;
   if (!d_q.alloc(static_cast<size_t>(seq_len) * dim * sizeof(float), error) ||
       !d_k.alloc(static_cast<size_t>(seq_len) * dim * sizeof(float), error) ||
-      !d_v.alloc(static_cast<size_t>(seq_len) * dim * sizeof(float), error)) {
+      !d_v.alloc(static_cast<size_t>(seq_len) * dim * sizeof(float), error) ||
+      !d_coords.upload(coords.data(), coords.size() * sizeof(float), error) ||
+      !d_inv_freq.upload(inv_freq.data(), inv_freq.size() * sizeof(float), error)) {
     return false;
   }
 
   const auto& blocks = loader_.blocks();
   std::vector<uint16_t> w_buf;
-  std::vector<float> qkv_host(static_cast<size_t>(seq_len) * dim * 3u);
-  std::vector<float> q_host(static_cast<size_t>(seq_len) * dim);
-  std::vector<float> k_host(static_cast<size_t>(seq_len) * dim);
-  std::vector<float> v_host(static_cast<size_t>(seq_len) * dim);
-  std::vector<float> ff1_h, gate_h, up_h;
   uint32_t alloc_ff_double = 0;
 
   for (size_t bi = 0; bi < blocks.size(); ++bi) {
@@ -331,14 +328,9 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     const uint32_t ff_mid = ff_double / 2u;
     if (ff_double > alloc_ff_double) {
       if (!d_ff1.alloc(static_cast<size_t>(seq_len) * ff_double * sizeof(float), error) ||
-          !d_ff_act.alloc(static_cast<size_t>(seq_len) * ff_mid * sizeof(float), error) ||
-          !d_gate.alloc(static_cast<size_t>(seq_len) * ff_mid * sizeof(float), error) ||
-          !d_up.alloc(static_cast<size_t>(seq_len) * ff_mid * sizeof(float), error)) {
+          !d_ff_act.alloc(static_cast<size_t>(seq_len) * ff_mid * sizeof(float), error)) {
         return false;
       }
-      ff1_h.resize(static_cast<size_t>(seq_len) * ff_double);
-      gate_h.resize(static_cast<size_t>(seq_len) * ff_mid);
-      up_h.resize(static_cast<size_t>(seq_len) * ff_mid);
       alloc_ff_double = ff_double;
     }
 
@@ -364,31 +356,9 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
 
     if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), pn1, d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
         kernels::launch_h3_f16_gemm_f32(pqw, pqb, d_norm.as<float>(), d_qkv.as<float>(), seq_len, dim * 3u, dim) != 0 ||
-        cudaMemcpy(qkv_host.data(), d_qkv.ptr, qkv_host.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
-      error = "h3_vae_block_qkv_failed:" + std::to_string(bi);
-      return false;
-    }
-    // Exact ViT3DDecoder spec (minimax_vae.py:320-321):
-    // qkv is [seq_len, heads, 3 * dim_head] -> per-head Q, K, V chunks.
-    for (uint32_t t = 0; t < seq_len; ++t) {
-      const float* row = qkv_host.data() + static_cast<size_t>(t) * dim * 3u;
-      for (uint32_t h = 0; h < heads; ++h) {
-        const float* hsrc = row + static_cast<size_t>(h) * (3u * kHeadDim);
-        const size_t hdst = static_cast<size_t>(t) * dim + static_cast<size_t>(h) * kHeadDim;
-        std::memcpy(q_host.data() + hdst, hsrc, kHeadDim * sizeof(float));
-        std::memcpy(k_host.data() + hdst, hsrc + kHeadDim, kHeadDim * sizeof(float));
-        std::memcpy(v_host.data() + hdst, hsrc + 2u * kHeadDim, kHeadDim * sizeof(float));
-      }
-    }
-    // Parameter-free per-head QK-RMSNorm followed by partial split-half ND RoPE.
-    rmsnorm_no_affine(q_host.data(), seq_len * heads, kHeadDim, kEps);
-    rmsnorm_no_affine(k_host.data(), seq_len * heads, kHeadDim, kEps);
-    apply_vae_rope_split_half(q_host);
-    apply_vae_rope_split_half(k_host);
-
-    if (cudaMemcpy(d_q.ptr, q_host.data(), q_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
-        cudaMemcpy(d_k.ptr, k_host.data(), k_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
-        cudaMemcpy(d_v.ptr, v_host.data(), v_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
+        kernels::launch_h3_vae_qkv_rope_f32(d_qkv.as<float>(), d_coords.as<float>(), d_inv_freq.as<float>(),
+                                            d_q.as<float>(), d_k.as<float>(), d_v.as<float>(),
+                                            seq_len, heads, n_rope_dims, rope_pairs, pairs_per_axis, kEps) != 0 ||
         kernels::launch_sdpa_noncausal_f32(d_q.as<float>(), d_k.as<float>(), d_v.as<float>(), d_norm.as<float>(),
                                            seq_len, heads, kHeadDim, sdpa_scale) != 0 ||
         kernels::launch_h3_f16_gemm_f32(pow, pob, d_norm.as<float>(), d_attn_out.as<float>(), seq_len, dim, dim) != 0 ||
@@ -397,23 +367,9 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
       return false;
     }
 
-    const size_t ff1_bytes = static_cast<size_t>(seq_len) * ff_double * sizeof(float);
-    const size_t half_bytes = static_cast<size_t>(seq_len) * ff_mid * sizeof(float);
     if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), pn2, d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
         kernels::launch_h3_f16_gemm_f32(pw1, pb1, d_norm.as<float>(), d_ff1.as<float>(), seq_len, ff_double, dim) != 0 ||
-        cudaMemcpy(ff1_h.data(), d_ff1.ptr, ff1_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-      error = "h3_vae_block_ff1_failed:" + std::to_string(bi);
-      return false;
-    }
-    for (uint32_t t = 0; t < seq_len; ++t) {
-      const float* row = ff1_h.data() + static_cast<size_t>(t) * ff_double;
-      std::memcpy(gate_h.data() + static_cast<size_t>(t) * ff_mid, row, ff_mid * sizeof(float));
-      std::memcpy(up_h.data() + static_cast<size_t>(t) * ff_mid, row + ff_mid, ff_mid * sizeof(float));
-    }
-    if (cudaMemcpy(d_gate.ptr, gate_h.data(), half_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
-        cudaMemcpy(d_up.ptr, up_h.data(), half_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
-        kernels::launch_swiglu_fused_f32(d_gate.as<float>(), d_up.as<float>(), d_ff_act.as<float>(),
-                                         static_cast<uint64_t>(seq_len) * ff_mid) != 0 ||
+        kernels::launch_h3_swiglu_split_f32(d_ff1.as<float>(), d_ff_act.as<float>(), seq_len, ff_mid) != 0 ||
         kernels::launch_h3_f16_gemm_f32(pw2, pb2, d_ff_act.as<float>(), d_attn_out.as<float>(), seq_len, dim, ff_mid) != 0 ||
         kernels::launch_h3_residual_scale_add_f16_f32(d_x.as<float>(), d_attn_out.as<float>(), ps2, d_x.as<float>(), seq_len, dim) != 0) {
       error = "h3_vae_block_ff2_failed:" + std::to_string(bi);

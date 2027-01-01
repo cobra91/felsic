@@ -11,16 +11,55 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
 namespace felsic::video {
 
 namespace {
+
+template <typename Fn>
+void parallel_for_u32(uint32_t count, Fn&& fn) {
+  const uint32_t hw = std::max(1u, std::min<uint32_t>(16u, std::thread::hardware_concurrency()));
+  if (count <= 2u || hw <= 1u) {
+    for (uint32_t i = 0; i < count; ++i) fn(i);
+    return;
+  }
+  const uint32_t nth = std::min(hw, count);
+  std::vector<std::thread> workers;
+  workers.reserve(nth);
+  std::mutex err_mu;
+  std::exception_ptr first_err;
+  auto join_all = [&]() {
+    for (auto& w : workers) {
+      if (w.joinable()) w.join();
+    }
+  };
+  try {
+    for (uint32_t tid = 0; tid < nth; ++tid) {
+      workers.emplace_back([tid, nth, count, &fn, &err_mu, &first_err]() {
+        try {
+          for (uint32_t i = tid; i < count; i += nth) fn(i);
+        } catch (...) {
+          std::lock_guard<std::mutex> lk(err_mu);
+          if (!first_err) first_err = std::current_exception();
+        }
+      });
+    }
+  } catch (...) {
+    join_all();
+    throw;
+  }
+  join_all();
+  if (first_err) std::rethrow_exception(first_err);
+}
 
 void write_u16_le(std::ofstream& f, uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); }
 void write_u32_le(std::ofstream& f, uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); }
@@ -69,7 +108,7 @@ std::vector<float> conv1d_f32(const std::vector<float>& x, uint32_t C_in, uint32
                               const std::vector<float>& w, const std::vector<float>* b,
                               uint32_t C_out, uint32_t K, uint32_t dilation, uint32_t pad) {
   std::vector<float> y(static_cast<size_t>(C_out) * T, 0.0f);
-  for (uint32_t oc = 0; oc < C_out; ++oc) {
+  parallel_for_u32(C_out, [&](uint32_t oc) {
     const float bias = b ? (*b)[oc] : 0.0f;
     float* yo = y.data() + static_cast<size_t>(oc) * T;
     for (uint32_t t = 0; t < T; ++t) yo[t] = bias;
@@ -85,7 +124,7 @@ std::vector<float> conv1d_f32(const std::vector<float>& x, uint32_t C_in, uint32
         }
       }
     }
-  }
+  });
   return y;
 }
 
@@ -96,17 +135,12 @@ std::vector<float> conv_transpose1d_f32(const std::vector<float>& x, uint32_t C_
                                         uint32_t& out_T) {
   out_T = (T_in - 1u) * stride + K - 2u * pad;
   std::vector<float> y(static_cast<size_t>(C_out) * out_T, 0.0f);
-  if (b) {
-    for (uint32_t oc = 0; oc < C_out; ++oc) {
-      float* yo = y.data() + static_cast<size_t>(oc) * out_T;
-      std::fill(yo, yo + out_T, (*b)[oc]);
-    }
-  }
-  for (uint32_t ic = 0; ic < C_in; ++ic) {
-    const float* xi = x.data() + static_cast<size_t>(ic) * T_in;
-    for (uint32_t oc = 0; oc < C_out; ++oc) {
+  parallel_for_u32(C_out, [&](uint32_t oc) {
+    float* yo = y.data() + static_cast<size_t>(oc) * out_T;
+    if (b) std::fill(yo, yo + out_T, (*b)[oc]);
+    for (uint32_t ic = 0; ic < C_in; ++ic) {
+      const float* xi = x.data() + static_cast<size_t>(ic) * T_in;
       const float* wi = w.data() + (static_cast<size_t>(ic) * C_out + oc) * K;
-      float* yo = y.data() + static_cast<size_t>(oc) * out_T;
       for (uint32_t t = 0; t < T_in; ++t) {
         const float xv = xi[t];
         const int64_t base = static_cast<int64_t>(t) * stride - static_cast<int64_t>(pad);
@@ -118,7 +152,7 @@ std::vector<float> conv_transpose1d_f32(const std::vector<float>& x, uint32_t C_
         }
       }
     }
-  }
+  });
   return y;
 }
 
@@ -138,13 +172,12 @@ std::vector<float> activation1d_snakebeta(const std::vector<float>& x, uint32_t 
   const uint32_t T_up = T_up_full - kPadL - kPadR; // == 2 * T
 
   std::vector<float> y(static_cast<size_t>(C) * T, 0.0f);
-  std::vector<float> up_row(T_up, 0.0f);
-  for (uint32_t c = 0; c < C; ++c) {
+  parallel_for_u32(C, [&](uint32_t c) {
+    std::vector<float> up_row(T_up, 0.0f);
     const float* xc = x.data() + static_cast<size_t>(c) * T;
     const float a = std::exp(alpha_log[c]);
     const float inv_b = 1.0f / (std::exp(beta_log[c]) + 1e-9f);
 
-    // Upsample x2 with replicate padding & kaiser-sinc filter.
     for (uint32_t o = 0; o < T_up; ++o) {
       const int64_t full_o = static_cast<int64_t>(o) + kPadL;
       float acc = 0.0f;
@@ -163,7 +196,6 @@ std::vector<float> activation1d_snakebeta(const std::vector<float>& x, uint32_t 
       up_row[o] = v + s * s * inv_b;
     }
 
-    // Downsample x2 (LowPassFilter1d: pad_left=5, pad_right=6, stride=2, k=12).
     float* yc = y.data() + static_cast<size_t>(c) * T;
     for (uint32_t t = 0; t < T; ++t) {
       const int64_t base = static_cast<int64_t>(t) * 2 - 5;
@@ -174,7 +206,7 @@ std::vector<float> activation1d_snakebeta(const std::vector<float>& x, uint32_t 
       }
       yc[t] = acc;
     }
-  }
+  });
   return y;
 }
 

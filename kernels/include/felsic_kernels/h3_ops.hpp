@@ -287,6 +287,22 @@ int launch_h3_swiglu_split_f32(const float* d_fc1,
                                uint32_t tokens,
                                uint32_t mid,
                                void* stream = nullptr) noexcept;
+
+// Fused H3 ViT-VAE interleaved per-head QKV split + parameter-free QK-RMSNorm + split-half ND RoPE.
+// qkv layout: [tokens, heads, 3 * 64]. Requires head_dim == 64.
+int launch_h3_vae_qkv_rope_f32(const float* d_qkv,
+                               const float* d_coords,   // [tokens, n_rope_dims]
+                               const float* d_inv_freq, // [pairs_per_axis]
+                               float* d_q,
+                               float* d_k,
+                               float* d_v,
+                               uint32_t tokens,
+                               uint32_t heads,
+                               uint32_t n_rope_dims,
+                               uint32_t rope_pairs,
+                               uint32_t pairs_per_axis,
+                               float eps = 1e-5f,
+                               void* stream = nullptr) noexcept;
 #endif
 
 } // namespace felsic::kernels
