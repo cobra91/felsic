@@ -78,6 +78,39 @@ int launch_swiglu_fused_f32(const float* d_gate, const float* d_up, float* d_y,
 int launch_sdpa_noncausal_f32(const float* d_q, const float* d_k, const float* d_v, float* d_out,
                               uint32_t seq_len, uint32_t heads, uint32_t head_dim,
                               float scale, void* stream = nullptr) noexcept;
+
+// BF16 weight linear: y [m_tokens, n_rows] = x [m_tokens, k_cols] * W_bf16 [n_rows, k_cols]^T.
+// Uses BF16 WMMA on Ampere+ for m_tokens >= 16, else warp-per-row FP32 accumulation.
+int launch_bf16_gemm_f32(const uint16_t* d_w_bf16, const float* d_x, float* d_y,
+                         uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols,
+                         void* stream = nullptr) noexcept;
+
+// In-place gated residual add: d_dst[t * dim + c] += d_gate[c] * d_src[t * dim + c].
+int launch_gated_residual_add_f32(float* d_dst, const float* d_src, const float* d_gate,
+                                  uint32_t tokens, uint32_t dim, void* stream = nullptr) noexcept;
+
+// Unpack Q, K, V slices from interleaved [tokens, src_stride] -> contiguous [tokens, dim].
+int launch_qkv_unpack_f32(const float* d_src, float* d_q, float* d_k, float* d_v,
+                          uint32_t tokens, uint32_t dim, uint32_t src_stride,
+                          void* stream = nullptr) noexcept;
+
+// Strided SwiGLU: d_out[t*out_stride + out_off + c] = silu(g) * u where g, u come from
+// d_in[t*in_stride + in_off + c] and + mlp_dim.
+int launch_strided_swiglu_f32(const float* d_in, float* d_out,
+                              uint32_t tokens, uint32_t mlp_dim,
+                              uint32_t in_stride, uint32_t in_off,
+                              uint32_t out_stride, uint32_t out_off,
+                              void* stream = nullptr) noexcept;
+
+// Strided 2D row copy: d_dst[t*dst_stride + dst_off + c] = d_src[t*src_stride + src_off + c].
+int launch_strided_copy_2d_f32(const float* d_src, float* d_dst,
+                               uint32_t tokens, uint32_t cols,
+                               uint32_t src_stride, uint32_t src_off,
+                               uint32_t dst_stride, uint32_t dst_off,
+                               void* stream = nullptr) noexcept;
+
+// In-place SiLU activation: d_x[i] = d_x[i] / (1 + exp(-d_x[i])).
+int launch_silu_inplace_f32(float* d_x, uint64_t count, void* stream = nullptr) noexcept;
 #endif
 
 } // namespace felsic::kernels

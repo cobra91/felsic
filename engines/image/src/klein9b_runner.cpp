@@ -11,6 +11,7 @@
 #include <cuda_runtime.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -112,14 +113,18 @@ Klein9BDitRunner::~Klein9BDitRunner() {
 
 void Klein9BDitRunner::release_cache() noexcept {
 #ifdef FELSIC_KERNELS_CUDA
-  if (!q40_dev_cache_.empty()) {
+  if (!q40_dev_cache_.empty() || !bf16_u16_dev_cache_.empty()) {
     (void)cudaSetDevice(gpu_index_);
     for (auto& [_, ptr] : q40_dev_cache_) {
+      if (ptr) cudaFree(ptr);
+    }
+    for (auto& [_, ptr] : bf16_u16_dev_cache_) {
       if (ptr) cudaFree(ptr);
     }
   }
 #endif
   q40_dev_cache_.clear();
+  bf16_u16_dev_cache_.clear();
   q40_host_cache_.clear();
   bf16_cache_.clear();
   bf16_u16_cache_.clear();
@@ -177,6 +182,26 @@ bool Klein9BDitRunner::load(std::string& error) {
         for (uint64_t i = 0; i < ne; ++i) f32[static_cast<size_t>(i)] = bf16_to_f32_scalar(src[i]);
         bf16_cache_[name] = std::move(f32);
       }
+#ifdef FELSIC_KERNELS_CUDA
+      if (cuda_resident_) {
+        void* d_b = nullptr;
+        if (cudaMalloc(&d_b, static_cast<size_t>(bytes)) == cudaSuccess &&
+            cudaMemcpy(d_b, raw.data(), static_cast<size_t>(bytes), cudaMemcpyHostToDevice) == cudaSuccess) {
+          try {
+            bf16_u16_dev_cache_.emplace(name, d_b);
+          } catch (...) {
+            cudaFree(d_b);
+            throw;
+          }
+        } else {
+          if (d_b) cudaFree(d_b);
+          (void)cudaGetLastError();
+          release_cache();
+          error = "cuda_bf16_upload_failed:" + name;
+          return false;
+        }
+      }
+#endif
     } else if (e.ggml_type == 2u) { // Q4_0
       if ((ne % kernels::kQk40) != 0) {
         release_cache();
@@ -321,8 +346,196 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
   const float attn_scale = 1.0f / std::sqrt(static_cast<float>(HD));
 
   // 1. Timestep embedding -> vec [4096]
-  std::vector<float> t_emb, t_mid(H), vec(H);
+  std::vector<float> t_emb;
   timestep_embedding_256(timestep * 1000.0f, t_emb);
+
+  std::vector<float> rope_cos, rope_sin;
+  build_flux2_rope_tabs(txt_len, ph, pw, rope_cos, rope_sin);
+
+#ifdef FELSIC_KERNELS_CUDA
+  // 100% GPU-resident forward pass: 1 H2D upload at start, 0 round-trips inside 32 blocks, 1 D2H download at end.
+  if (cuda_resident_ && cudaSetDevice(gpu_index_) == cudaSuccess) {
+    auto dev_q40 = [&](const std::string& k) -> const kernels::BlockQ4_0* {
+      const auto it = q40_dev_cache_.find(k);
+      return (it != q40_dev_cache_.end()) ? reinterpret_cast<const kernels::BlockQ4_0*>(it->second) : nullptr;
+    };
+    auto dev_bf16 = [&](const std::string& k) -> const uint16_t* {
+      const auto it = bf16_u16_dev_cache_.find(k);
+      return (it != bf16_u16_dev_cache_.end()) ? reinterpret_cast<const uint16_t*>(it->second) : nullptr;
+    };
+    struct DevF32 {
+      float* p = nullptr;
+      DevF32() = default;
+      DevF32(const DevF32&) = delete;
+      DevF32& operator=(const DevF32&) = delete;
+      ~DevF32() { if (p) cudaFree(p); }
+      bool alloc(size_t n) {
+        if (p) { cudaFree(p); p = nullptr; }
+        return cudaMalloc(&p, n * sizeof(float)) == cudaSuccess;
+      }
+      bool upload(const float* src, size_t n) {
+        return alloc(n) && cudaMemcpy(p, src, n * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess;
+      }
+    };
+
+    const uint16_t* w_t_in = dev_bf16("time_in.in_layer.weight");
+    const uint16_t* w_t_out = dev_bf16("time_in.out_layer.weight");
+    const uint16_t* w_m_img = dev_bf16("double_stream_modulation_img.lin.weight");
+    const uint16_t* w_m_txt = dev_bf16("double_stream_modulation_txt.lin.weight");
+    const uint16_t* w_m_sng = dev_bf16("single_stream_modulation.lin.weight");
+    const uint16_t* w_img_in = dev_bf16("img_in.weight");
+    const uint16_t* w_txt_in = dev_bf16("txt_in.weight");
+    const uint16_t* w_f_mod = dev_bf16("final_layer.adaLN_modulation.1.weight");
+    const uint16_t* w_f_lin = dev_bf16("final_layer.linear.weight");
+
+    if (w_t_in && w_t_out && w_m_img && w_m_txt && w_m_sng && w_img_in && w_txt_in && w_f_mod && w_f_lin) {
+      DevF32 d_temb, d_tmid, d_vec, d_mod_img, d_mod_txt, d_mod_sng, d_fmod;
+      DevF32 d_img_in, d_txt_in, d_img, d_txt, d_img_n, d_txt_n, d_x, d_xn;
+      DevF32 d_img_qkv, d_txt_qkv, d_jq, d_jk, d_jv, d_jqr, d_jkr, d_ja;
+      DevF32 d_img_proj, d_txt_proj, d_gu, d_sw, d_lin1, d_concat, d_sout, d_vout;
+      DevF32 d_cos, d_sin;
+
+      const size_t max_gu = static_cast<size_t>(std::max(img_len, txt_len)) * 2u * MLP;
+      const size_t max_sw = static_cast<size_t>(std::max(img_len, txt_len)) * MLP;
+      constexpr uint32_t kLin1Dim = 3u * H + 2u * MLP;
+      constexpr uint32_t kConcatDim = H + MLP;
+      const bool ok_alloc =
+          d_temb.upload(t_emb.data(), t_emb.size()) &&
+          d_tmid.alloc(H) && d_vec.alloc(H) &&
+          d_mod_img.alloc(6u * H) && d_mod_txt.alloc(6u * H) && d_mod_sng.alloc(3u * H) && d_fmod.alloc(2u * H) &&
+          d_img_in.upload(img_patches, static_cast<size_t>(img_len) * Klein9BConfig::kImgInDim) &&
+          d_txt_in.upload(txt_cond, static_cast<size_t>(txt_len) * Klein9BConfig::kTxtInDim) &&
+          d_img.alloc(static_cast<size_t>(img_len) * H) && d_txt.alloc(static_cast<size_t>(txt_len) * H) &&
+          d_img_n.alloc(static_cast<size_t>(img_len) * H) && d_txt_n.alloc(static_cast<size_t>(txt_len) * H) &&
+          d_x.alloc(static_cast<size_t>(S) * H) && d_xn.alloc(static_cast<size_t>(S) * H) &&
+          d_img_qkv.alloc(static_cast<size_t>(img_len) * 3u * H) && d_txt_qkv.alloc(static_cast<size_t>(txt_len) * 3u * H) &&
+          d_jq.alloc(static_cast<size_t>(S) * H) && d_jk.alloc(static_cast<size_t>(S) * H) && d_jv.alloc(static_cast<size_t>(S) * H) &&
+          d_jqr.alloc(static_cast<size_t>(S) * H) && d_jkr.alloc(static_cast<size_t>(S) * H) && d_ja.alloc(static_cast<size_t>(S) * H) &&
+          d_img_proj.alloc(static_cast<size_t>(img_len) * H) && d_txt_proj.alloc(static_cast<size_t>(txt_len) * H) &&
+          d_gu.alloc(max_gu) && d_sw.alloc(max_sw) &&
+          d_lin1.alloc(static_cast<size_t>(S) * kLin1Dim) && d_concat.alloc(static_cast<size_t>(S) * kConcatDim) &&
+          d_sout.alloc(static_cast<size_t>(S) * H) &&
+          d_vout.alloc(static_cast<size_t>(img_len) * Klein9BConfig::kImgInDim) &&
+          d_cos.upload(rope_cos.data(), rope_cos.size()) && d_sin.upload(rope_sin.data(), rope_sin.size());
+
+      if (ok_alloc) {
+        int rc = 0;
+        rc |= kernels::launch_bf16_gemm_f32(w_t_in, d_temb.p, d_tmid.p, 1, H, Klein9BConfig::kTimeInDim);
+        rc |= kernels::launch_silu_inplace_f32(d_tmid.p, H);
+        rc |= kernels::launch_bf16_gemm_f32(w_t_out, d_tmid.p, d_vec.p, 1, H, H);
+        rc |= kernels::launch_silu_inplace_f32(d_vec.p, H);
+        rc |= kernels::launch_bf16_gemm_f32(w_m_img, d_vec.p, d_mod_img.p, 1, 6u * H, H);
+        rc |= kernels::launch_bf16_gemm_f32(w_m_txt, d_vec.p, d_mod_txt.p, 1, 6u * H, H);
+        rc |= kernels::launch_bf16_gemm_f32(w_m_sng, d_vec.p, d_mod_sng.p, 1, 3u * H, H);
+        rc |= kernels::launch_bf16_gemm_f32(w_img_in, d_img_in.p, d_img.p, img_len, H, Klein9BConfig::kImgInDim);
+        rc |= kernels::launch_bf16_gemm_f32(w_txt_in, d_txt_in.p, d_txt.p, txt_len, H, Klein9BConfig::kTxtInDim);
+
+        for (uint32_t bi = 0; bi < n_double && rc == 0; ++bi) {
+          const std::string p = "double_blocks." + std::to_string(bi) + ".";
+          const auto* iqkv = dev_q40(p + "img_attn.qkv.weight");
+          const auto* tqkv = dev_q40(p + "txt_attn.qkv.weight");
+          const auto* tqn = dev_bf16(p + "txt_attn.norm.query_norm.scale");
+          const auto* tkn = dev_bf16(p + "txt_attn.norm.key_norm.scale");
+          const auto* iqn = dev_bf16(p + "img_attn.norm.query_norm.scale");
+          const auto* ikn = dev_bf16(p + "img_attn.norm.key_norm.scale");
+          const auto* tproj = dev_q40(p + "txt_attn.proj.weight");
+          const auto* iproj = dev_q40(p + "img_attn.proj.weight");
+          const auto* tmlp0 = dev_q40(p + "txt_mlp.0.weight");
+          const auto* imlp0 = dev_q40(p + "img_mlp.0.weight");
+          const auto* tmlp2 = dev_q40(p + "txt_mlp.2.weight");
+          const auto* imlp2 = dev_q40(p + "img_mlp.2.weight");
+          if (!iqkv || !tqkv || !tqn || !tkn || !iqn || !ikn || !tproj || !iproj || !tmlp0 || !imlp0 || !tmlp2 || !imlp2) {
+            rc = -1;
+            break;
+          }
+          rc |= kernels::launch_adaln_modulate_f32(d_img.p, d_mod_img.p, d_mod_img.p + H, d_img_n.p, img_len, H);
+          rc |= kernels::launch_adaln_modulate_f32(d_txt.p, d_mod_txt.p, d_mod_txt.p + H, d_txt_n.p, txt_len, H);
+          rc |= kernels::launch_q4_0_gemm_f32(iqkv, d_img_n.p, d_img_qkv.p, img_len, 3u * H, H);
+          rc |= kernels::launch_q4_0_gemm_f32(tqkv, d_txt_n.p, d_txt_qkv.p, txt_len, 3u * H, H);
+          rc |= kernels::launch_qkv_unpack_f32(d_txt_qkv.p, d_jq.p, d_jk.p, d_jv.p, txt_len, H, 3u * H);
+          rc |= kernels::launch_qkv_unpack_f32(d_img_qkv.p,
+                                               d_jq.p + static_cast<size_t>(txt_len) * H,
+                                               d_jk.p + static_cast<size_t>(txt_len) * H,
+                                               d_jv.p + static_cast<size_t>(txt_len) * H,
+                                               img_len, H, 3u * H);
+          rc |= kernels::launch_qk_rmsnorm_bf16scale_f32(d_jq.p, tqn, d_jq.p, txt_len * NH, HD);
+          rc |= kernels::launch_qk_rmsnorm_bf16scale_f32(d_jk.p, tkn, d_jk.p, txt_len * NH, HD);
+          rc |= kernels::launch_qk_rmsnorm_bf16scale_f32(d_jq.p + static_cast<size_t>(txt_len) * H, iqn, d_jq.p + static_cast<size_t>(txt_len) * H, img_len * NH, HD);
+          rc |= kernels::launch_qk_rmsnorm_bf16scale_f32(d_jk.p + static_cast<size_t>(txt_len) * H, ikn, d_jk.p + static_cast<size_t>(txt_len) * H, img_len * NH, HD);
+          rc |= kernels::launch_rope_apply_f32(d_jq.p, d_cos.p, d_sin.p, d_jqr.p, S, NH, HD);
+          rc |= kernels::launch_rope_apply_f32(d_jk.p, d_cos.p, d_sin.p, d_jkr.p, S, NH, HD);
+          rc |= kernels::launch_sdpa_noncausal_f32(d_jqr.p, d_jkr.p, d_jv.p, d_ja.p, S, NH, HD, attn_scale);
+          rc |= kernels::launch_q4_0_gemm_f32(tproj, d_ja.p, d_txt_proj.p, txt_len, H, H);
+          rc |= kernels::launch_q4_0_gemm_f32(iproj, d_ja.p + static_cast<size_t>(txt_len) * H, d_img_proj.p, img_len, H, H);
+          rc |= kernels::launch_gated_residual_add_f32(d_txt.p, d_txt_proj.p, d_mod_txt.p + 2u * H, txt_len, H);
+          rc |= kernels::launch_gated_residual_add_f32(d_img.p, d_img_proj.p, d_mod_img.p + 2u * H, img_len, H);
+
+          rc |= kernels::launch_adaln_modulate_f32(d_txt.p, d_mod_txt.p + 3u * H, d_mod_txt.p + 4u * H, d_txt_n.p, txt_len, H);
+          rc |= kernels::launch_q4_0_gemm_f32(tmlp0, d_txt_n.p, d_gu.p, txt_len, 2u * MLP, H);
+          rc |= kernels::launch_strided_swiglu_f32(d_gu.p, d_sw.p, txt_len, MLP, 2u * MLP, 0, MLP, 0);
+          rc |= kernels::launch_q4_0_gemm_f32(tmlp2, d_sw.p, d_txt_proj.p, txt_len, H, MLP);
+          rc |= kernels::launch_gated_residual_add_f32(d_txt.p, d_txt_proj.p, d_mod_txt.p + 5u * H, txt_len, H);
+
+          rc |= kernels::launch_adaln_modulate_f32(d_img.p, d_mod_img.p + 3u * H, d_mod_img.p + 4u * H, d_img_n.p, img_len, H);
+          rc |= kernels::launch_q4_0_gemm_f32(imlp0, d_img_n.p, d_gu.p, img_len, 2u * MLP, H);
+          rc |= kernels::launch_strided_swiglu_f32(d_gu.p, d_sw.p, img_len, MLP, 2u * MLP, 0, MLP, 0);
+          rc |= kernels::launch_q4_0_gemm_f32(imlp2, d_sw.p, d_img_proj.p, img_len, H, MLP);
+          rc |= kernels::launch_gated_residual_add_f32(d_img.p, d_img_proj.p, d_mod_img.p + 5u * H, img_len, H);
+        }
+
+        if (rc == 0) {
+          if (cudaMemcpyAsync(d_x.p, d_txt.p, static_cast<size_t>(txt_len) * H * sizeof(float), cudaMemcpyDeviceToDevice) != cudaSuccess ||
+              cudaMemcpyAsync(d_x.p + static_cast<size_t>(txt_len) * H, d_img.p, static_cast<size_t>(img_len) * H * sizeof(float), cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            rc = -1;
+          }
+        }
+
+        for (uint32_t bi = 0; bi < n_single && rc == 0; ++bi) {
+          const std::string p = "single_blocks." + std::to_string(bi) + ".";
+          const auto* l1 = dev_q40(p + "linear1.weight");
+          const auto* l2 = dev_q40(p + "linear2.weight");
+          const auto* qn = dev_bf16(p + "norm.query_norm.scale");
+          const auto* kn = dev_bf16(p + "norm.key_norm.scale");
+          if (!l1 || !l2 || !qn || !kn) {
+            rc = -1;
+            break;
+          }
+          rc |= kernels::launch_adaln_modulate_f32(d_x.p, d_mod_sng.p, d_mod_sng.p + H, d_xn.p, S, H);
+          rc |= kernels::launch_q4_0_gemm_f32(l1, d_xn.p, d_lin1.p, S, kLin1Dim, H);
+          rc |= kernels::launch_qkv_unpack_f32(d_lin1.p, d_jq.p, d_jk.p, d_jv.p, S, H, kLin1Dim);
+          rc |= kernels::launch_qk_rmsnorm_bf16scale_f32(d_jq.p, qn, d_jq.p, S * NH, HD);
+          rc |= kernels::launch_qk_rmsnorm_bf16scale_f32(d_jk.p, kn, d_jk.p, S * NH, HD);
+          rc |= kernels::launch_rope_apply_f32(d_jq.p, d_cos.p, d_sin.p, d_jqr.p, S, NH, HD);
+          rc |= kernels::launch_rope_apply_f32(d_jk.p, d_cos.p, d_sin.p, d_jkr.p, S, NH, HD);
+          rc |= kernels::launch_sdpa_noncausal_f32(d_jqr.p, d_jkr.p, d_jv.p, d_ja.p, S, NH, HD, attn_scale);
+          rc |= kernels::launch_strided_copy_2d_f32(d_ja.p, d_concat.p, S, H, H, 0, kConcatDim, 0);
+          rc |= kernels::launch_strided_swiglu_f32(d_lin1.p, d_concat.p, S, MLP, kLin1Dim, 3u * H, kConcatDim, H);
+          rc |= kernels::launch_q4_0_gemm_f32(l2, d_concat.p, d_sout.p, S, H, kConcatDim);
+          rc |= kernels::launch_gated_residual_add_f32(d_x.p, d_sout.p, d_mod_sng.p + 2u * H, S, H);
+        }
+
+        if (rc == 0) {
+          rc |= kernels::launch_bf16_gemm_f32(w_f_mod, d_vec.p, d_fmod.p, 1, 2u * H, H);
+          rc |= kernels::launch_adaln_modulate_f32(d_x.p + static_cast<size_t>(txt_len) * H, d_fmod.p, d_fmod.p + H, d_img_n.p, img_len, H);
+          rc |= kernels::launch_bf16_gemm_f32(w_f_lin, d_img_n.p, d_vout.p, img_len, Klein9BConfig::kImgInDim, H);
+        }
+
+        if (rc == 0) {
+          out_v_pred.resize(static_cast<size_t>(img_len) * Klein9BConfig::kImgInDim);
+          if (cudaMemcpy(out_v_pred.data(), d_vout.p, out_v_pred.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess) {
+            return true;
+          }
+        }
+        error = "klein9b_gpu_resident_step_failed";
+        return false;
+      } else {
+        (void)cudaGetLastError();
+      }
+    }
+  }
+#endif
+
+  std::vector<float> t_mid(H), vec(H);
   if (!run_bf16_linear("time_in.in_layer.weight", t_emb.data(), t_mid.data(), 1, H, Klein9BConfig::kTimeInDim, error)) return false;
   silu_vec(t_mid);
   if (!run_bf16_linear("time_in.out_layer.weight", t_mid.data(), vec.data(), 1, H, H, error)) return false;
@@ -342,9 +555,6 @@ bool Klein9BDitRunner::predict_velocity_f32(const float* img_patches,
       !run_bf16_linear("txt_in.weight", txt_cond, txt.data(), txt_len, H, Klein9BConfig::kTxtInDim, error)) {
     return false;
   }
-
-  std::vector<float> rope_cos, rope_sin;
-  build_flux2_rope_tabs(txt_len, ph, pw, rope_cos, rope_sin);
 
   // Persistent GPU scratch buffers for attention/RoPE/SwiGLU/GEMM when CUDA resident.
 #ifdef FELSIC_KERNELS_CUDA

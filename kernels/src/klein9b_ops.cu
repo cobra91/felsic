@@ -824,4 +824,293 @@ int launch_sdpa_noncausal_f32(const float* d_q, const float* d_k, const float* d
   return static_cast<int>(cudaGetLastError());
 }
 
+// ---- BF16 Weight Linear (GEMV/GEMM) ----
+__global__ void bf16_gemm_scalar_f32_kernel(const uint16_t* __restrict__ w_bf16,
+                                            const float* __restrict__ x,
+                                            float* __restrict__ y,
+                                            uint32_t m_tokens,
+                                            uint32_t n_rows,
+                                            uint32_t k_cols) {
+  const uint32_t warp_in_block = threadIdx.x >> 5;
+  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t row = blockIdx.x * 4u + warp_in_block;
+  const uint32_t tok = blockIdx.y;
+  if (row >= n_rows || tok >= m_tokens) return;
+
+  const uint16_t* w_row = w_bf16 + static_cast<size_t>(row) * k_cols;
+  const float* x_row = x + static_cast<size_t>(tok) * k_cols;
+  float acc = 0.0f;
+  for (uint32_t k = lane; k < k_cols; k += 32u) {
+    acc += bf16_to_f32(w_row[k]) * x_row[k];
+  }
+  acc = warp_reduce_sum(acc);
+  if (lane == 0u) {
+    y[static_cast<size_t>(tok) * n_rows + row] = acc;
+  }
+}
+
+__global__ void bf16_gemm_wmma_f32_kernel(const uint16_t* __restrict__ w_bf16,
+                                          const float* __restrict__ x,
+                                          float* __restrict__ y,
+                                          uint32_t m_tokens,
+                                          uint32_t n_rows,
+                                          uint32_t k_cols) {
+#if __CUDA_ARCH__ >= 800
+  constexpr uint32_t kBM = 64u;
+  constexpr uint32_t kBN = 128u;
+  constexpr uint32_t kBK = 32u;
+  constexpr uint32_t kStride = 40u;
+
+  __shared__ alignas(16) __nv_bfloat16 s_x[kBM][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_w[kBN][kStride];
+
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp_id = tid >> 5;
+  const uint32_t wm = warp_id >> 2;
+  const uint32_t wn = warp_id & 3u;
+  const uint32_t m_base = blockIdx.y * kBM;
+  const uint32_t n_base = blockIdx.x * kBN;
+
+  using namespace nvcuda::wmma;
+  fragment<accumulator, 16, 16, 16, float> c_frag[2][2];
+  #pragma unroll
+  for (int mi = 0; mi < 2; ++mi) {
+    #pragma unroll
+    for (int ni = 0; ni < 2; ++ni) {
+      fill_fragment(c_frag[mi][ni], 0.0f);
+    }
+  }
+
+  const __nv_bfloat16 zero_bf16 = __float2bfloat16(0.0f);
+  for (uint32_t k_base = 0; k_base < k_cols; k_base += kBK) {
+    #pragma unroll
+    for (uint32_t i = 0; i < 8u; ++i) {
+      const uint32_t idx = tid + i * 256u;
+      const uint32_t ml = idx >> 5;
+      const uint32_t kl = idx & 31u;
+      const uint32_t mg = m_base + ml;
+      const uint32_t kg = k_base + kl;
+      s_x[ml][kl] = (mg < m_tokens && kg < k_cols)
+                        ? __float2bfloat16(x[static_cast<size_t>(mg) * k_cols + kg])
+                        : zero_bf16;
+    }
+    #pragma unroll
+    for (uint32_t i = 0; i < 16u; ++i) {
+      const uint32_t idx = tid + i * 256u;
+      const uint32_t nl = idx >> 5;
+      const uint32_t kl = idx & 31u;
+      const uint32_t ng = n_base + nl;
+      const uint32_t kg = k_base + kl;
+      if (ng < n_rows && kg < k_cols) {
+        s_w[nl][kl] = __ushort_as_bfloat16(w_bf16[static_cast<size_t>(ng) * k_cols + kg]);
+      } else {
+        s_w[nl][kl] = zero_bf16;
+      }
+    }
+    __syncthreads();
+
+    #pragma unroll
+    for (uint32_t ks = 0; ks < 2u; ++ks) {
+      const uint32_t k_off = ks * 16u;
+      fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> a_frag[2];
+      fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> b_frag[2];
+      #pragma unroll
+      for (int mi = 0; mi < 2; ++mi) load_matrix_sync(a_frag[mi], &s_x[wm * 32u + mi * 16u][k_off], kStride);
+      #pragma unroll
+      for (int ni = 0; ni < 2; ++ni) load_matrix_sync(b_frag[ni], &s_w[wn * 32u + ni * 16u][k_off], kStride);
+      #pragma unroll
+      for (int mi = 0; mi < 2; ++mi) {
+        #pragma unroll
+        for (int ni = 0; ni < 2; ++ni) {
+          mma_sync(c_frag[mi][ni], a_frag[mi], b_frag[ni], c_frag[mi][ni]);
+        }
+      }
+    }
+    __syncthreads();
+  }
+
+  float* s_out = reinterpret_cast<float*>(s_w);
+  float* my_out = s_out + warp_id * 256u;
+  const uint32_t lane = tid & 31u;
+  #pragma unroll
+  for (int mi = 0; mi < 2; ++mi) {
+    #pragma unroll
+    for (int ni = 0; ni < 2; ++ni) {
+      store_matrix_sync(my_out, c_frag[mi][ni], 16u, mem_row_major);
+      __syncwarp();
+      const uint32_t gm0 = m_base + wm * 32u + mi * 16u;
+      const uint32_t gn0 = n_base + wn * 32u + ni * 16u;
+      #pragma unroll
+      for (uint32_t e = lane; e < 256u; e += 32u) {
+        const uint32_t gm = gm0 + (e >> 4);
+        const uint32_t gn = gn0 + (e & 15u);
+        if (gm < m_tokens && gn < n_rows) {
+          y[static_cast<size_t>(gm) * n_rows + gn] = my_out[e];
+        }
+      }
+      __syncwarp();
+    }
+  }
+#endif
+}
+
+__global__ void gated_residual_add_f32_kernel(float* __restrict__ dst,
+                                              const float* __restrict__ src,
+                                              const float* __restrict__ gate,
+                                              uint64_t total,
+                                              uint32_t dim) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  dst[idx] += gate[idx % dim] * src[idx];
+}
+
+__global__ void qkv_unpack_f32_kernel(const float* __restrict__ src,
+                                      float* __restrict__ q_dst,
+                                      float* __restrict__ k_dst,
+                                      float* __restrict__ v_dst,
+                                      uint64_t total,
+                                      uint32_t dim,
+                                      uint32_t src_stride) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  const uint64_t t = idx / dim;
+  const uint32_t c = static_cast<uint32_t>(idx - t * dim);
+  const float* sr = src + t * src_stride;
+  q_dst[idx] = sr[c];
+  k_dst[idx] = sr[c + dim];
+  v_dst[idx] = sr[c + 2u * dim];
+}
+
+__global__ void strided_swiglu_f32_kernel(const float* __restrict__ in,
+                                          float* __restrict__ out,
+                                          uint64_t total,
+                                          uint32_t mlp_dim,
+                                          uint32_t in_stride,
+                                          uint32_t in_off,
+                                          uint32_t out_stride,
+                                          uint32_t out_off) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  const uint64_t t = idx / mlp_dim;
+  const uint32_t c = static_cast<uint32_t>(idx - t * mlp_dim);
+  const float g = in[t * in_stride + in_off + c];
+  const float u = in[t * in_stride + in_off + mlp_dim + c];
+  out[t * out_stride + out_off + c] = (g / (1.0f + expf(-g))) * u;
+}
+
+__global__ void strided_copy_2d_f32_kernel(const float* __restrict__ src,
+                                           float* __restrict__ dst,
+                                           uint64_t total,
+                                           uint32_t cols,
+                                           uint32_t src_stride,
+                                           uint32_t src_off,
+                                           uint32_t dst_stride,
+                                           uint32_t dst_off) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  const uint64_t t = idx / cols;
+  const uint32_t c = static_cast<uint32_t>(idx - t * cols);
+  dst[t * dst_stride + dst_off + c] = src[t * src_stride + src_off + c];
+}
+
+__global__ void silu_inplace_f32_kernel(float* x, uint64_t count) {
+  const uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= count) return;
+  const float v = x[idx];
+  x[idx] = v / (1.0f + expf(-v));
+}
+
+int launch_bf16_gemm_f32(const uint16_t* d_w_bf16, const float* d_x, float* d_y,
+                         uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols,
+                         void* stream) noexcept {
+  if (!d_w_bf16 || !d_x || !d_y || m_tokens == 0 || n_rows == 0 || k_cols == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  if (m_tokens >= 16u && m_tokens <= 65535u) {
+    int dev = 0;
+    int major = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+        major >= 8) {
+      const dim3 grid(1u + (n_rows - 1u) / 128u, 1u + (m_tokens - 1u) / 64u);
+      bf16_gemm_wmma_f32_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+          d_w_bf16, d_x, d_y, m_tokens, n_rows, k_cols);
+      return static_cast<int>(cudaGetLastError());
+    }
+  }
+  if (m_tokens > 65535u) return static_cast<int>(cudaErrorInvalidValue);
+  const dim3 grid(1u + (n_rows - 1u) / 4u, m_tokens);
+  bf16_gemm_scalar_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_w_bf16, d_x, d_y, m_tokens, n_rows, k_cols);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_gated_residual_add_f32(float* d_dst, const float* d_src, const float* d_gate,
+                                  uint32_t tokens, uint32_t dim, void* stream) noexcept {
+  if (!d_dst || !d_src || !d_gate || tokens == 0 || dim == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint64_t total = static_cast<uint64_t>(tokens) * dim;
+  const uint32_t blocks = static_cast<uint32_t>((total + 255ULL) / 256ULL);
+  gated_residual_add_f32_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_dst, d_src, d_gate, total, dim);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_qkv_unpack_f32(const float* d_src, float* d_q, float* d_k, float* d_v,
+                          uint32_t tokens, uint32_t dim, uint32_t src_stride,
+                          void* stream) noexcept {
+  if (!d_src || !d_q || !d_k || !d_v || tokens == 0 || dim == 0 ||
+      static_cast<uint64_t>(src_stride) < 3ULL * dim) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint64_t total = static_cast<uint64_t>(tokens) * dim;
+  const uint32_t blocks = static_cast<uint32_t>((total + 255ULL) / 256ULL);
+  qkv_unpack_f32_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_src, d_q, d_k, d_v, total, dim, src_stride);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_strided_swiglu_f32(const float* d_in, float* d_out,
+                              uint32_t tokens, uint32_t mlp_dim,
+                              uint32_t in_stride, uint32_t in_off,
+                              uint32_t out_stride, uint32_t out_off,
+                              void* stream) noexcept {
+  if (!d_in || !d_out || tokens == 0 || mlp_dim == 0 ||
+      static_cast<uint64_t>(in_off) + 2ULL * mlp_dim > in_stride ||
+      static_cast<uint64_t>(out_off) + mlp_dim > out_stride) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint64_t total = static_cast<uint64_t>(tokens) * mlp_dim;
+  const uint32_t blocks = static_cast<uint32_t>((total + 255ULL) / 256ULL);
+  strided_swiglu_f32_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_in, d_out, total, mlp_dim, in_stride, in_off, out_stride, out_off);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_strided_copy_2d_f32(const float* d_src, float* d_dst,
+                               uint32_t tokens, uint32_t cols,
+                               uint32_t src_stride, uint32_t src_off,
+                               uint32_t dst_stride, uint32_t dst_off,
+                               void* stream) noexcept {
+  if (!d_src || !d_dst || tokens == 0 || cols == 0 ||
+      static_cast<uint64_t>(src_off) + cols > src_stride ||
+      static_cast<uint64_t>(dst_off) + cols > dst_stride) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint64_t total = static_cast<uint64_t>(tokens) * cols;
+  const uint32_t blocks = static_cast<uint32_t>((total + 255ULL) / 256ULL);
+  strided_copy_2d_f32_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_src, d_dst, total, cols, src_stride, src_off, dst_stride, dst_off);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_silu_inplace_f32(float* d_x, uint64_t count, void* stream) noexcept {
+  if (!d_x || count == 0) return static_cast<int>(cudaErrorInvalidValue);
+  const uint64_t grid64 = (count - 1ULL) / 256ULL + 1ULL;
+  if (grid64 > 2147483647ULL) return static_cast<int>(cudaErrorInvalidConfiguration);
+  silu_inplace_f32_kernel<<<static_cast<uint32_t>(grid64), 256, 0, static_cast<cudaStream_t>(stream)>>>(d_x, count);
+  return static_cast<int>(cudaGetLastError());
+}
+
 } // namespace felsic::kernels
