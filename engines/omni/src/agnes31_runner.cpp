@@ -159,6 +159,8 @@ struct DevMatrix {
 
 struct HostExperts {
   const uint8_t* base = nullptr;
+  uint64_t total_bytes = 0;
+  bool registered = false;
   uint32_t type = 0;
   uint32_t rows = 0;
   uint32_t cols = 0;
@@ -495,10 +497,21 @@ struct Agnes31Runner::Impl {
     const uint32_t rows = static_cast<uint32_t>(tv->ne1());
     const uint64_t rb = felsic::kernels::quant_row_bytes(tv->ggml_type, cols);
     out.base = tv->data;
+    out.total_bytes = tv->n_bytes;
     out.type = tv->ggml_type;
     out.cols = cols;
     out.rows = rows;
     out.expert_bytes = rb * static_cast<uint64_t>(rows);
+    if (!split_mode && tv->data && tv->n_bytes > 0) {
+      const cudaError_t rerr = cudaHostRegister(
+          const_cast<uint8_t*>(tv->data), tv->n_bytes,
+          cudaHostRegisterReadOnly | cudaHostRegisterMapped);
+      if (rerr == cudaSuccess) {
+        out.registered = true;
+      } else {
+        cudaGetLastError();
+      }
+    }
     return true;
   }
 
@@ -556,10 +569,10 @@ struct Agnes31Runner::Impl {
       d_slot = d_exp_stage[k];
     }
 
-    uint8_t* h_dma = nullptr;
+    const uint8_t* h_dma_src = h_src;
     uint32_t pslot = 0;
     bool use_pin = false;
-    {
+    if (!he.registered) {
       pslot = pin_next;
       pin_next = (pin_next + 1u) % kPinRingSlots;
       if (pin_events[pslot] == nullptr) {
@@ -581,12 +594,12 @@ struct Agnes31Runner::Impl {
       }
       if (h_pin_slot[pslot] && pin_slot_bytes[pslot] >= he.expert_bytes) {
         std::memcpy(h_pin_slot[pslot], h_src, static_cast<size_t>(he.expert_bytes));
-        h_dma = h_pin_slot[pslot];
+        h_dma_src = h_pin_slot[pslot];
         use_pin = true;
       }
     }
 
-    if (cudaMemcpyAsync(d_slot, use_pin ? h_dma : h_src, he.expert_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
+    if (cudaMemcpyAsync(d_slot, h_dma_src, he.expert_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
       if (inserted_in_lru) {
         auto mit = lru_map.find(key);
         if (mit != lru_map.end()) {
