@@ -237,6 +237,56 @@ int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
                            uint32_t n_rows,
                            uint32_t k_cols,
                            void* stream = nullptr) noexcept;
+
+// Fused H3 DiT GPU-resident block helpers (zero D2H/H2D inside the 50-block loop).
+// mod_idx per token: t < aud_start -> 0 (video), use_aud && t < txt_start -> 2 (audio), else 1 (text).
+int launch_h3_rmsnorm_modulate_f32(const float* d_x,
+                                   const float* d_norm_w,
+                                   const float* d_mod, // nullptr -> plain rmsnorm
+                                   float* d_y,
+                                   uint32_t tokens,
+                                   uint32_t dim,
+                                   uint32_t aud_start,
+                                   uint32_t txt_start,
+                                   bool use_aud,
+                                   uint32_t shift_slot,
+                                   uint32_t scale_slot,
+                                   float eps = 1e-5f,
+                                   void* stream = nullptr) noexcept;
+
+int launch_h3_gate_add_f32(float* d_x,
+                           const float* d_delta,
+                           const float* d_mod, // nullptr -> x += delta
+                           uint32_t tokens,
+                           uint32_t dim,
+                           uint32_t aud_start,
+                           uint32_t txt_start,
+                           bool use_aud,
+                           uint32_t gate_slot,
+                           void* stream = nullptr) noexcept;
+
+// Splits qkv [S, 3*heads*head_dim] -> q, k, v [S, heads, head_dim], applies per-head RMSNorm (qn/kn),
+// and optional 3D split-half MM-RoPE (when d_coords != nullptr && d_inv_freq != nullptr).
+int launch_h3_qkv_split_rope_3d_f32(const float* d_qkv,
+                                    const float* d_qn,
+                                    const float* d_kn,
+                                    const float* d_coords,   // [S, 3] or nullptr
+                                    const float* d_inv_freq, // [16] or nullptr
+                                    float* d_q,
+                                    float* d_k,
+                                    float* d_v,
+                                    uint32_t tokens,
+                                    uint32_t heads,
+                                    uint32_t head_dim,
+                                    float eps = 1e-5f,
+                                    void* stream = nullptr) noexcept;
+
+// Fused split SwiGLU: y[t, i] = silu(fc1[t, i]) * fc1[t, mid + i].
+int launch_h3_swiglu_split_f32(const float* d_fc1,
+                               float* d_act,
+                               uint32_t tokens,
+                               uint32_t mid,
+                               void* stream = nullptr) noexcept;
 #endif
 
 } // namespace felsic::kernels

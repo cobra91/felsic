@@ -1204,4 +1204,250 @@ int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
   return static_cast<int>(cudaGetLastError());
 }
 
+namespace {
+
+__device__ __forceinline__ uint32_t h3_seg_mod_idx(uint32_t t, uint32_t aud_start, uint32_t txt_start, bool use_aud) {
+  if (t < aud_start) return 0u;
+  if (use_aud && t < txt_start) return 2u;
+  return 1u;
+}
+
+__global__ void h3_rmsnorm_modulate_kernel(const float* __restrict__ x,
+                                           const float* __restrict__ norm_w,
+                                           const float* __restrict__ mod,
+                                           float* __restrict__ y,
+                                           uint32_t dim,
+                                           uint32_t aud_start,
+                                           uint32_t txt_start,
+                                           uint32_t use_aud,
+                                           uint32_t shift_slot,
+                                           uint32_t scale_slot,
+                                           float eps) {
+  const uint32_t tok = blockIdx.x;
+  const uint32_t tid = threadIdx.x;
+  const float* xr = x + static_cast<size_t>(tok) * dim;
+  float* yr = y + static_cast<size_t>(tok) * dim;
+  float ss = 0.0f;
+  for (uint32_t i = tid; i < dim; i += blockDim.x) {
+    const float v = xr[i];
+    ss += v * v;
+  }
+  #pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) ss += __shfl_down_sync(0xFFFFFFFFu, ss, offset);
+  __shared__ float warp_sums[8];
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  if (lane == 0u) warp_sums[warp] = ss;
+  __syncthreads();
+  if (warp == 0u) {
+    const uint32_t nw = (blockDim.x + 31u) >> 5;
+    float s = (lane < nw) ? warp_sums[lane] : 0.0f;
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) s += __shfl_down_sync(0xFFFFFFFFu, s, offset);
+    if (lane == 0u) warp_sums[0] = rsqrtf(s / static_cast<float>(dim) + eps);
+  }
+  __syncthreads();
+  const float inv = warp_sums[0];
+  if (mod) {
+    const size_t mb = static_cast<size_t>(h3_seg_mod_idx(tok, aud_start, txt_start, use_aud != 0u)) * 6u * dim;
+    const float* sh = mod + mb + static_cast<size_t>(shift_slot) * dim;
+    const float* sc = mod + mb + static_cast<size_t>(scale_slot) * dim;
+    for (uint32_t i = tid; i < dim; i += blockDim.x) {
+      yr[i] = (xr[i] * inv * norm_w[i]) * (1.0f + sc[i]) + sh[i];
+    }
+  } else {
+    for (uint32_t i = tid; i < dim; i += blockDim.x) {
+      yr[i] = xr[i] * inv * norm_w[i];
+    }
+  }
+}
+
+__global__ void h3_gate_add_kernel(float* __restrict__ x,
+                                   const float* __restrict__ delta,
+                                   const float* __restrict__ mod,
+                                   uint32_t dim,
+                                   uint32_t aud_start,
+                                   uint32_t txt_start,
+                                   uint32_t use_aud,
+                                   uint32_t gate_slot) {
+  const uint32_t tok = blockIdx.y;
+  const uint32_t col = blockIdx.x * blockDim.x + threadIdx.x;
+  if (col >= dim) return;
+  const size_t idx = static_cast<size_t>(tok) * dim + col;
+  if (mod) {
+    const size_t mb = static_cast<size_t>(h3_seg_mod_idx(tok, aud_start, txt_start, use_aud != 0u)) * 6u * dim;
+    x[idx] += mod[mb + static_cast<size_t>(gate_slot) * dim + col] * delta[idx];
+  } else {
+    x[idx] += delta[idx];
+  }
+}
+
+// One warp per (token, head); requires head_dim == 128 (4 floats per lane).
+__global__ void h3_qkv_split_rope_3d_kernel(const float* __restrict__ qkv,
+                                            const float* __restrict__ qn,
+                                            const float* __restrict__ kn,
+                                            const float* __restrict__ coords,
+                                            const float* __restrict__ inv_freq,
+                                            float* __restrict__ q_out,
+                                            float* __restrict__ k_out,
+                                            float* __restrict__ v_out,
+                                            uint32_t heads,
+                                            uint32_t head_dim,
+                                            float eps) {
+  const uint32_t tok = blockIdx.y;
+  const uint32_t h = blockIdx.x;
+  const uint32_t lane = threadIdx.x; // 0..31
+  const uint32_t qdim = heads * head_dim;
+  const size_t qkv_base = static_cast<size_t>(tok) * qdim * 3u + static_cast<size_t>(h) * head_dim;
+  const size_t dst_base = (static_cast<size_t>(tok) * heads + h) * head_dim;
+
+  // Load 4 elements per lane for Q, K, V (head_dim == 128).
+  float qv[4], kv[4];
+  float qss = 0.0f, kss = 0.0f;
+  #pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+    const float q0 = qkv[qkv_base + d];
+    const float k0 = qkv[qkv_base + qdim + d];
+    qv[i] = q0;
+    kv[i] = k0;
+    qss += q0 * q0;
+    kss += k0 * k0;
+    v_out[dst_base + d] = qkv[qkv_base + 2u * qdim + d];
+  }
+  #pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    qss += __shfl_down_sync(0xFFFFFFFFu, qss, offset);
+    kss += __shfl_down_sync(0xFFFFFFFFu, kss, offset);
+  }
+  const float qinv = __shfl_sync(0xFFFFFFFFu, rsqrtf(qss / 128.0f + eps), 0);
+  const float kinv = __shfl_sync(0xFFFFFFFFu, rsqrtf(kss / 128.0f + eps), 0);
+  #pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+    qv[i] = qv[i] * qinv * qn[d];
+    kv[i] = kv[i] * kinv * kn[d];
+  }
+  // Write normalized Q/K to shared memory for split-half 3D MM-RoPE (kHalf = 48 -> dims 0..95).
+  __shared__ float sq[128];
+  __shared__ float sk[128];
+  #pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+    sq[d] = qv[i];
+    sk[d] = kv[i];
+  }
+  __syncwarp();
+  if (coords && inv_freq) {
+    const float ct = coords[static_cast<size_t>(tok) * 3u + 0u];
+    const float ch = coords[static_cast<size_t>(tok) * 3u + 1u];
+    const float cw = coords[static_cast<size_t>(tok) * 3u + 2u];
+    for (uint32_t p = lane; p < 48u; p += 32u) {
+      const uint32_t axis = p / 16u;
+      const uint32_t k = p % 16u;
+      const float pos_a = (axis == 0u) ? ct : ((axis == 1u) ? ch : cw);
+      const float ang = pos_a * inv_freq[k];
+      const float c = cosf(ang);
+      const float s = sinf(ang);
+      const float q0 = sq[p], q1 = sq[p + 48u];
+      sq[p] = q0 * c - q1 * s;
+      sq[p + 48u] = q0 * s + q1 * c;
+      const float k0 = sk[p], k1 = sk[p + 48u];
+      sk[p] = k0 * c - k1 * s;
+      sk[p + 48u] = k0 * s + k1 * c;
+    }
+    __syncwarp();
+  }
+  #pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t d = lane + static_cast<uint32_t>(i) * 32u;
+    q_out[dst_base + d] = sq[d];
+    k_out[dst_base + d] = sk[d];
+  }
+}
+
+__global__ void h3_swiglu_split_kernel(const float* __restrict__ fc1,
+                                       float* __restrict__ act,
+                                       uint32_t mid) {
+  const uint32_t tok = blockIdx.y;
+  const uint32_t col = blockIdx.x * blockDim.x + threadIdx.x;
+  if (col >= mid) return;
+  const float* row = fc1 + static_cast<size_t>(tok) * (mid * 2u);
+  const float g = row[col];
+  const float silu = g / (1.0f + __expf(-g));
+  act[static_cast<size_t>(tok) * mid + col] = silu * row[mid + col];
+}
+
+} // namespace
+
+int launch_h3_rmsnorm_modulate_f32(const float* d_x,
+                                   const float* d_norm_w,
+                                   const float* d_mod,
+                                   float* d_y,
+                                   uint32_t tokens,
+                                   uint32_t dim,
+                                   uint32_t aud_start,
+                                   uint32_t txt_start,
+                                   bool use_aud,
+                                   uint32_t shift_slot,
+                                   uint32_t scale_slot,
+                                   float eps,
+                                   void* stream) noexcept {
+  if (!d_x || !d_norm_w || !d_y || tokens == 0u || dim == 0u ||
+      (d_mod && (shift_slot >= 6u || scale_slot >= 6u))) return -1;
+  h3_rmsnorm_modulate_kernel<<<tokens, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_norm_w, d_mod, d_y, dim, aud_start, txt_start, use_aud ? 1u : 0u, shift_slot, scale_slot, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_gate_add_f32(float* d_x,
+                           const float* d_delta,
+                           const float* d_mod,
+                           uint32_t tokens,
+                           uint32_t dim,
+                           uint32_t aud_start,
+                           uint32_t txt_start,
+                           bool use_aud,
+                           uint32_t gate_slot,
+                           void* stream) noexcept {
+  if (!d_x || !d_delta || tokens == 0u || dim == 0u || tokens > 65535u ||
+      (d_mod && gate_slot >= 6u)) return -1;
+  const dim3 grid((dim + 255u) / 256u, tokens, 1u);
+  h3_gate_add_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_x, d_delta, d_mod, dim, aud_start, txt_start, use_aud ? 1u : 0u, gate_slot);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_qkv_split_rope_3d_f32(const float* d_qkv,
+                                    const float* d_qn,
+                                    const float* d_kn,
+                                    const float* d_coords,
+                                    const float* d_inv_freq,
+                                    float* d_q,
+                                    float* d_k,
+                                    float* d_v,
+                                    uint32_t tokens,
+                                    uint32_t heads,
+                                    uint32_t head_dim,
+                                    float eps,
+                                    void* stream) noexcept {
+  if (!d_qkv || !d_qn || !d_kn || !d_q || !d_k || !d_v ||
+      tokens == 0u || heads == 0u || head_dim != 128u || tokens > 65535u) return -1;
+  const dim3 grid(heads, tokens, 1u);
+  h3_qkv_split_rope_3d_kernel<<<grid, 32u, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_qkv, d_qn, d_kn, d_coords, d_inv_freq, d_q, d_k, d_v, heads, head_dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_h3_swiglu_split_f32(const float* d_fc1,
+                               float* d_act,
+                               uint32_t tokens,
+                               uint32_t mid,
+                               void* stream) noexcept {
+  if (!d_fc1 || !d_act || tokens == 0u || mid == 0u || tokens > 65535u) return -1;
+  const dim3 grid((mid + 255u) / 256u, tokens, 1u);
+  h3_swiglu_split_kernel<<<grid, 256u, 0, static_cast<cudaStream_t>(stream)>>>(d_fc1, d_act, mid);
+  return static_cast<int>(cudaGetLastError());
+}
+
 } // namespace felsic::kernels

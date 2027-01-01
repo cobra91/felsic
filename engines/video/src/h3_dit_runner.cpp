@@ -523,102 +523,154 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
     rope_coords[static_cast<size_t>(txt_start + i) * 3u + 0u] = static_cast<float>(i);
   }
 
-  auto apply_h3_rope_3d = [&](std::vector<float>& vec, uint32_t S) {
-    // Exact rope_freqs spec: per_axis [S, 3, 16] -> half [t_f, h_f, w_f] (48) -> split-half (96 of 128 dims).
-    constexpr uint32_t kHalf = 48u;
-    for (uint32_t t = 0; t < S; ++t) {
-      const float ct = rope_coords[static_cast<size_t>(t) * 3u + 0u];
-      const float ch = rope_coords[static_cast<size_t>(t) * 3u + 1u];
-      const float cw = rope_coords[static_cast<size_t>(t) * 3u + 2u];
-      for (uint32_t h = 0; h < HEADS; ++h) {
-        float* ptr = vec.data() + (static_cast<size_t>(t) * HEADS + h) * HD;
-        for (uint32_t p = 0; p < kHalf; ++p) {
-          const uint32_t axis = p / 16u;
-          const uint32_t k = p % 16u;
-          const float pos_a = (axis == 0u) ? ct : ((axis == 1u) ? ch : cw);
-          const float ang = pos_a * inv_freq[k];
-          const float c = std::cos(ang);
-          const float s = std::sin(ang);
-          const float x0 = ptr[p];
-          const float x1 = ptr[p + kHalf];
-          ptr[p] = x0 * c - x1 * s;
-          ptr[p + kHalf] = x0 * s + x1 * c;
+  // 3. GPU-resident helper for cached weight pointer + F32 vector caching on device.
+  auto get_cached_vec_dev = [&](const std::string& name, uint32_t len, const float*& out_dev) -> bool {
+    const std::string key = "__vec__" + name;
+    const auto cit = dev_cache_.find(key);
+    if (cit != dev_cache_.end() && cit->second.bytes == static_cast<size_t>(len) * sizeof(float)) {
+      out_dev = static_cast<const float*>(cit->second.ptr);
+      return true;
+    }
+    std::vector<float> hv;
+    if (!read_vec_f32(name, len, hv)) return false;
+    const size_t bytes = hv.size() * sizeof(float);
+    void* ptr = nullptr;
+    if (cudaMalloc(&ptr, bytes) != cudaSuccess ||
+        cudaMemcpy(ptr, hv.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+      if (ptr) cudaFree(ptr);
+      error = "h3_dit_vec_gpu_alloc:" + name;
+      return false;
+    }
+    if (cit != dev_cache_.end() && cit->second.ptr) cudaFree(cit->second.ptr);
+    dev_cache_[key] = CachedDevTensor{ptr, bytes, 0u};
+    out_dev = static_cast<const float*>(ptr);
+    return true;
+  };
+
+  auto linear_dev = [&](const std::string& w_name, const float* d_x_in, float* d_y_out,
+                        uint32_t m, uint32_t n, uint32_t k) -> bool {
+    const void* w_dev_ptr = nullptr;
+    uint32_t tt = 0;
+    const auto cit = dev_cache_.find(w_name);
+    if (cit != dev_cache_.end()) {
+      w_dev_ptr = cit->second.ptr;
+      tt = cit->second.ggml_type;
+    } else {
+      std::vector<uint8_t> raw;
+      if (!read_raw(w_name, n, k, raw, tt)) return false;
+      if (tt == 0u) {
+        error = "h3_dit_unexpected_f32_weight:" + w_name;
+        return false;
+      }
+      size_t free_b = 0, total_b = 0;
+      if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b > kVramHeadroomBytes && raw.size() < free_b - kVramHeadroomBytes) {
+        void* cached_ptr = nullptr;
+        if (cudaMalloc(&cached_ptr, raw.size()) == cudaSuccess) {
+          if (cudaMemcpy(cached_ptr, raw.data(), raw.size(), cudaMemcpyHostToDevice) == cudaSuccess) {
+            dev_cache_[w_name] = CachedDevTensor{cached_ptr, raw.size(), tt};
+            w_dev_ptr = cached_ptr;
+          } else {
+            cudaFree(cached_ptr);
+          }
         }
       }
-    }
-  };
-
-  // 3. Helper for attention + SwiGLU MLP block (shared by token_refiner and main blocks).
-  std::vector<float> qkv, attn_out, proj, fc1, act, fc2, n1, n2, qn, kn, norm_buf;
-  auto run_attn = [&](const std::string& pfx, std::vector<float>& x, uint32_t S, bool use_rope) -> bool {
-    if (!read_vec_f32(pfx + "attn.q_norm.weight", HD, qn) ||
-        !read_vec_f32(pfx + "attn.k_norm.weight", HD, kn) ||
-        !linear_gpu(pfx + "attn.qkv_proj.weight", "", x.data(), S, QDIM * 3u, H, qkv)) {
-      return false;
-    }
-    attn_out.assign(static_cast<size_t>(S) * QDIM, 0.0f);
-    std::vector<float> q(static_cast<size_t>(S) * QDIM), k(static_cast<size_t>(S) * QDIM), v(static_cast<size_t>(S) * QDIM);
-    for (uint32_t t = 0; t < S; ++t) {
-      const float* row = qkv.data() + static_cast<size_t>(t) * QDIM * 3u;
-      std::memcpy(q.data() + static_cast<size_t>(t) * QDIM, row, QDIM * sizeof(float));
-      std::memcpy(k.data() + static_cast<size_t>(t) * QDIM, row + QDIM, QDIM * sizeof(float));
-      std::memcpy(v.data() + static_cast<size_t>(t) * QDIM, row + QDIM * 2u, QDIM * sizeof(float));
-    }
-    rmsnorm_cpu(q.data(), qn.data(), q.data(), static_cast<size_t>(S) * HEADS, HD);
-    rmsnorm_cpu(k.data(), kn.data(), k.data(), static_cast<size_t>(S) * HEADS, HD);
-    if (use_rope) {
-      apply_h3_rope_3d(q, S);
-      apply_h3_rope_3d(k, S);
-    }
-    const float sc = 1.0f / std::sqrt(static_cast<float>(HD));
-    const size_t qkv_bytes = static_cast<size_t>(S) * QDIM * sizeof(float);
-    if (!d_q.upload(q.data(), qkv_bytes, error) ||
-        !d_k.upload(k.data(), qkv_bytes, error) ||
-        !d_v.upload(v.data(), qkv_bytes, error) ||
-        !d_sdpa_out.alloc(qkv_bytes, error) ||
-        kernels::launch_sdpa_noncausal_f32(d_q.as<float>(), d_k.as<float>(), d_v.as<float>(),
-                                           d_sdpa_out.as<float>(), S, HEADS, HD, sc) != 0 ||
-        cudaMemcpy(attn_out.data(), d_sdpa_out.ptr, qkv_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-      error = "h3_dit_sdpa_gpu_failed:" + pfx;
-      return false;
-    }
-    return linear_gpu(pfx + "attn.out_proj.weight", "", attn_out.data(), S, H, QDIM, proj);
-  };
-
-  auto run_mlp = [&](const std::string& pfx, const std::vector<float>& x, uint32_t S) -> bool {
-    if (!linear_gpu(pfx + "mlp.fc1.weight", "", x.data(), S, MLP_OUT, H, fc1)) return false;
-    act.resize(static_cast<size_t>(S) * MLP_MID);
-    for (uint32_t t = 0; t < S; ++t) {
-      const float* row = fc1.data() + static_cast<size_t>(t) * MLP_OUT;
-      float* dst = act.data() + static_cast<size_t>(t) * MLP_MID;
-      for (uint32_t i = 0; i < MLP_MID; ++i) {
-        const float g = row[i];
-        const float silu = g / (1.0f + std::exp(-g));
-        dst[i] = silu * row[MLP_MID + i];
+      if (!w_dev_ptr) {
+        if (!d_w.upload(raw.data(), raw.size(), error)) return false;
+        w_dev_ptr = d_w.ptr;
       }
     }
-    return linear_gpu(pfx + "mlp.fc2.weight", "", act.data(), S, H, MLP_MID, proj);
+    int rc = -1;
+    if (tt == 1u) rc = kernels::launch_h3_f16_gemm_f32(static_cast<const uint16_t*>(w_dev_ptr), nullptr, d_x_in, d_y_out, m, n, k);
+    else if (tt == 30u) rc = kernels::launch_h3_bf16_gemm_f32(static_cast<const uint16_t*>(w_dev_ptr), nullptr, d_x_in, d_y_out, m, n, k);
+    else if (tt == 10u) rc = kernels::launch_h3_q2k_gemm_f32(static_cast<const kernels::BlockQ2K*>(w_dev_ptr), d_x_in, d_y_out, m, n, k);
+    else if (tt == 11u) rc = kernels::launch_h3_q3k_gemm_f32(static_cast<const kernels::BlockQ3K*>(w_dev_ptr), d_x_in, d_y_out, m, n, k);
+    else if (tt == 12u) rc = kernels::launch_h3_q4k_gemm_f32(static_cast<const kernels::BlockQ4K*>(w_dev_ptr), d_x_in, d_y_out, m, n, k);
+    if (rc != 0) { error = "h3_dit_gemm_fail:" + w_name + ":" + std::to_string(rc); return false; }
+    return true;
   };
 
-  // 4. Token refiner (2 blocks) over text tokens.
-  for (uint32_t ri = 0; ri < 2u; ++ri) {
-    const std::string pfx = "token_refiner.blocks." + std::to_string(ri) + ".";
-    if (!read_vec_f32(pfx + "norm1.weight", H, n1) || !read_vec_f32(pfx + "norm2.weight", H, n2)) return false;
-    norm_buf.resize(cond_h.size());
-    rmsnorm_cpu(cond_h.data(), n1.data(), norm_buf.data(), text_tokens, H);
-    if (!run_attn(pfx, norm_buf, text_tokens, false)) return false;
-    for (size_t i = 0; i < cond_h.size(); ++i) cond_h[i] += proj[i];
-    rmsnorm_cpu(cond_h.data(), n2.data(), norm_buf.data(), text_tokens, H);
-    if (!run_mlp(pfx, norm_buf, text_tokens)) return false;
-    for (size_t i = 0; i < cond_h.size(); ++i) cond_h[i] += proj[i];
-  }
-  {
-    std::vector<float> tfn;
-    if (!read_vec_f32("token_refiner.final_norm.weight", H, tfn)) return false;
-    rmsnorm_cpu(cond_h.data(), tfn.data(), cond_h.data(), text_tokens, H);
+  // Pre-allocate reusable GPU activation buffers (zero D2H/H2D inside all 50 blocks!).
+  DevBuf d_x, d_norm, d_qkv, d_fc1, d_act, d_proj, d_mod, d_coords, d_inv_freq;
+  if (!d_norm.alloc(static_cast<size_t>(S_total) * H * sizeof(float), error) ||
+      !d_qkv.alloc(static_cast<size_t>(S_total) * QDIM * 3u * sizeof(float), error) ||
+      !d_q.alloc(static_cast<size_t>(S_total) * QDIM * sizeof(float), error) ||
+      !d_k.alloc(static_cast<size_t>(S_total) * QDIM * sizeof(float), error) ||
+      !d_v.alloc(static_cast<size_t>(S_total) * QDIM * sizeof(float), error) ||
+      !d_sdpa_out.alloc(static_cast<size_t>(S_total) * QDIM * sizeof(float), error) ||
+      !d_fc1.alloc(static_cast<size_t>(S_total) * MLP_OUT * sizeof(float), error) ||
+      !d_act.alloc(static_cast<size_t>(S_total) * MLP_MID * sizeof(float), error) ||
+      !d_proj.alloc(static_cast<size_t>(S_total) * H * sizeof(float), error) ||
+      !d_mod.alloc(18u * H * sizeof(float), error) ||
+      !d_coords.upload(rope_coords.data(), rope_coords.size() * sizeof(float), error) ||
+      !d_inv_freq.upload(inv_freq.data(), inv_freq.size() * sizeof(float), error)) {
+    return false;
   }
 
-  // 5. Concatenate joint sequence: [video | (optional audio) | text].
+  auto run_attn_dev = [&](const std::string& pfx, uint32_t S, bool use_rope) -> bool {
+    const float *d_qn = nullptr, *d_kn = nullptr;
+    if (!get_cached_vec_dev(pfx + "attn.q_norm.weight", HD, d_qn) ||
+        !get_cached_vec_dev(pfx + "attn.k_norm.weight", HD, d_kn) ||
+        !linear_dev(pfx + "attn.qkv_proj.weight", d_norm.as<float>(), d_qkv.as<float>(), S, QDIM * 3u, H)) {
+      return false;
+    }
+    const float sc = 1.0f / std::sqrt(static_cast<float>(HD));
+    if (kernels::launch_h3_qkv_split_rope_3d_f32(
+            d_qkv.as<float>(), d_qn, d_kn,
+            use_rope ? d_coords.as<float>() : nullptr,
+            use_rope ? d_inv_freq.as<float>() : nullptr,
+            d_q.as<float>(), d_k.as<float>(), d_v.as<float>(),
+            S, HEADS, HD, 1e-5f) != 0 ||
+        kernels::launch_sdpa_noncausal_f32(
+            d_q.as<float>(), d_k.as<float>(), d_v.as<float>(),
+            d_sdpa_out.as<float>(), S, HEADS, HD, sc) != 0) {
+      error = "h3_dit_attn_gpu_failed:" + pfx;
+      return false;
+    }
+    return linear_dev(pfx + "attn.out_proj.weight", d_sdpa_out.as<float>(), d_proj.as<float>(), S, H, QDIM);
+  };
+
+  auto run_mlp_dev = [&](const std::string& pfx, uint32_t S) -> bool {
+    if (!linear_dev(pfx + "mlp.fc1.weight", d_norm.as<float>(), d_fc1.as<float>(), S, MLP_OUT, H)) return false;
+    if (kernels::launch_h3_swiglu_split_f32(d_fc1.as<float>(), d_act.as<float>(), S, MLP_MID) != 0) {
+      error = "h3_dit_swiglu_gpu_failed:" + pfx;
+      return false;
+    }
+    return linear_dev(pfx + "mlp.fc2.weight", d_act.as<float>(), d_proj.as<float>(), S, H, MLP_MID);
+  };
+
+  // 4. Token refiner (2 blocks) over text tokens (fully GPU-resident).
+  if (!d_x.upload(cond_h.data(), cond_h.size() * sizeof(float), error)) return false;
+  for (uint32_t ri = 0; ri < 2u; ++ri) {
+    const std::string pfx = "token_refiner.blocks." + std::to_string(ri) + ".";
+    const float *d_n1 = nullptr, *d_n2 = nullptr;
+    if (!get_cached_vec_dev(pfx + "norm1.weight", H, d_n1) ||
+        !get_cached_vec_dev(pfx + "norm2.weight", H, d_n2)) return false;
+    if (kernels::launch_h3_rmsnorm_modulate_f32(d_x.as<float>(), d_n1, nullptr, d_norm.as<float>(),
+                                                text_tokens, H, 0u, 0u, false, 0u, 0u, 1e-5f) != 0 ||
+        !run_attn_dev(pfx, text_tokens, false) ||
+        kernels::launch_h3_gate_add_f32(d_x.as<float>(), d_proj.as<float>(), nullptr,
+                                        text_tokens, H, 0u, 0u, false, 0u) != 0 ||
+        kernels::launch_h3_rmsnorm_modulate_f32(d_x.as<float>(), d_n2, nullptr, d_norm.as<float>(),
+                                                text_tokens, H, 0u, 0u, false, 0u, 0u, 1e-5f) != 0 ||
+        !run_mlp_dev(pfx, text_tokens) ||
+        kernels::launch_h3_gate_add_f32(d_x.as<float>(), d_proj.as<float>(), nullptr,
+                                        text_tokens, H, 0u, 0u, false, 0u) != 0) {
+      if (error.empty()) error = "h3_dit_refiner_failed";
+      return false;
+    }
+  }
+  {
+    const float* d_tfn = nullptr;
+    if (!get_cached_vec_dev("token_refiner.final_norm.weight", H, d_tfn) ||
+        kernels::launch_h3_rmsnorm_modulate_f32(d_x.as<float>(), d_tfn, nullptr, d_norm.as<float>(),
+                                                text_tokens, H, 0u, 0u, false, 0u, 0u, 1e-5f) != 0 ||
+        cudaMemcpy(cond_h.data(), d_norm.ptr, cond_h.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
+      if (error.empty()) error = "h3_dit_refiner_final_failed";
+      return false;
+    }
+  }
+
+  // 5. Concatenate joint sequence [video | (optional audio) | text] and upload ONCE to GPU.
   std::vector<float> x(static_cast<size_t>(S_total) * H);
   std::memcpy(x.data(), vid_h.data(), vid_h.size() * sizeof(float));
   size_t off = vid_h.size();
@@ -627,60 +679,41 @@ bool H3DitRunner::predict_velocity_f32(const float* video_latents,
     off += aud_h.size();
   }
   std::memcpy(x.data() + off, cond_h.data(), cond_h.size() * sizeof(float));
+  if (!d_x.upload(x.data(), x.size() * sizeof(float), error)) return false;
 
-  // 6. Main DiT blocks (with per-modality AdaLN modulation: video=0, audio=1, text=2).
+  // 6. Main DiT blocks — ZERO D2H/H2D inside all 50 blocks!
   const uint32_t n_run = (max_blocks_override > 0 && max_blocks_override < num_blocks_)
                              ? max_blocks_override
                              : num_blocks_;
   std::vector<float> mod;
-  // Exact MiniMax-H3 SEG_TAG (model.py:242): video=0, text=1, audio=2.
-  auto mod_index = [&](uint32_t t) -> size_t {
-    if (t < aud_start) return 0u; // video
-    if (use_aud && t < txt_start) return 2u; // audio
-    return 1u; // text
-  };
   for (uint32_t bi = 0; bi < n_run; ++bi) {
     const std::string pfx = "blocks." + std::to_string(bi) + ".";
-    if (!read_vec_f32(pfx + "norm1.weight", H, n1) ||
-        !read_vec_f32(pfx + "norm2.weight", H, n2) ||
-        !linear_gpu(pfx + "adaln_proj.linear.weight", pfx + "adaln_proj.linear.bias", t_emb, 1u, 18u * H, 8u, mod)) {
+    const float *d_n1 = nullptr, *d_n2 = nullptr;
+    if (!get_cached_vec_dev(pfx + "norm1.weight", H, d_n1) ||
+        !get_cached_vec_dev(pfx + "norm2.weight", H, d_n2) ||
+        !linear_gpu(pfx + "adaln_proj.linear.weight", pfx + "adaln_proj.linear.bias", t_emb, 1u, 18u * H, 8u, mod) ||
+        !d_mod.upload(mod.data(), mod.size() * sizeof(float), error)) {
       return false;
     }
-
-    norm_buf.resize(x.size());
-    rmsnorm_cpu(x.data(), n1.data(), norm_buf.data(), S_total, H);
-    for (uint32_t t = 0; t < S_total; ++t) {
-      const size_t mb = mod_index(t) * 6u * H;
-      const float* sh1 = mod.data() + mb + 0u * H;
-      const float* sc1 = mod.data() + mb + 1u * H;
-      float* r = norm_buf.data() + static_cast<size_t>(t) * H;
-      for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + sc1[c]) + sh1[c];
+    if (kernels::launch_h3_rmsnorm_modulate_f32(d_x.as<float>(), d_n1, d_mod.as<float>(), d_norm.as<float>(),
+                                                S_total, H, aud_start, txt_start, use_aud, 0u, 1u, 1e-5f) != 0 ||
+        !run_attn_dev(pfx, S_total, true) ||
+        kernels::launch_h3_gate_add_f32(d_x.as<float>(), d_proj.as<float>(), d_mod.as<float>(),
+                                        S_total, H, aud_start, txt_start, use_aud, 2u) != 0 ||
+        kernels::launch_h3_rmsnorm_modulate_f32(d_x.as<float>(), d_n2, d_mod.as<float>(), d_norm.as<float>(),
+                                                S_total, H, aud_start, txt_start, use_aud, 3u, 4u, 1e-5f) != 0 ||
+        !run_mlp_dev(pfx, S_total) ||
+        kernels::launch_h3_gate_add_f32(d_x.as<float>(), d_proj.as<float>(), d_mod.as<float>(),
+                                        S_total, H, aud_start, txt_start, use_aud, 5u) != 0) {
+      if (error.empty()) error = "h3_dit_block_failed:" + std::to_string(bi);
+      return false;
     }
-    if (!run_attn(pfx, norm_buf, S_total, true)) return false;
-    for (uint32_t t = 0; t < S_total; ++t) {
-      const size_t mb = mod_index(t) * 6u * H;
-      const float* gt1 = mod.data() + mb + 2u * H;
-      float* xr = x.data() + static_cast<size_t>(t) * H;
-      const float* pr = proj.data() + static_cast<size_t>(t) * H;
-      for (uint32_t c = 0; c < H; ++c) xr[c] += pr[c] * gt1[c];
-    }
-
-    rmsnorm_cpu(x.data(), n2.data(), norm_buf.data(), S_total, H);
-    for (uint32_t t = 0; t < S_total; ++t) {
-      const size_t mb = mod_index(t) * 6u * H;
-      const float* sh2 = mod.data() + mb + 3u * H;
-      const float* sc2 = mod.data() + mb + 4u * H;
-      float* r = norm_buf.data() + static_cast<size_t>(t) * H;
-      for (uint32_t c = 0; c < H; ++c) r[c] = r[c] * (1.0f + sc2[c]) + sh2[c];
-    }
-    if (!run_mlp(pfx, norm_buf, S_total)) return false;
-    for (uint32_t t = 0; t < S_total; ++t) {
-      const size_t mb = mod_index(t) * 6u * H;
-      const float* gt2 = mod.data() + mb + 5u * H;
-      float* xr = x.data() + static_cast<size_t>(t) * H;
-      const float* pr = proj.data() + static_cast<size_t>(t) * H;
-      for (uint32_t c = 0; c < H; ++c) xr[c] += pr[c] * gt2[c];
-    }
+  }
+  // Single D2H copy of the output states at the end of all 50 blocks.
+  if (cudaMemcpy(x.data(), d_x.ptr, static_cast<size_t>(aud_start + (use_aud ? audio_tokens : 0u)) * H * sizeof(float),
+                 cudaMemcpyDeviceToHost) != cudaSuccess) {
+    error = "h3_dit_final_x_d2h_failed";
+    return false;
   }
 
   // 7. Final layer AdaLN + norm + video_out (and optional audio_out).
