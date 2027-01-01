@@ -387,6 +387,8 @@ struct Agnes31Runner::Impl {
   uint64_t pin_slot_bytes[kPinRingSlots] = {0};
   cudaEvent_t pin_events[kPinRingSlots] = {nullptr};
   uint32_t pin_next = 0;
+  const uint8_t** d_mono_ptrs = nullptr;
+  const uint8_t* h_mono_ptrs[24] = {nullptr};
   uint64_t cache_hits = 0;
   uint64_t cache_misses = 0;
   double accum_gpu0_ms = 0.0;
@@ -1177,21 +1179,43 @@ struct Agnes31Runner::Impl {
             }
           }
 
-          // Phase 2: execute ALL cache hits first while PCIe finishes delivering misses!
-          for (int pass = 0; pass < 2; ++pass) {
-            const bool want_miss = (pass == 1);
+          // Phase 2: wait for any pending misses and execute ALL 8 experts in 2 fused launches!
+          if (!d_mono_ptrs) {
+            cudaMalloc(reinterpret_cast<void**>(&d_mono_ptrs), 24u * sizeof(const uint8_t*));
+          }
+          if (d_mono_ptrs && S.d_ffn_act_all) {
             for (uint32_t k = 0; k < 8u; ++k) {
-              if (is_miss[k] != want_miss) continue;
-              if (!d_g[k] || !d_u[k] || !d_d[k]) continue;
-              if (use_async && want_miss && miss_events[k]) {
+              if (use_async && is_miss[k] && miss_events[k]) {
                 cudaStreamWaitEvent(st, miss_events[k], 0);
               }
-              const float ew = h_topk_w[k];
-              dispatch_gemv(ly.gate_exps.type, d_g[k], S.d_x, S.d_ffn_gate, 512u, 2048u, st);
-              dispatch_gemv(ly.up_exps.type, d_u[k], S.d_x, S.d_ffn_up, 512u, 2048u, st);
-              launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
-              dispatch_gemv(ly.down_exps.type, d_d[k], S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
-              launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, ew, nullptr, 2048u, st);
+              h_mono_ptrs[k] = d_g[k];
+              h_mono_ptrs[8u + k] = d_u[k];
+              h_mono_ptrs[16u + k] = d_d[k];
+            }
+            cudaMemcpyAsync(d_mono_ptrs, h_mono_ptrs, 24u * sizeof(const uint8_t*), cudaMemcpyHostToDevice, st);
+            launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
+                ly.gate_exps.type, d_mono_ptrs,
+                ly.up_exps.type, d_mono_ptrs + 8u,
+                8u, S.d_x, S.d_ffn_act_all, 2048u, 512u, st);
+            launch_qwen4_grouped_moe_down_sum_indirect_f32(
+                ly.down_exps.type, d_mono_ptrs + 16u,
+                S.d_topk_w, 8u, S.d_ffn_act_all, S.d_moe_sum, 2048u, 512u, st);
+          } else {
+            for (int pass = 0; pass < 2; ++pass) {
+              const bool want_miss = (pass == 1);
+              for (uint32_t k = 0; k < 8u; ++k) {
+                if (is_miss[k] != want_miss) continue;
+                if (!d_g[k] || !d_u[k] || !d_d[k]) continue;
+                if (use_async && want_miss && miss_events[k]) {
+                  cudaStreamWaitEvent(st, miss_events[k], 0);
+                }
+                const float ew = h_topk_w[k];
+                dispatch_gemv(ly.gate_exps.type, d_g[k], S.d_x, S.d_ffn_gate, 512u, 2048u, st);
+                dispatch_gemv(ly.up_exps.type, d_u[k], S.d_x, S.d_ffn_up, 512u, 2048u, st);
+                launch_swiglu_f32(S.d_ffn_gate, S.d_ffn_up, S.d_ffn_act, 512u, st);
+                dispatch_gemv(ly.down_exps.type, d_d[k], S.d_ffn_act, S.d_ffn_out, 2048u, 512u, st);
+                launch_vec_add_scaled_f32(S.d_moe_sum, S.d_ffn_out, ew, nullptr, 2048u, st);
+              }
             }
           }
         } else {
@@ -1568,6 +1592,7 @@ void Agnes31Runner::unload() noexcept {
     cudaStreamSynchronize(impl_->sc[1].stream);
   }
   if (impl_->sc[0].device_index >= 0) cudaSetDevice(impl_->sc[0].device_index);
+  if (impl_->d_mono_ptrs) { cudaFree(impl_->d_mono_ptrs); impl_->d_mono_ptrs = nullptr; }
   if (impl_->prefetch_stream) cudaStreamSynchronize(impl_->prefetch_stream);
   for (uint32_t i = 0; i < Impl::kPinRingSlots; ++i) {
     if (impl_->pin_events[i]) { cudaEventDestroy(impl_->pin_events[i]); impl_->pin_events[i] = nullptr; }
