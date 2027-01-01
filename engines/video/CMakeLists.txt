@@ -5,6 +5,7 @@
 add_library(felsic_video STATIC
   src/h3_loader.cpp
   src/h3_vae.cpp
+  src/h3_vae_decoder.cpp
 )
 
 target_include_directories(felsic_video PUBLIC
@@ -13,4 +14,9 @@ target_include_directories(felsic_video PUBLIC
 
 target_link_libraries(felsic_video PUBLIC
   felsic_image
+  felsic_kernels
 )
+
+if(FELSIC_ENABLE_CUDA)
+  target_link_libraries(felsic_video PUBLIC CUDA::cudart)
+endif()

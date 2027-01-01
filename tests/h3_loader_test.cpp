@@ -4,7 +4,9 @@
 
 #include "felsic/video/h3_config.hpp"
 #include "felsic/video/h3_vae.hpp"
+#include "felsic/video/h3_vae_decoder.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
@@ -128,6 +130,28 @@ int main() {
       std::cout << "[PASS] h3_loader_test local Image ViT-VAE indexed ("
                 << loader.num_blocks() << " blocks, dim=" << loader.hidden_dim()
                 << ", proj_out=" << loader.proj_out_dim() << ")\n";
+#ifdef FELSIC_KERNELS_CUDA
+      // Smoke test: run all 24 real F16 ViT-VAE blocks on RTX 5080 (4 latent tokens).
+      std::vector<float> lat(4u * 24u, 0.05f);
+      std::vector<float> patches;
+      felsic::video::H3VaeDecoder dec(loader);
+      if (!dec.decode_tokens_cuda_f32(lat.data(), 4u, patches, verr, 0) ||
+          patches.size() != 4u * 768u) {
+        std::cerr << "FAIL local H3 Image ViT-VAE GPU decode: " << verr << "\n";
+        return 1;
+      }
+      float max_abs = 0.0f;
+      for (float v : patches) {
+        if (!std::isfinite(v)) {
+          std::cerr << "FAIL non-finite output in H3 Image ViT-VAE GPU decode\n";
+          return 1;
+        }
+        const float a = std::fabs(v);
+        if (a > max_abs) max_abs = a;
+      }
+      std::cout << "[PASS] h3_vae_decoder local 24-block GPU decode (tokens=4, out="
+                << patches.size() << ", max_abs=" << max_abs << ")\n";
+#endif
     }
   }
   if (const char* env_vvae = std::getenv("FELSIC_H3_VID_VAE_PATH")) {
@@ -144,6 +168,32 @@ int main() {
       std::cout << "[PASS] h3_loader_test local Video ViT-VAE indexed ("
                 << loader.num_blocks() << " blocks, dim=" << loader.hidden_dim()
                 << ", proj_out=" << loader.proj_out_dim() << ", latents_stats=true)\n";
+    }
+  }
+  if (const char* env_img = std::getenv("FELSIC_H3_IMG_DIT_PATH")) {
+    if (env_img[0] != '\0' && std::filesystem::exists(env_img, ec) && !ec) {
+      const auto a = felsic::video::audit_h3_gguf(env_img);
+      if (!a.ok || a.architecture != "hyvid" || !a.has_video_patch_proj ||
+          !a.has_adaln_t_table || !a.has_token_refiner || a.block_count == 0) {
+        std::cerr << "FAIL local H3 Image DiT audit: " << a.error << " arch=" << a.architecture
+                  << " blocks=" << a.block_count << "\n";
+        return 1;
+      }
+      std::cout << "[PASS] h3_loader_test local H3 Image DiT audited (arch=" << a.architecture
+                << " tensors=" << a.tensor_count << " blocks=" << a.block_count << ")\n";
+    }
+  }
+  if (const char* env_vid = std::getenv("FELSIC_H3_VID_DIT_PATH")) {
+    if (env_vid[0] != '\0' && std::filesystem::exists(env_vid, ec) && !ec) {
+      const auto a = felsic::video::audit_h3_gguf(env_vid);
+      if (!a.ok || a.architecture != "ltx2" || !a.has_video_patch_proj ||
+          !a.has_audio_patch_proj || !a.has_adaln_t_table || !a.has_token_refiner || a.block_count == 0) {
+        std::cerr << "FAIL local H3 Video DiT audit: " << a.error << " arch=" << a.architecture
+                  << " blocks=" << a.block_count << "\n";
+        return 1;
+      }
+      std::cout << "[PASS] h3_loader_test local H3 Video DiT audited (arch=" << a.architecture
+                << " tensors=" << a.tensor_count << " blocks=" << a.block_count << ")\n";
     }
   }
   return 0;
