@@ -68,6 +68,8 @@ target_link_libraries(felsic_core PUBLIC
 
 if(WIN32)
   target_link_libraries(felsic_core PUBLIC ws2_32)
+else()
+  target_link_libraries(felsic_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
 target_compile_definitions(felsic_core PUBLIC
