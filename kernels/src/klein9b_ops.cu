@@ -6,8 +6,10 @@
 #include <cmath>
 #include <cstring>
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <mma.h>
 
 namespace felsic::kernels {
 
@@ -586,11 +588,162 @@ int launch_q4_0_gemv_coalesced_f32(const BlockQ4_0* d_w, const float* d_x, float
   return static_cast<int>(cudaGetLastError());
 }
 
+// ---- Q4_0 BF16 WMMA Tensor Core GEMM (y[M, N] = x[M, K] * W[N, K]^T) ----
+// Tile: BM=64, BN=128, BK=32 (matches kQk40=32 exactly -> 1 BlockQ4_0 per row per K-tile).
+// 8 warps (256 threads), 2x4 warp layout, each warp computes 2x2 WMMA 16x16x16 tiles.
+__global__ void q4_0_gemm_wmma_bf16_kernel(const BlockQ4_0* __restrict__ w,
+                                           const float* __restrict__ x,
+                                           float* __restrict__ y,
+                                           uint32_t m_tokens,
+                                           uint32_t n_rows,
+                                           uint32_t k_cols,
+                                           uint32_t blocks_per_row) {
+#if __CUDA_ARCH__ >= 800
+  constexpr uint32_t kBM = 64u;
+  constexpr uint32_t kBN = 128u;
+  constexpr uint32_t kBK = 32u;
+  constexpr uint32_t kStride = 40u; // +8 BF16 padding for 16B alignment & reduced bank conflicts
+
+  __shared__ alignas(16) __nv_bfloat16 s_x[kBM][kStride];
+  __shared__ alignas(16) __nv_bfloat16 s_w[kBN][kStride];
+
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp_id = tid >> 5;
+  const uint32_t wm = warp_id >> 2; // 0..1 (32 rows each)
+  const uint32_t wn = warp_id & 3u; // 0..3 (32 cols each)
+
+  const uint32_t m_base = blockIdx.y * kBM;
+  const uint32_t n_base = blockIdx.x * kBN;
+
+  using namespace nvcuda::wmma;
+  fragment<accumulator, 16, 16, 16, float> c_frag[2][2];
+  #pragma unroll
+  for (int mi = 0; mi < 2; ++mi) {
+    #pragma unroll
+    for (int ni = 0; ni < 2; ++ni) {
+      fill_fragment(c_frag[mi][ni], 0.0f);
+    }
+  }
+
+  // Thread mapping for s_w: 256 threads / 128 rows = 2 threads per Q4_0 block.
+  const uint32_t w_n_local = tid >> 1;
+  const uint32_t w_half = tid & 1u;
+  const uint32_t w_n_global = n_base + w_n_local;
+  const BlockQ4_0* w_row_ptr = (w_n_global < n_rows)
+                                   ? (w + static_cast<size_t>(w_n_global) * blocks_per_row)
+                                   : nullptr;
+
+  for (uint32_t b = 0; b < blocks_per_row; ++b) {
+    const uint32_t k_base = b * kBK;
+
+    // Cooperative load of x[m_base..m_base+63, k_base..k_base+31] -> s_x (8 elems/thread)
+    #pragma unroll
+    for (uint32_t i = 0; i < 8u; ++i) {
+      const uint32_t idx = tid + i * 256u;
+      const uint32_t ml = idx >> 5;   // 0..63
+      const uint32_t kl = idx & 31u;  // 0..31
+      const uint32_t mg = m_base + ml;
+      const float val = (mg < m_tokens) ? x[static_cast<size_t>(mg) * k_cols + k_base + kl] : 0.0f;
+      s_x[ml][kl] = __float2bfloat16(val);
+    }
+
+    // Cooperative dequant of W[n_base..n_base+127, b] -> s_w (16 nibbles/thread via pointer)
+    if (w_row_ptr) {
+      const BlockQ4_0* blk = w_row_ptr + b;
+      const float d = fp16_to_f32_dev(blk->d);
+      const uint32_t byte_base = w_half * 8u;
+      #pragma unroll
+      for (uint32_t i = 0; i < 8u; ++i) {
+        const uint8_t qbyte = blk->qs[byte_base + i];
+        const float q0 = static_cast<float>(static_cast<int>(qbyte & 0x0Fu) - 8) * d;
+        const float q1 = static_cast<float>(static_cast<int>(qbyte >> 4) - 8) * d;
+        s_w[w_n_local][byte_base + i] = __float2bfloat16(q0);
+        s_w[w_n_local][byte_base + i + 16u] = __float2bfloat16(q1);
+      }
+    } else {
+      const uint32_t byte_base = w_half * 8u;
+      const __nv_bfloat16 zero_bf16 = __float2bfloat16(0.0f);
+      #pragma unroll
+      for (uint32_t i = 0; i < 8u; ++i) {
+        s_w[w_n_local][byte_base + i] = zero_bf16;
+        s_w[w_n_local][byte_base + i + 16u] = zero_bf16;
+      }
+    }
+
+    __syncthreads();
+
+    // Two K-steps of 16 across BK=32
+    #pragma unroll
+    for (uint32_t ks = 0; ks < 2u; ++ks) {
+      const uint32_t k_off = ks * 16u;
+      fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> a_frag[2];
+      fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> b_frag[2];
+      #pragma unroll
+      for (int mi = 0; mi < 2; ++mi) {
+        load_matrix_sync(a_frag[mi], &s_x[wm * 32u + mi * 16u][k_off], kStride);
+      }
+      #pragma unroll
+      for (int ni = 0; ni < 2; ++ni) {
+        load_matrix_sync(b_frag[ni], &s_w[wn * 32u + ni * 16u][k_off], kStride);
+      }
+      #pragma unroll
+      for (int mi = 0; mi < 2; ++mi) {
+        #pragma unroll
+        for (int ni = 0; ni < 2; ++ni) {
+          mma_sync(c_frag[mi][ni], a_frag[mi], b_frag[ni], c_frag[mi][ni]);
+        }
+      }
+    }
+
+    __syncthreads();
+  }
+
+  // Reuse s_w (10240 B >= 8 * 256 * 4 B = 8192 B) for coalesced, bounds-checked FP32 store.
+  float* s_out = reinterpret_cast<float*>(s_w);
+  float* my_out = s_out + warp_id * 256u;
+  const uint32_t lane = tid & 31u;
+
+  #pragma unroll
+  for (int mi = 0; mi < 2; ++mi) {
+    #pragma unroll
+    for (int ni = 0; ni < 2; ++ni) {
+      store_matrix_sync(my_out, c_frag[mi][ni], 16u, mem_row_major);
+      __syncwarp();
+      const uint32_t gm0 = m_base + wm * 32u + mi * 16u;
+      const uint32_t gn0 = n_base + wn * 32u + ni * 16u;
+      #pragma unroll
+      for (uint32_t e = lane; e < 256u; e += 32u) {
+        const uint32_t rm = e >> 4;
+        const uint32_t rn = e & 15u;
+        const uint32_t gm = gm0 + rm;
+        const uint32_t gn = gn0 + rn;
+        if (gm < m_tokens && gn < n_rows) {
+          y[static_cast<size_t>(gm) * n_rows + gn] = my_out[e];
+        }
+      }
+      __syncwarp();
+    }
+  }
+#endif
+}
+
 int launch_q4_0_gemm_f32(const BlockQ4_0* d_w, const float* d_x, float* d_y,
                          uint32_t m_tokens, uint32_t n_rows, uint32_t k_cols,
                          void* stream) noexcept {
   if (!d_w || !d_x || !d_y || m_tokens == 0 || n_rows == 0 || k_cols == 0 || (k_cols % kQk40) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
+  }
+  if (m_tokens >= 16u) {
+    int dev = 0;
+    int major = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+        major >= 8) {
+      const dim3 grid(1u + (n_rows - 1u) / 128u, 1u + (m_tokens - 1u) / 64u);
+      q4_0_gemm_wmma_bf16_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+          d_w, d_x, d_y, m_tokens, n_rows, k_cols, k_cols / kQk40);
+      return static_cast<int>(cudaGetLastError());
+    }
   }
   const dim3 grid((n_rows + 3u) / 4u, (m_tokens + 7u) / 8u);
   q4_0_gemm_f32_kernel<<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(

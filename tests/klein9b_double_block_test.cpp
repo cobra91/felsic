@@ -182,9 +182,12 @@ int run_case(const char* label, const felsic::kernels::Klein9BDoubleBlockDesc& d
   if (cudaMemcpy(got_txt.data(), d_txt_out, got_txt.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return 1;
 
   float ia = 0.0f, ir = 0.0f, ta = 0.0f, tr = 0.0f;
+  // BF16 WMMA Tensor Core path is used when tokens >= 16 (7 mantissa bits).
+  const float img_tol = (desc.img_len >= 16u) ? 5e-3f : 5e-4f;
+  const float txt_tol = (desc.txt_len >= 16u) ? 5e-3f : 5e-4f;
   const bool ok = (rc == 0) &&
-                  check_allclose(got_img, cpu_img_out, 5e-4f, 5e-4f, ia, ir) &&
-                  check_allclose(got_txt, cpu_txt_out, 5e-4f, 5e-4f, ta, tr);
+                  check_allclose(got_img, cpu_img_out, img_tol, img_tol, ia, ir) &&
+                  check_allclose(got_txt, cpu_txt_out, txt_tol, txt_tol, ta, tr);
   std::cout << "  [" << label << "] rc=" << rc
             << " img_err=" << std::scientific << std::setprecision(2) << ia
             << " txt_err=" << ta << " -> " << (ok ? "PASS" : "FAIL") << "\n";

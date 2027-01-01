@@ -137,7 +137,8 @@ bool test_device(int dev, std::mt19937& rng) {
     if (cudaDeviceSynchronize() != cudaSuccess || !dy.download(hout)) return false;
 
     float ma = 0.0f;
-    const bool ok = check_allclose(hout, href, 1e-4f, 1e-4f, ma);
+    // BF16 WMMA Tensor Core path has 7 mantissa bits (~4e-3 relative precision).
+    const bool ok = check_allclose(hout, href, 1e-2f, 1e-2f, ma);
     const float ms = measure_median_ms([&] {
       felsic::kernels::launch_vae_conv2d_3x3_pad1_f32(dx.ptr, dw.ptr, db.ptr, dy.ptr, IC, OC, H, W);
     });
@@ -227,7 +228,8 @@ bool test_device(int dev, std::mt19937& rng) {
     if (felsic::kernels::launch_vae_conv2d_1x1_f32(dx.ptr, dw.ptr, db.ptr, dy.ptr, IC, OC, H, W) != 0) return false;
     if (cudaDeviceSynchronize() != cudaSuccess || !dy.download(hout)) return false;
     float ma = 0.0f;
-    const bool ok = check_allclose(hout, href, 1e-4f, 1e-4f, ma);
+    // BF16 WMMA Tensor Core path has 7 mantissa bits (~4e-3 relative precision).
+    const bool ok = check_allclose(hout, href, 1e-2f, 1e-2f, ma);
     std::cout << "  [VAE Conv1x1  32->48  ] max_abs=" << std::scientific << std::setprecision(2) << ma
               << " -> " << (ok ? "PASS" : "FAIL") << "\n";
     if (!ok) return false;
@@ -257,6 +259,51 @@ bool test_device(int dev, std::mt19937& rng) {
     std::cout << "  [VAE add_inplace+self ] max_abs=" << std::scientific << std::setprecision(2) << std::max(ma, ma2)
               << " -> " << (ok ? "PASS" : "FAIL") << "\n";
     if (!ok) return false;
+  }
+
+  // 8. Mid-attention single-head online-softmax SDPA parity (odd hw=17, C=64)
+  {
+    constexpr uint32_t C = 64, HW = 17;
+    const size_t n = static_cast<size_t>(C) * HW;
+    std::vector<float> hq(n), hk(n), hv(n), href(n, 0.0f), hout(n);
+    for (auto& v : hq) v = dist(rng);
+    for (auto& v : hk) v = dist(rng);
+    for (auto& v : hv) v = dist(rng);
+    const float scale = 1.0f / std::sqrt(static_cast<float>(C));
+    for (uint32_t qi = 0; qi < HW; ++qi) {
+      std::vector<float> scores(HW, 0.0f);
+      float m = -1e30f;
+      for (uint32_t kj = 0; kj < HW; ++kj) {
+        float dot = 0.0f;
+        for (uint32_t c = 0; c < C; ++c) dot += hq[static_cast<size_t>(c) * HW + qi] * hk[static_cast<size_t>(c) * HW + kj];
+        scores[kj] = dot * scale;
+        m = std::max(m, scores[kj]);
+      }
+      float denom = 0.0f;
+      for (uint32_t kj = 0; kj < HW; ++kj) {
+        scores[kj] = std::exp(scores[kj] - m);
+        denom += scores[kj];
+      }
+      for (uint32_t c = 0; c < C; ++c) {
+        float acc = 0.0f;
+        for (uint32_t kj = 0; kj < HW; ++kj) acc += scores[kj] * hv[static_cast<size_t>(c) * HW + kj];
+        href[static_cast<size_t>(c) * HW + qi] = acc / denom;
+      }
+    }
+
+    CudaBuf<float> dq, dk, dv, dout;
+    if (!dq.upload(hq) || !dk.upload(hk) || !dv.upload(hv) || !dout.alloc(n)) return false;
+    if (felsic::kernels::launch_vae_mid_attn_sdpa_f32(dq.ptr, dk.ptr, dv.ptr, dout.ptr, C, HW) != 0) return false;
+    if (cudaDeviceSynchronize() != cudaSuccess || !dout.download(hout)) return false;
+
+    float ma = 0.0f;
+    const bool ok = check_allclose(hout, href, 1e-5f, 1e-5f, ma);
+    const bool alias_rejected = (felsic::kernels::launch_vae_mid_attn_sdpa_f32(dq.ptr, dk.ptr, dv.ptr, dk.ptr, C, HW) != 0) &&
+                                (felsic::kernels::launch_vae_mid_attn_sdpa_f32(dq.ptr, dk.ptr, dv.ptr, dv.ptr, C, HW) != 0);
+    std::cout << "  [VAE MidAttn SDPA     ] max_abs=" << std::scientific << std::setprecision(2) << ma
+              << " alias_guard=" << (alias_rejected ? "OK" : "FAIL")
+              << " -> " << ((ok && alias_rejected) ? "PASS" : "FAIL") << "\n";
+    if (!ok || !alias_rejected) return false;
   }
 
   return true;

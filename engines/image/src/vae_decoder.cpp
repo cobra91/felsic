@@ -366,27 +366,42 @@ bool FluxVaeDecoder::decode_to_rgb24_cuda(const float* latents,
     return true;
   };
 
-  // 3. mid.block_1 -> mid.attn_1 (via CPU fallback for exact single-head softmax) -> mid.block_2
+  // 3. mid.block_1 -> mid.attn_1 (GPU-resident: GroupNorm + BF16 WMMA 1x1 + online SDPA) -> mid.block_2
   if (!run_resnet_cuda("decoder.mid.block_1", 512, 512)) return false;
   {
-    const size_t n = static_cast<size_t>(512) * h * w;
-    std::vector<float> h_mid(n), h_out(n), wn(n), wq(n), wk(n), wv(n);
-    std::vector<float> ng, nb, qw, qb, kw, kb, vw, vb, pw, pb;
-    if (cudaMemcpy(h_mid.data(), d_cur.ptr, n * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess ||
-        !read_tensor_f32("decoder.mid.attn_1.norm.weight", ng) || !read_tensor_f32("decoder.mid.attn_1.norm.bias", nb) ||
-        !read_tensor_f32("decoder.mid.attn_1.q.weight", qw) || !read_tensor_f32("decoder.mid.attn_1.q.bias", qb) ||
-        !read_tensor_f32("decoder.mid.attn_1.k.weight", kw) || !read_tensor_f32("decoder.mid.attn_1.k.bias", kb) ||
-        !read_tensor_f32("decoder.mid.attn_1.v.weight", vw) || !read_tensor_f32("decoder.mid.attn_1.v.bias", vb) ||
-        !read_tensor_f32("decoder.mid.attn_1.proj_out.weight", pw) || !read_tensor_f32("decoder.mid.attn_1.proj_out.bias", pb)) {
-      error = "cuda_mid_attn_failed"; return false;
+    const uint64_t hw64 = static_cast<uint64_t>(h) * w;
+    if (hw64 == 0u || hw64 > 65535u) {
+      error = "cuda_mid_attn_hw_out_of_range";
+      return false;
     }
-    if (vae_attention_block_f32(h_mid.data(), 512, h, w, kGroups,
-                                ng.data(), nb.data(), qw.data(), qb.data(),
-                                kw.data(), kb.data(), vw.data(), vb.data(),
-                                pw.data(), pb.data(), wn.data(), wq.data(), wk.data(), wv.data(),
-                                h_out.data()) != 0 ||
-        cudaMemcpy(d_cur.ptr, h_out.data(), n * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
-      error = "cuda_mid_attn_exec_failed"; return false;
+    const uint32_t hw = static_cast<uint32_t>(hw64);
+    const size_t n = static_cast<size_t>(512) * hw;
+    VaeDevBuf<float> ng, nb, qw, qb, kw, kb, vw, vb, pw, pb;
+    VaeDevBuf<float> d_norm, d_q, d_k, d_v, d_ctx;
+    const float* png = upload_opt("decoder.mid.attn_1.norm.weight", ng);
+    const float* pnb = upload_opt("decoder.mid.attn_1.norm.bias", nb);
+    const float* pqw = upload_opt("decoder.mid.attn_1.q.weight", qw);
+    const float* pqb = upload_opt("decoder.mid.attn_1.q.bias", qb);
+    const float* pkw = upload_opt("decoder.mid.attn_1.k.weight", kw);
+    const float* pkb = upload_opt("decoder.mid.attn_1.k.bias", kb);
+    const float* pvw = upload_opt("decoder.mid.attn_1.v.weight", vw);
+    const float* pvb = upload_opt("decoder.mid.attn_1.v.bias", vb);
+    const float* ppw = upload_opt("decoder.mid.attn_1.proj_out.weight", pw);
+    const float* ppb = upload_opt("decoder.mid.attn_1.proj_out.bias", pb);
+    if (!png || !pnb || !pqw || !pkw || !pvw || !ppw ||
+        !d_norm.alloc(n) || !d_q.alloc(n) || !d_k.alloc(n) || !d_v.alloc(n) || !d_ctx.alloc(n)) {
+      error = "cuda_mid_attn_alloc_failed";
+      return false;
+    }
+    if (kernels::launch_vae_group_norm_f32(d_cur.ptr, png, pnb, d_norm.ptr, 512, h, w, kGroups) != 0 ||
+        kernels::launch_vae_conv2d_1x1_f32(d_norm.ptr, pqw, pqb, d_q.ptr, 512, 512, h, w) != 0 ||
+        kernels::launch_vae_conv2d_1x1_f32(d_norm.ptr, pkw, pkb, d_k.ptr, 512, 512, h, w) != 0 ||
+        kernels::launch_vae_conv2d_1x1_f32(d_norm.ptr, pvw, pvb, d_v.ptr, 512, 512, h, w) != 0 ||
+        kernels::launch_vae_mid_attn_sdpa_f32(d_q.ptr, d_k.ptr, d_v.ptr, d_ctx.ptr, 512, hw) != 0 ||
+        kernels::launch_vae_conv2d_1x1_f32(d_ctx.ptr, ppw, ppb, d_norm.ptr, 512, 512, h, w) != 0 ||
+        kernels::launch_vae_add_inplace_f32(d_cur.ptr, d_norm.ptr, n) != 0) {
+      error = "cuda_mid_attn_gpu_failed";
+      return false;
     }
   }
   if (!run_resnet_cuda("decoder.mid.block_2", 512, 512)) return false;

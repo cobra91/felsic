@@ -64,6 +64,16 @@ int launch_vae_add_inplace_f32(float* d_dst,
                                const float* d_src,
                                uint64_t count,
                                void* stream = nullptr) noexcept;
+
+// Single-head online-softmax SDPA directly on NCHW [C, S] tensors (Flux AE mid.attn_1).
+// Requires 1 <= channels <= 1024 and 1 <= hw <= 65535.
+int launch_vae_mid_attn_sdpa_f32(const float* d_q,
+                                 const float* d_k,
+                                 const float* d_v,
+                                 float* d_out,
+                                 uint32_t channels,
+                                 uint32_t hw,
+                                 void* stream = nullptr) noexcept;
 #endif
 
 } // namespace felsic::kernels
