@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace felsic::video {
@@ -18,6 +19,12 @@ namespace felsic::video {
 class H3VaeDecoder {
 public:
   explicit H3VaeDecoder(const H3ImageVaeLoader& loader) : loader_(loader) {}
+  ~H3VaeDecoder();
+
+  H3VaeDecoder(const H3VaeDecoder&) = delete;
+  H3VaeDecoder& operator=(const H3VaeDecoder&) = delete;
+
+  void release_cache() const noexcept;
 
   // Runs the full ViT-VAE transformer stack on latent tokens [num_tokens, in_ch] (in_ch == 24)
   // and outputs projected patches [num_tokens, proj_out_dim].
@@ -33,6 +40,8 @@ public:
 
 private:
   const H3ImageVaeLoader& loader_;
+  mutable int cached_gpu_ = -1;
+  mutable std::unordered_map<std::string, void*> dev_cache_;
 };
 
 } // namespace felsic::video

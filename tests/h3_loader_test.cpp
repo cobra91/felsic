@@ -122,17 +122,17 @@ int main() {
   }
   std::cout << "[PASS] h3_loader_test synthetic Image ViT-VAE audit/index/read\n";
 
-  // 3b. Image & Video unpatchify mapping + NaN clamping tests.
+  // 3b. Image & Video unpatchify mapping + ImageNet unnorm + NaN clamping tests.
   {
     std::vector<float> img_p(2u * 2u * 768u, 0.0f);
-    img_p[0u * 256u + 0u] = 1.0f;       // R = 255 at (0,0)
-    img_p[1u * 256u + 0u] = -1.0f;      // G = 0 at (0,0)
+    img_p[0u * 256u + 0u] = 1.0f;       // R = round((1.0 * 0.229 + 0.485) * 255) = 182
+    img_p[1u * 256u + 0u] = -1.0f;      // G = round((-1.0 * 0.224 + 0.456) * 255) = 59
     img_p[2u * 256u + 0u] = std::numeric_limits<float>::quiet_NaN(); // B = 0 (NaN clamped)
     std::vector<uint8_t> rgb;
     uint32_t w = 0, h = 0;
     if (!felsic::video::unpatchify_h3_image_to_rgb24(img_p.data(), 2u, 2u, rgb, w, h) ||
         w != 32u || h != 32u || rgb.size() != 32u * 32u * 3u ||
-        rgb[0] != 255u || rgb[1] != 0u || rgb[2] != 0u) {
+        rgb[0] != 182u || rgb[1] != 59u || rgb[2] != 0u) {
       std::cerr << "FAIL unpatchify_h3_image_to_rgb24\n";
       return 1;
     }
@@ -141,7 +141,7 @@ int main() {
     uint32_t frames = 0, vw = 0, vh = 0;
     if (!felsic::video::unpatchify_h3_video_to_rgb24(vid_p.data(), 2u, 1u, 1u, vrgb, frames, vw, vh) ||
         frames != 8u || vw != 16u || vh != 16u || vrgb.size() != 8u * 16u * 16u * 3u ||
-        vrgb[0] != 255u) {
+        vrgb[0] != 182u) {
       std::cerr << "FAIL unpatchify_h3_video_to_rgb24\n";
       return 1;
     }

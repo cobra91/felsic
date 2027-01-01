@@ -88,6 +88,23 @@ struct DevBuf {
 
 } // namespace
 
+H3VaeDecoder::~H3VaeDecoder() {
+  release_cache();
+}
+
+void H3VaeDecoder::release_cache() const noexcept {
+#ifdef FELSIC_KERNELS_CUDA
+  if (!dev_cache_.empty()) {
+    if (cached_gpu_ >= 0) cudaSetDevice(cached_gpu_);
+    for (auto& kv : dev_cache_) {
+      if (kv.second) cudaFree(kv.second);
+    }
+    dev_cache_.clear();
+  }
+#endif
+  cached_gpu_ = -1;
+}
+
 bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
                                           uint32_t num_tokens,
                                           std::vector<float>& out_patches,
@@ -135,10 +152,41 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
   const uint32_t rope_pairs = rope_dim / 2u;
   const uint32_t pairs_per_axis = rope_pairs / n_rope_dims; // 8 pairs per axis
 
-  if (cudaSetDevice(gpu_index >= 0 ? gpu_index : 0) != cudaSuccess) {
+  const int dev_id = gpu_index >= 0 ? gpu_index : 0;
+  if (cached_gpu_ != -1 && cached_gpu_ != dev_id) {
+    release_cache();
+  }
+  if (cudaSetDevice(dev_id) != cudaSuccess) {
     error = "h3_vae_cuda_set_device_failed";
     return false;
   }
+  cached_gpu_ = dev_id;
+  constexpr size_t kVramHeadroomBytes = 1024ULL * 1024ULL * 1024ULL;
+  auto cached_upload_f16 = [&](const std::string& key, const H3VaeTensorView& tv,
+                               DevBuf& scratch, std::vector<uint16_t>& buf, const uint16_t*& out_ptr) -> bool {
+    const auto cit = dev_cache_.find(key);
+    if (cit != dev_cache_.end()) {
+      out_ptr = static_cast<const uint16_t*>(cit->second);
+      return true;
+    }
+    if (!loader_.read_tensor_f16(tv, buf, error)) return false;
+    const size_t bytes = buf.size() * sizeof(uint16_t);
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b > kVramHeadroomBytes && bytes < free_b - kVramHeadroomBytes) {
+      void* p = nullptr;
+      if (cudaMalloc(&p, bytes) == cudaSuccess) {
+        if (cudaMemcpy(p, buf.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess) {
+          dev_cache_[key] = p;
+          out_ptr = static_cast<const uint16_t*>(p);
+          return true;
+        }
+        cudaFree(p);
+      }
+    }
+    if (!scratch.upload(buf.data(), bytes, error)) return false;
+    out_ptr = scratch.as<uint16_t>();
+    return true;
+  };
 
   std::vector<uint16_t> pq_w, pq_b, xe_w, xe_b, reg_h, no_w, no_b, po_w, po_b;
   if (!loader_.read_tensor_f16(loader_.post_quant_w(), pq_w, error) ||
@@ -295,21 +343,27 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
     }
 
     DevBuf dn1, dn2, ds1, ds2, dqw, dqb, dow, dob, dw1, db1, dw2, db2;
-    auto load_up = [&](const H3VaeTensorView& tv, DevBuf& dst) -> bool {
-      return loader_.read_tensor_f16(tv, w_buf, error) &&
-             dst.upload(w_buf.data(), w_buf.size() * sizeof(uint16_t), error);
-    };
-    if (!load_up(blk.norm1_w, dn1) || !load_up(blk.norm2_w, dn2) ||
-        !load_up(blk.scale1, ds1) || !load_up(blk.scale2, ds2) ||
-        !load_up(blk.qkv_w, dqw) || !load_up(blk.qkv_b, dqb) ||
-        !load_up(blk.out_w, dow) || !load_up(blk.out_b, dob) ||
-        !load_up(blk.w1_w, dw1) || !load_up(blk.w1_b, db1) ||
-        !load_up(blk.w2_w, dw2) || !load_up(blk.w2_b, db2)) {
+    const uint16_t *pn1 = nullptr, *pn2 = nullptr, *ps1 = nullptr, *ps2 = nullptr;
+    const uint16_t *pqw = nullptr, *pqb = nullptr, *pow = nullptr, *pob = nullptr;
+    const uint16_t *pw1 = nullptr, *pb1 = nullptr, *pw2 = nullptr, *pb2 = nullptr;
+    const std::string bp = "b" + std::to_string(bi) + ".";
+    if (!cached_upload_f16(bp + "n1", blk.norm1_w, dn1, w_buf, pn1) ||
+        !cached_upload_f16(bp + "n2", blk.norm2_w, dn2, w_buf, pn2) ||
+        !cached_upload_f16(bp + "s1", blk.scale1, ds1, w_buf, ps1) ||
+        !cached_upload_f16(bp + "s2", blk.scale2, ds2, w_buf, ps2) ||
+        !cached_upload_f16(bp + "qw", blk.qkv_w, dqw, w_buf, pqw) ||
+        !cached_upload_f16(bp + "qb", blk.qkv_b, dqb, w_buf, pqb) ||
+        !cached_upload_f16(bp + "ow", blk.out_w, dow, w_buf, pow) ||
+        !cached_upload_f16(bp + "ob", blk.out_b, dob, w_buf, pob) ||
+        !cached_upload_f16(bp + "w1", blk.w1_w, dw1, w_buf, pw1) ||
+        !cached_upload_f16(bp + "b1", blk.w1_b, db1, w_buf, pb1) ||
+        !cached_upload_f16(bp + "w2", blk.w2_w, dw2, w_buf, pw2) ||
+        !cached_upload_f16(bp + "b2", blk.w2_b, db2, w_buf, pb2)) {
       return false;
     }
 
-    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), dn1.as<uint16_t>(), d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
-        kernels::launch_h3_f16_gemm_f32(dqw.as<uint16_t>(), dqb.as<uint16_t>(), d_norm.as<float>(), d_qkv.as<float>(), seq_len, dim * 3u, dim) != 0 ||
+    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), pn1, d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
+        kernels::launch_h3_f16_gemm_f32(pqw, pqb, d_norm.as<float>(), d_qkv.as<float>(), seq_len, dim * 3u, dim) != 0 ||
         cudaMemcpy(qkv_host.data(), d_qkv.ptr, qkv_host.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
       error = "h3_vae_block_qkv_failed:" + std::to_string(bi);
       return false;
@@ -337,16 +391,16 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
         cudaMemcpy(d_v.ptr, v_host.data(), v_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         kernels::launch_sdpa_noncausal_f32(d_q.as<float>(), d_k.as<float>(), d_v.as<float>(), d_norm.as<float>(),
                                            seq_len, heads, kHeadDim, sdpa_scale) != 0 ||
-        kernels::launch_h3_f16_gemm_f32(dow.as<uint16_t>(), dob.as<uint16_t>(), d_norm.as<float>(), d_attn_out.as<float>(), seq_len, dim, dim) != 0 ||
-        kernels::launch_h3_residual_scale_add_f16_f32(d_x.as<float>(), d_attn_out.as<float>(), ds1.as<uint16_t>(), d_x.as<float>(), seq_len, dim) != 0) {
+        kernels::launch_h3_f16_gemm_f32(pow, pob, d_norm.as<float>(), d_attn_out.as<float>(), seq_len, dim, dim) != 0 ||
+        kernels::launch_h3_residual_scale_add_f16_f32(d_x.as<float>(), d_attn_out.as<float>(), ps1, d_x.as<float>(), seq_len, dim) != 0) {
       error = "h3_vae_block_attn_failed:" + std::to_string(bi);
       return false;
     }
 
     const size_t ff1_bytes = static_cast<size_t>(seq_len) * ff_double * sizeof(float);
     const size_t half_bytes = static_cast<size_t>(seq_len) * ff_mid * sizeof(float);
-    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), dn2.as<uint16_t>(), d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
-        kernels::launch_h3_f16_gemm_f32(dw1.as<uint16_t>(), db1.as<uint16_t>(), d_norm.as<float>(), d_ff1.as<float>(), seq_len, ff_double, dim) != 0 ||
+    if (kernels::launch_h3_rmsnorm_f16_f32(d_x.as<float>(), pn2, d_norm.as<float>(), seq_len, dim, kEps) != 0 ||
+        kernels::launch_h3_f16_gemm_f32(pw1, pb1, d_norm.as<float>(), d_ff1.as<float>(), seq_len, ff_double, dim) != 0 ||
         cudaMemcpy(ff1_h.data(), d_ff1.ptr, ff1_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
       error = "h3_vae_block_ff1_failed:" + std::to_string(bi);
       return false;
@@ -360,8 +414,8 @@ bool H3VaeDecoder::decode_tokens_cuda_f32(const float* latents_f32,
         cudaMemcpy(d_up.ptr, up_h.data(), half_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
         kernels::launch_swiglu_fused_f32(d_gate.as<float>(), d_up.as<float>(), d_ff_act.as<float>(),
                                          static_cast<uint64_t>(seq_len) * ff_mid) != 0 ||
-        kernels::launch_h3_f16_gemm_f32(dw2.as<uint16_t>(), db2.as<uint16_t>(), d_ff_act.as<float>(), d_attn_out.as<float>(), seq_len, dim, ff_mid) != 0 ||
-        kernels::launch_h3_residual_scale_add_f16_f32(d_x.as<float>(), d_attn_out.as<float>(), ds2.as<uint16_t>(), d_x.as<float>(), seq_len, dim) != 0) {
+        kernels::launch_h3_f16_gemm_f32(pw2, pb2, d_ff_act.as<float>(), d_attn_out.as<float>(), seq_len, dim, ff_mid) != 0 ||
+        kernels::launch_h3_residual_scale_add_f16_f32(d_x.as<float>(), d_attn_out.as<float>(), ps2, d_x.as<float>(), seq_len, dim) != 0) {
       error = "h3_vae_block_ff2_failed:" + std::to_string(bi);
       return false;
     }

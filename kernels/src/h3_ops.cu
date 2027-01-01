@@ -265,6 +265,7 @@ __device__ __forceinline__ float bf16_bits_to_f32_dev(uint16_t b) {
 }
 
 // Warp-per-output (token, row) batched F16 GEMM (covers H3 ViT-VAE, adaln_proj, patch_proj).
+// Warp-per-(row, tile of 8 tokens) batched F16 GEMM: loads each weight once per 8 tokens.
 __global__ void h3_f16_gemm_kernel(const uint16_t* __restrict__ w_f16,
                                    const uint16_t* __restrict__ bias_f16,
                                    const float* __restrict__ x,
@@ -272,24 +273,33 @@ __global__ void h3_f16_gemm_kernel(const uint16_t* __restrict__ w_f16,
                                    uint32_t m_tokens,
                                    uint32_t n_rows,
                                    uint32_t k_cols) {
+  constexpr uint32_t kTm = 8u;
   const uint32_t row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t tok = blockIdx.y;
-  if (row >= n_rows || tok >= m_tokens) return;
+  const uint32_t tok_base = blockIdx.y * kTm;
+  if (row >= n_rows || tok_base >= m_tokens) return;
+  const uint32_t t_cnt = min(kTm, m_tokens - tok_base);
 
   const uint16_t* wrow = w_f16 + static_cast<size_t>(row) * k_cols;
-  const float* xtok = x + static_cast<size_t>(tok) * k_cols;
-  float acc = 0.0f;
+  float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t k = lane; k < k_cols; k += 32u) {
-    acc += f16_bits_to_f32_dev(wrow[k]) * xtok[k];
+    const float wv = f16_bits_to_f32_dev(wrow[k]);
+    #pragma unroll
+    for (uint32_t tm = 0; tm < kTm; ++tm) {
+      if (tm < t_cnt) acc[tm] += wv * x[static_cast<size_t>(tok_base + tm) * k_cols + k];
+    }
   }
+  const float bias = bias_f16 ? f16_bits_to_f32_dev(bias_f16[row]) : 0.0f;
   #pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    acc += __shfl_down_sync(0xFFFFFFFFu, acc, offset);
-  }
-  if (lane == 0u) {
-    if (bias_f16) acc += f16_bits_to_f32_dev(bias_f16[row]);
-    y[static_cast<size_t>(tok) * n_rows + row] = acc;
+  for (uint32_t tm = 0; tm < kTm; ++tm) {
+    if (tm < t_cnt) {
+      float a = acc[tm];
+      #pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1) {
+        a += __shfl_down_sync(0xFFFFFFFFu, a, offset);
+      }
+      if (lane == 0u) y[static_cast<size_t>(tok_base + tm) * n_rows + row] = a + bias;
+    }
   }
 }
 
@@ -527,75 +537,82 @@ __global__ void h3_iq2xxs_gemm_kernel(const BlockIQ2XXS* __restrict__ w,
   }
 }
 
-// Warp-per-output (token, row) batched Q2_K GEMM with on-the-fly register dequantization.
+// Warp-per-(row, tile of 8 tokens) batched Q2_K GEMM with on-the-fly register dequantization.
 __global__ void h3_q2k_gemm_kernel(const BlockQ2K* __restrict__ w,
                                    const float* __restrict__ x,
                                    float* __restrict__ y,
                                    uint32_t m_tokens,
                                    uint32_t n_rows,
                                    uint32_t k_cols) {
-  const uint32_t warp_id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  constexpr uint32_t kTm = 8u;
+  const uint32_t row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t row = warp_id;
-  const uint32_t tok = blockIdx.y;
-  if (row >= n_rows || tok >= m_tokens) return;
+  const uint32_t tok_base = blockIdx.y * kTm;
+  if (row >= n_rows || tok_base >= m_tokens) return;
+  const uint32_t t_cnt = min(kTm, m_tokens - tok_base);
 
   const uint32_t nb = k_cols / kQkK;
   const BlockQ2K* wrow = w + static_cast<size_t>(row) * nb;
-  const float* xtok = x + static_cast<size_t>(tok) * k_cols;
-
-  float acc = 0.0f;
+  float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockQ2K& blk = wrow[b];
     const float d = f16_bits_to_f32_dev(blk.d);
     const float dmin = f16_bits_to_f32_dev(blk.dmin);
-    const float* xb = xtok + static_cast<size_t>(b) * kQkK;
+    const uint32_t k_base = b * kQkK;
 
-    // 2 halves of 128 weights, each half has 4 shift groups of 32 weights (1 weight/lane).
     for (uint32_t h = 0; h < 2u; ++h) {
       const uint32_t q_base = h * 32u;
       const uint32_t s_base = h * 8u;
       const uint8_t qbyte = blk.qs[q_base + lane];
-      const uint32_t sub = lane >> 4; // 0 for 0..15, 1 for 16..31
+      const uint32_t sub = lane >> 4;
       for (uint32_t sh = 0; sh < 4u; ++sh) {
         const uint8_t sc_byte = blk.scales[s_base + sh * 2u + sub];
         const float dl = d * static_cast<float>(sc_byte & 0x0Fu);
         const float ml = dmin * static_cast<float>(sc_byte >> 4);
         const uint8_t qv = (qbyte >> (sh * 2u)) & 0x03u;
-        acc += (dl * static_cast<float>(qv) - ml) * xb[h * 128u + sh * 32u + lane];
+        const float wv = dl * static_cast<float>(qv) - ml;
+        const uint32_t k_col = k_base + h * 128u + sh * 32u + lane;
+        #pragma unroll
+        for (uint32_t tm = 0; tm < kTm; ++tm) {
+          if (tm < t_cnt) acc[tm] += wv * x[static_cast<size_t>(tok_base + tm) * k_cols + k_col];
+        }
       }
     }
   }
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    acc += __shfl_down_sync(0xFFFFFFFFu, acc, offset);
-  }
-  if (lane == 0u) {
-    y[static_cast<size_t>(tok) * n_rows + row] = acc;
+  #pragma unroll
+  for (uint32_t tm = 0; tm < kTm; ++tm) {
+    if (tm < t_cnt) {
+      float a = acc[tm];
+      #pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1) {
+        a += __shfl_down_sync(0xFFFFFFFFu, a, offset);
+      }
+      if (lane == 0u) y[static_cast<size_t>(tok_base + tm) * n_rows + row] = a;
+    }
   }
 }
 
-// Warp-per-output (token, row) batched Q3_K GEMM with on-the-fly register dequantization.
+// Warp-per-(row, tile of 8 tokens) batched Q3_K GEMM with on-the-fly register dequantization.
 __global__ void h3_q3k_gemm_kernel(const BlockQ3K* __restrict__ w,
                                    const float* __restrict__ x,
                                    float* __restrict__ y,
                                    uint32_t m_tokens,
                                    uint32_t n_rows,
                                    uint32_t k_cols) {
-  const uint32_t warp_id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  constexpr uint32_t kTm = 8u;
+  const uint32_t row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t row = warp_id;
-  const uint32_t tok = blockIdx.y;
-  if (row >= n_rows || tok >= m_tokens) return;
+  const uint32_t tok_base = blockIdx.y * kTm;
+  if (row >= n_rows || tok_base >= m_tokens) return;
+  const uint32_t t_cnt = min(kTm, m_tokens - tok_base);
 
   const uint32_t nb = k_cols / kQkK;
   const BlockQ3K* wrow = w + static_cast<size_t>(row) * nb;
-  const float* xtok = x + static_cast<size_t>(tok) * k_cols;
-
-  float acc = 0.0f;
+  float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockQ3K& blk = wrow[b];
     const float d = f16_bits_to_f32_dev(blk.d);
-    const float* xb = xtok + static_cast<size_t>(b) * kQkK;
+    const uint32_t k_base = b * kQkK;
     const uint8_t hm = blk.hmask[lane];
     const uint32_t sub = lane >> 4;
     for (uint32_t h = 0; h < 2u; ++h) {
@@ -605,43 +622,51 @@ __global__ void h3_q3k_gemm_kernel(const BlockQ3K* __restrict__ w,
         const int8_t sc = unpack_q3k_scale_h3(blk.scales, static_cast<int>(bit * 2u + sub));
         const int8_t q2 = static_cast<int8_t>((qbyte >> (sh * 2u)) & 0x03u);
         const int8_t q3 = static_cast<int8_t>(q2 - ((hm & (1u << bit)) ? 0 : 4));
-        acc += (d * static_cast<float>(sc) * static_cast<float>(q3)) * xb[h * 128u + sh * 32u + lane];
+        const float wv = d * static_cast<float>(sc) * static_cast<float>(q3);
+        const uint32_t k_col = k_base + h * 128u + sh * 32u + lane;
+        #pragma unroll
+        for (uint32_t tm = 0; tm < kTm; ++tm) {
+          if (tm < t_cnt) acc[tm] += wv * x[static_cast<size_t>(tok_base + tm) * k_cols + k_col];
+        }
       }
     }
   }
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    acc += __shfl_down_sync(0xFFFFFFFFu, acc, offset);
-  }
-  if (lane == 0u) {
-    y[static_cast<size_t>(tok) * n_rows + row] = acc;
+  #pragma unroll
+  for (uint32_t tm = 0; tm < kTm; ++tm) {
+    if (tm < t_cnt) {
+      float a = acc[tm];
+      #pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1) {
+        a += __shfl_down_sync(0xFFFFFFFFu, a, offset);
+      }
+      if (lane == 0u) y[static_cast<size_t>(tok_base + tm) * n_rows + row] = a;
+    }
   }
 }
 
-// Warp-per-output (token, row) batched Q4_K GEMM with on-the-fly register dequantization.
+// Warp-per-(row, tile of 8 tokens) batched Q4_K GEMM with on-the-fly register dequantization.
 __global__ void h3_q4k_gemm_kernel(const BlockQ4K* __restrict__ w,
                                    const float* __restrict__ x,
                                    float* __restrict__ y,
                                    uint32_t m_tokens,
                                    uint32_t n_rows,
                                    uint32_t k_cols) {
-  const uint32_t warp_id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  constexpr uint32_t kTm = 8u;
+  const uint32_t row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t row = warp_id;
-  const uint32_t tok = blockIdx.y;
-  if (row >= n_rows || tok >= m_tokens) return;
+  const uint32_t tok_base = blockIdx.y * kTm;
+  if (row >= n_rows || tok_base >= m_tokens) return;
+  const uint32_t t_cnt = min(kTm, m_tokens - tok_base);
 
   const uint32_t nb = k_cols / kQkK;
   const BlockQ4K* wrow = w + static_cast<size_t>(row) * nb;
-  const float* xtok = x + static_cast<size_t>(tok) * k_cols;
-
-  float acc = 0.0f;
+  float acc[kTm] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   for (uint32_t b = 0; b < nb; ++b) {
     const BlockQ4K& blk = wrow[b];
     const float d = f16_bits_to_f32_dev(blk.d);
     const float dmin = f16_bits_to_f32_dev(blk.dmin);
-    const float* xb = xtok + static_cast<size_t>(b) * kQkK;
+    const uint32_t k_base = b * kQkK;
 
-    // 8 groups of 32 weights; each lane handles 1 weight per group -> full coalescing.
     for (uint32_t g = 0; g < 8u; ++g) {
       uint8_t sc = 0, mn = 0;
       get_scale_min_q4k_dev(g, blk.scales, sc, mn);
@@ -651,15 +676,23 @@ __global__ void h3_q4k_gemm_kernel(const BlockQ4K* __restrict__ w,
       const uint8_t qbyte = blk.qs[byte_idx];
       const uint8_t qval = ((g & 1u) == 0u) ? (qbyte & 0x0Fu) : (qbyte >> 4);
       const float wv = d1 * static_cast<float>(qval) - m1;
-      acc += wv * xb[g * 32u + lane];
+      const uint32_t k_col = k_base + g * 32u + lane;
+      #pragma unroll
+      for (uint32_t tm = 0; tm < kTm; ++tm) {
+        if (tm < t_cnt) acc[tm] += wv * x[static_cast<size_t>(tok_base + tm) * k_cols + k_col];
+      }
     }
   }
-
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    acc += __shfl_down_sync(0xFFFFFFFFu, acc, offset);
-  }
-  if (lane == 0u) {
-    y[static_cast<size_t>(tok) * n_rows + row] = acc;
+  #pragma unroll
+  for (uint32_t tm = 0; tm < kTm; ++tm) {
+    if (tm < t_cnt) {
+      float a = acc[tm];
+      #pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1) {
+        a += __shfl_down_sync(0xFFFFFFFFu, a, offset);
+      }
+      if (lane == 0u) y[static_cast<size_t>(tok_base + tm) * n_rows + row] = a;
+    }
   }
 }
 
@@ -1080,7 +1113,7 @@ int launch_h3_f16_gemm_f32(const uint16_t* d_w_f16,
   if (!d_w_f16 || !d_x || !d_y || m_tokens == 0u || m_tokens > 65535u || n_rows == 0u || k_cols == 0u) return -1;
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
-  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, m_tokens, 1u);
+  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
   h3_f16_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
       d_w_f16, d_bias_f16, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
@@ -1131,7 +1164,7 @@ int launch_h3_q2k_gemm_f32(const BlockQ2K* d_w,
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
-  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, m_tokens, 1u);
+  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
   h3_q2k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
@@ -1148,7 +1181,7 @@ int launch_h3_q3k_gemm_f32(const BlockQ3K* d_w,
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
-  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, m_tokens, 1u);
+  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
   h3_q3k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
@@ -1165,7 +1198,7 @@ int launch_h3_q4k_gemm_f32(const BlockQ4K* d_w,
       k_cols == 0u || (k_cols % kQkK) != 0u) return -1;
   const uint32_t warps_per_block = 4u;
   const uint32_t threads = warps_per_block * 32u;
-  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, m_tokens, 1u);
+  const dim3 grid(1u + (n_rows - 1u) / warps_per_block, (m_tokens + 7u) / 8u, 1u);
   h3_q4k_gemm_kernel<<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
       d_w, d_x, d_y, m_tokens, n_rows, k_cols);
   return static_cast<int>(cudaGetLastError());
