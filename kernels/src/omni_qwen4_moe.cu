@@ -491,36 +491,74 @@ __global__ void qwen4_grouped_moe_down_sum_indirect_kernel(uint32_t down_type,
   }
 }
 
-// Fast SMEM-cached Q8_0 GEMV (8 warps / block, 2 rows / warp = 16 rows / block, x in SMEM).
+__device__ __forceinline__ float dot_q8_0_row_q8_dp4a(const uint8_t* __restrict__ row_ptr,
+                                                     const int8_t* __restrict__ s_xq,
+                                                     const float* __restrict__ s_xs,
+                                                     uint32_t cols,
+                                                     uint32_t lane) {
+  const uint32_t bpr = cols >> 5;
+  const int32_t* xq32 = reinterpret_cast<const int32_t*>(s_xq);
+  float acc = 0.0f;
+  for (uint32_t b = lane; b < bpr; b += 32u) {
+    const uint8_t* blk = row_ptr + static_cast<size_t>(b) * 34u;
+    const float s = fp16_to_f32_d(*reinterpret_cast<const uint16_t*>(blk));
+    const uint32_t odd = reinterpret_cast<uintptr_t>(blk + 2) & 2u;
+    const uint32_t* p32 = reinterpret_cast<const uint32_t*>(blk + 2 - odd);
+    int32_t idot = 0;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+      const uint32_t lo = p32[j];
+      const uint32_t hi = odd
+          ? ((j < 7 || b + 1u < bpr)
+                 ? p32[j + 1]
+                 : static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(blk + 32)))
+          : 0u;
+      const uint32_t q = odd ? __funnelshift_r(lo, hi, 16) : lo;
+      idot = __dp4a(static_cast<int32_t>(q), xq32[b * 8u + j], idot);
+    }
+    acc = fmaf(s * s_xs[b], static_cast<float>(idot), acc);
+  }
+  return warp_sum_d(acc);
+}
+
+// Fast SMEM-cached Q8_0 GEMV (8 warps / block, 2 rows / warp = 16 rows / block, Q8_1 + __dp4a!).
 template <int kWarpsPerBlock>
 __global__ void q8_0_gemv_fast_kernel(const uint8_t* __restrict__ w,
                                       const float* __restrict__ x,
                                       float* __restrict__ y,
                                       uint32_t rows,
                                       uint32_t cols) {
-  extern __shared__ float s_x[];
+  extern __shared__ uint8_t s_raw[];
+  int8_t* s_xq = reinterpret_cast<int8_t*>(s_raw);
+  float* s_xs = reinterpret_cast<float*>(s_raw + ((cols + 15u) & ~15u));
   const uint32_t tid = threadIdx.x;
   const uint32_t lane = tid & 31u;
   const uint32_t warp = tid >> 5;
-  const uint32_t nthreads = kWarpsPerBlock * 32u;
+  const uint32_t ngroups = cols >> 5;
 
-  const uint32_t c4 = cols >> 2;
-  const float4* x4 = reinterpret_cast<const float4*>(x);
-  float4* sx4 = reinterpret_cast<float4*>(s_x);
-  for (uint32_t i = tid; i < c4; i += nthreads) {
-    sx4[i] = x4[i];
+  for (uint32_t g = warp; g < ngroups; g += kWarpsPerBlock) {
+    const float v = x[g * 32u + lane];
+    float amax = fabsf(v);
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, off));
+    }
+    const float d = amax / 127.0f;
+    const float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    s_xq[g * 32u + lane] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv_d))));
+    if (lane == 0) s_xs[g] = d;
   }
   __syncthreads();
 
   const uint64_t rb = static_cast<uint64_t>(cols >> 5) * 34u;
   const uint32_t r0 = blockIdx.x * (kWarpsPerBlock * 2u) + warp * 2u;
   if (r0 < rows) {
-    const float v0 = dot_quant_row_smem(8u, w + static_cast<size_t>(r0) * rb, s_x, cols, lane);
+    const float v0 = dot_q8_0_row_q8_dp4a(w + static_cast<size_t>(r0) * rb, s_xq, s_xs, cols, lane);
     if (lane == 0) y[r0] = v0;
   }
   const uint32_t r1 = r0 + 1u;
   if (r1 < rows) {
-    const float v1 = dot_quant_row_smem(8u, w + static_cast<size_t>(r1) * rb, s_x, cols, lane);
+    const float v1 = dot_q8_0_row_q8_dp4a(w + static_cast<size_t>(r1) * rb, s_xq, s_xs, cols, lane);
     if (lane == 0) y[r1] = v1;
   }
 }
@@ -992,7 +1030,8 @@ int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
       (reinterpret_cast<uintptr_t>(d_w) & 1u) != 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
-  const size_t smem = static_cast<size_t>(cols) * sizeof(float);
+  const size_t smem = static_cast<size_t>((cols + 15u) & ~15u) +
+                      static_cast<size_t>(cols >> 5) * sizeof(float);
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
   constexpr int kWarps = 8;
   const dim3 grid((rows + (kWarps * 2u) - 1u) / (kWarps * 2u));
