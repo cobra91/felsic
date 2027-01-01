@@ -134,11 +134,117 @@ int test_type(uint32_t ggml_type, const char* name, uint32_t rows, uint32_t cols
     max_rel = std::max(max_rel, rel);
     if (err > atol && rel > rtol) ok = false;
   }
+  // Unaligned pointer fallback parity test (+1 byte weight & +1 float activation offsets!)
+  {
+    void* d_w_raw = nullptr;
+    float* d_x_raw = nullptr;
+    float* d_y_un = nullptr;
+    if (cudaMalloc(&d_w_raw, h_w.size() + 16) != cudaSuccess ||
+        cudaMalloc(&d_x_raw, (cols + 4) * sizeof(float)) != cudaSuccess ||
+        cudaMalloc(&d_y_un, rows * sizeof(float)) != cudaSuccess) {
+      if (d_w_raw) cudaFree(d_w_raw);
+      if (d_x_raw) cudaFree(d_x_raw);
+      if (d_y_un) cudaFree(d_y_un);
+      return 1;
+    }
+    // Dense F32/F16/BF16 keep element alignment (2B/4B) while testing non-16B alignment;
+    // delegated h3_ops/klein9b_ops types (Q4_0/Q2_K/IQ2_XXS) keep natural block alignment + unaligned x;
+    // all omni_kquant / omni_quant_dispatch packed quant structs test +1B unaligned weight + +1-float unaligned x!
+    const size_t w_off = (ggml_type == 10u || ggml_type == 16u || ggml_type == 2u)
+                             ? 0u
+                             : ((ggml_type == 0u) ? 4u : ((ggml_type == 1u || ggml_type == 30u) ? 2u : 1u));
+    void* d_w_un = static_cast<uint8_t*>(d_w_raw) + w_off;
+    float* d_x_un = d_x_raw + 1;
+    const bool ok_u =
+        (cudaMemcpy(d_w_un, h_w.data(), h_w.size(), cudaMemcpyHostToDevice) == cudaSuccess) &&
+        (cudaMemcpy(d_x_un, h_x.data(), cols * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess) &&
+        (felsic::kernels::launch_quant_gemv_f32(ggml_type, d_w_un, d_x_un, d_y_un, rows, cols) == 0) &&
+        (cudaMemcpy(h_out.data(), d_y_un, rows * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess);
+    cudaFree(d_w_raw);
+    cudaFree(d_x_raw);
+    cudaFree(d_y_un);
+    if (!ok_u) {
+      std::cerr << "[FAIL] unaligned launch failed for " << name << "\n";
+      return 1;
+    }
+    for (uint32_t r = 0; r < rows; ++r) {
+      const float err = std::fabs(h_out[r] - h_ref[r]);
+      const float rel = err / (std::max)(1e-6f, std::fabs(h_ref[r]));
+      if (!std::isfinite(h_out[r]) || (err > atol && rel > rtol)) {
+        std::cerr << "[FAIL] unaligned parity failed for " << name << " err=" << err << "\n";
+        return 1;
+      }
+    }
+  }
+
   std::cout << "  [" << std::left << std::setw(8) << name << " " << std::right << std::setw(3) << rows
             << "x" << std::left << std::setw(3) << cols << "] max_abs=" << std::scientific
             << std::setprecision(2) << max_abs << " max_rel=" << max_rel
             << " -> " << (ok ? "PASS" : "FAIL") << "\n";
   return ok ? 0 : 1;
+}
+
+int bench_dispatch_bw(uint32_t ggml_type, const char* name, uint32_t rows, uint32_t cols) {
+  const uint64_t rb = felsic::kernels::quant_row_bytes(ggml_type, cols);
+  if (rb == 0ULL) return 1;
+  const size_t w_bytes = static_cast<size_t>(rb * rows);
+  void* d_w = nullptr;
+  float* d_x = nullptr;
+  float* d_y = nullptr;
+  if (cudaMalloc(&d_w, w_bytes) != cudaSuccess ||
+      cudaMalloc(&d_x, cols * sizeof(float)) != cudaSuccess ||
+      cudaMalloc(&d_y, rows * sizeof(float)) != cudaSuccess) {
+    if (d_w) cudaFree(d_w);
+    if (d_x) cudaFree(d_x);
+    if (d_y) cudaFree(d_y);
+    return 1;
+  }
+  cudaMemset(d_w, 0x38, w_bytes);
+  cudaMemset(d_x, 0x3C, cols * sizeof(float));
+  for (int i = 0; i < 10; ++i) {
+    if (felsic::kernels::launch_quant_gemv_f32(ggml_type, d_w, d_x, d_y, rows, cols) != 0) {
+      cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+      return 1;
+    }
+  }
+  if (cudaDeviceSynchronize() != cudaSuccess) {
+    cudaFree(d_w); cudaFree(d_x); cudaFree(d_y);
+    return 1;
+  }
+  cudaEvent_t ev0{}, ev1{};
+  cudaEventCreate(&ev0);
+  cudaEventCreate(&ev1);
+  std::vector<float> times;
+  times.reserve(60);
+  bool bench_ok = true;
+  for (int i = 0; i < 60; ++i) {
+    cudaEventRecord(ev0);
+    if (felsic::kernels::launch_quant_gemv_f32(ggml_type, d_w, d_x, d_y, rows, cols) != 0) {
+      bench_ok = false;
+      break;
+    }
+    cudaEventRecord(ev1);
+    if (cudaEventSynchronize(ev1) != cudaSuccess) {
+      bench_ok = false;
+      break;
+    }
+    float ms = 0.0f;
+    cudaEventElapsedTime(&ms, ev0, ev1);
+    times.push_back(ms);
+  }
+  cudaEventDestroy(ev0);
+  cudaEventDestroy(ev1);
+  cudaFree(d_w);
+  cudaFree(d_x);
+  cudaFree(d_y);
+  if (!bench_ok || times.empty()) return 1;
+  std::sort(times.begin(), times.end());
+  const float ms = times[times.size() / 2];
+  const double gbps = (ms > 0.0f) ? ((static_cast<double>(w_bytes + (cols + rows) * sizeof(float)) / (ms * 1e-3)) / 1e9) : 0.0;
+  std::cout << "  [BENCH " << std::left << std::setw(7) << name << " " << rows << "x" << cols
+            << "] median=" << std::fixed << std::setprecision(4) << ms << " ms | "
+            << std::setprecision(1) << gbps << " GB/s\n";
+  return 0;
 }
 #endif
 
@@ -171,6 +277,30 @@ int main() {
     for (const auto& c : kCases) {
       if (test_type(c.t, c.name, 64u, 256u, rng) != 0) return 1;
       if (test_type(c.t, c.name, 5u, 256u, rng) != 0) return 1; // odd tail-warp
+    }
+    // Edge-case non-multiple-of-4/8 cols (F32/F16/BF16), bpr<8 idle-lane tails (Q4_1/Q5_0/Q5_1/Q8_1), and odd bpr=3 K-quants!
+    static constexpr Case kDenseCases[] = {{0u, "F32"}, {1u, "F16"}, {30u, "BF16"}};
+    for (const auto& c : kDenseCases) {
+      if (test_type(c.t, c.name, 5u, 13u, rng) != 0) return 1;
+      if (test_type(c.t, c.name, 5u, 4u, rng) != 0) return 1;
+    }
+    static constexpr Case kBlk32Cases[] = {{3u, "Q4_1"}, {6u, "Q5_0"}, {7u, "Q5_1"}, {9u, "Q8_1"}};
+    for (const auto& c : kBlk32Cases) {
+      if (test_type(c.t, c.name, 5u, 32u, rng) != 0) return 1;
+      if (test_type(c.t, c.name, 5u, 96u, rng) != 0) return 1;
+    }
+    static constexpr Case kBlk256Cases[] = {{11u, "Q3_K"}, {12u, "Q4_K"}, {13u, "Q5_K"},
+                                            {14u, "Q6_K"}, {21u, "IQ3_S"}, {23u, "IQ4_XS"}};
+    for (const auto& c : kBlk256Cases) {
+      if (test_type(c.t, c.name, 5u, 768u, rng) != 0) return 1;
+    }
+    std::cout << "\n  --- Sustained 4096x2048 Throughput ---\n";
+    static constexpr Case kBenchCases[] = {
+        {0u, "F32"}, {1u, "F16"}, {30u, "BF16"},
+        {3u, "Q4_1"}, {6u, "Q5_0"}, {7u, "Q5_1"},
+        {9u, "Q8_1"}, {21u, "IQ3_S"}};
+    for (const auto& c : kBenchCases) {
+      if (bench_dispatch_bw(c.t, c.name, 4096u, 2048u) != 0) return 1;
     }
   }
   if (felsic::kernels::quant_type_supported(999u) || felsic::kernels::quant_row_bytes(999u, 256u) != 0ULL) {

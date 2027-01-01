@@ -206,6 +206,13 @@ int run_on_device(int dev_idx) {
             return felsic::kernels::launch_iq4xs_gemv_f32(w, x, y, r, c);
           }, false) != 0) return 1;
 
+  if (bench_quant<felsic::kernels::BlockIQ4XS>(
+          "IQ4_XS 4096x2048(8ex)", 4096, 2048, rng,
+          felsic::kernels::iq4xs_gemv_ref_f32,
+          [](const auto* w, const auto* x, auto* y, uint32_t r, uint32_t c) {
+            return felsic::kernels::launch_iq4xs_gemv_f32(w, x, y, r, c);
+          }, false) != 0) return 1;
+
   // Edge-case tail-warp & single-block parity tests (AGENTS.md §6):
   if (bench_quant<felsic::kernels::BlockQ8_0>(
           "Q8_0   5x32   (tail)", 5, 32, rng,
