@@ -6,7 +6,7 @@ Inspired directly by the proven collaboration pattern on **`Niko1221/Strata#1013
 - **Zero-GGML runtime**: parse GGUF directly (`engines/omni/src/gguf_reader.cpp`), dispatch straight into Felsic CUDA/CPU kernels.
 - **Zero stack / zero register spills** on hot kernels (`-Xptxas=-v` audited before landing).
 - **Exact FP32 parity oracle FIRST** (via `.agents/skills/felsic-cuda-kernel/SKILL.md` + `tests/kernels_bench.cpp`).
-- **Dual-SM native build by default**: `sm_89` (`RTX 4060 Ti`) + `sm_120` (`RTX 5080`), ready to expand to `sm_75;80;86;89;90;120a` and optional HIP/SYCL later.
+- **Triple-SM native build by default**: `sm_86` (`RTX 3070/3090`, Ampere) + `sm_89` (`RTX 4060 Ti`, Ada) + `sm_120` (`RTX 5080`, Blackwell), ready to expand to `sm_75;80;90;120a` and optional HIP/SYCL later.
 - **Every benchmark cited must be empirically measured** on target hardware.
 
 ## 2. Module Mapping (`nemochonk` -> `Felsic`)
