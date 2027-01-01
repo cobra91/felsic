@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -113,13 +114,18 @@ Klein9BDitRunner::~Klein9BDitRunner() {
 
 void Klein9BDitRunner::release_cache() noexcept {
 #ifdef FELSIC_KERNELS_CUDA
-  if (!q40_dev_cache_.empty() || !bf16_u16_dev_cache_.empty()) {
+  if (weight_arena_ || !q40_dev_cache_.empty() || !bf16_u16_dev_cache_.empty()) {
     (void)cudaSetDevice(gpu_index_);
-    for (auto& [_, ptr] : q40_dev_cache_) {
-      if (ptr) cudaFree(ptr);
-    }
-    for (auto& [_, ptr] : bf16_u16_dev_cache_) {
-      if (ptr) cudaFree(ptr);
+    if (weight_arena_) {
+      cudaFree(weight_arena_);
+      weight_arena_ = nullptr;
+    } else {
+      for (auto& [_, ptr] : q40_dev_cache_) {
+        if (ptr) cudaFree(ptr);
+      }
+      for (auto& [_, ptr] : bf16_u16_dev_cache_) {
+        if (ptr) cudaFree(ptr);
+      }
     }
   }
 #endif
@@ -173,6 +179,115 @@ bool Klein9BDitRunner::load(std::string& error) {
   }
   std::sort(ordered.begin(), ordered.end(),
             [](const auto& a, const auto& b) { return a.second->abs_offset < b.second->abs_offset; });
+
+#ifdef FELSIC_KERNELS_CUDA
+  // Fast path: 1 single cudaMalloc arena + 1 contiguous 64 MiB pinned async streaming read.
+  // Eliminates 201 cudaMalloc calls and 201 seekg/read syscalls for full NVMe bandwidth.
+  if (cuda_resident_ && !ordered.empty()) {
+    const uint64_t first_off = ordered.front().second->abs_offset;
+    uint64_t last_end = first_off;
+    uint64_t packed_sum = 0;
+    bool all_aligned = true;
+    for (const auto& [name, ep] : ordered) {
+      const Entry& e = *ep;
+      uint64_t ne = 1;
+      for (uint64_t d : e.dims) ne *= d;
+      uint64_t b = 0;
+      if (e.ggml_type == 30u) {
+        if (ne > std::numeric_limits<uint64_t>::max() / 2ULL) { all_aligned = false; break; }
+        b = ne * 2ULL;
+      } else if (e.ggml_type == 2u) {
+        if ((ne % kernels::kQk40) != 0) {
+          release_cache();
+          error = "bad_q40_ne:" + name;
+          return false;
+        }
+        const uint64_t nb = ne / kernels::kQk40;
+        if (nb > std::numeric_limits<uint64_t>::max() / sizeof(kernels::BlockQ4_0)) { all_aligned = false; break; }
+        b = nb * sizeof(kernels::BlockQ4_0);
+      } else {
+        continue;
+      }
+      if (b > std::numeric_limits<uint64_t>::max() - packed_sum ||
+          b > std::numeric_limits<uint64_t>::max() - e.abs_offset ||
+          ((e.abs_offset - first_off) & 15ULL) != 0ULL) {
+        all_aligned = false;
+        break;
+      }
+      packed_sum += b;
+      if (e.abs_offset + b > last_end) last_end = e.abs_offset + b;
+    }
+    const uint64_t span = (last_end > first_off) ? (last_end - first_off) : 0ULL;
+    // Only use single contiguous span if file has <= 64 MiB gap overhead and all offsets are 16B aligned.
+    if (all_aligned && span > 0 &&
+        span <= std::numeric_limits<size_t>::max() &&
+        (span <= packed_sum || (span - packed_sum) <= (64ULL << 20))) {
+      constexpr size_t kChunk = 64ULL << 20; // 64 MiB
+      const size_t chunk_sz = static_cast<size_t>(std::min<uint64_t>(span, kChunk));
+      void* arena = nullptr;
+      cudaStream_t st = nullptr;
+      uint8_t* pbuf[2] = {nullptr, nullptr};
+      cudaEvent_t pev[2] = {nullptr, nullptr};
+      if (cudaMalloc(&arena, static_cast<size_t>(span)) == cudaSuccess &&
+          cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess &&
+          cudaHostAlloc(&pbuf[0], chunk_sz, cudaHostAllocDefault) == cudaSuccess &&
+          cudaHostAlloc(&pbuf[1], chunk_sz, cudaHostAllocDefault) == cudaSuccess &&
+          cudaEventCreateWithFlags(&pev[0], cudaEventDisableTiming) == cudaSuccess &&
+          cudaEventCreateWithFlags(&pev[1], cudaEventDisableTiming) == cudaSuccess) {
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(first_off), std::ios::beg);
+        uint64_t done = 0;
+        int slot = 0;
+        bool ok = true;
+        while (done < span) {
+          const size_t n = static_cast<size_t>(std::min<uint64_t>(span - done, chunk_sz));
+          (void)cudaEventSynchronize(pev[slot]);
+          f.read(reinterpret_cast<char*>(pbuf[slot]), static_cast<std::streamsize>(n));
+          if (static_cast<size_t>(f.gcount()) != n) { ok = false; break; }
+          if (cudaMemcpyAsync(static_cast<uint8_t*>(arena) + done, pbuf[slot], n,
+                              cudaMemcpyHostToDevice, st) != cudaSuccess) {
+            ok = false;
+            break;
+          }
+          (void)cudaEventRecord(pev[slot], st);
+          done += n;
+          slot ^= 1;
+        }
+        (void)cudaStreamSynchronize(st);
+        cudaEventDestroy(pev[0]); cudaEventDestroy(pev[1]);
+        cudaFreeHost(pbuf[0]); cudaFreeHost(pbuf[1]);
+        cudaStreamDestroy(st);
+        if (ok) {
+          weight_arena_ = arena;
+          uint8_t* base = static_cast<uint8_t*>(arena);
+          try {
+            for (const auto& [name, ep] : ordered) {
+              const Entry& e = *ep;
+              void* ptr = base + (e.abs_offset - first_off);
+              if (e.ggml_type == 30u) bf16_u16_dev_cache_.emplace(name, ptr);
+              else if (e.ggml_type == 2u) q40_dev_cache_.emplace(name, ptr);
+            }
+          } catch (...) {
+            release_cache();
+            report_.ok = false;
+            throw;
+          }
+          return true;
+        }
+        cudaFree(arena);
+        (void)cudaGetLastError();
+      } else {
+        if (pev[0]) cudaEventDestroy(pev[0]);
+        if (pev[1]) cudaEventDestroy(pev[1]);
+        if (pbuf[0]) cudaFreeHost(pbuf[0]);
+        if (pbuf[1]) cudaFreeHost(pbuf[1]);
+        if (st) cudaStreamDestroy(st);
+        if (arena) cudaFree(arena);
+        (void)cudaGetLastError();
+      }
+    }
+  }
+#endif
 
 #ifdef FELSIC_KERNELS_CUDA
   cudaStream_t up_stream = nullptr;

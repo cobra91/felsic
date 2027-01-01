@@ -70,6 +70,7 @@ private:
   std::unordered_map<std::string, std::vector<uint16_t>> bf16_u16_cache_;
   std::unordered_map<std::string, void*> bf16_u16_dev_cache_;
   std::unordered_map<std::string, void*> q40_dev_cache_;
+  void* weight_arena_ = nullptr;
   std::unordered_map<std::string, std::vector<uint8_t>> q40_host_cache_;
   bool cuda_resident_ = false;
 };
