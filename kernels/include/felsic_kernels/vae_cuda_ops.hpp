@@ -27,6 +27,9 @@ int launch_vae_silu_inplace_f32(float* d_x,
                                 uint64_t count,
                                 void* stream = nullptr) noexcept;
 
+// Implicit-GEMM Conv2D 3x3 (pad=1, stride=1) and 1x1 on NCHW [C, H, W] tensors.
+// On Ampere+ (sm_80+) with hw >= 16, out_c >= 16, and K >= 32, dispatches BF16 Tensor Core MMA
+// (~7-bit mantissa precision, FP32 accumulation); otherwise uses exact FP32 fallback.
 int launch_vae_conv2d_3x3_pad1_f32(const float* d_x,
                                    const float* d_weight,
                                    const float* d_bias,
