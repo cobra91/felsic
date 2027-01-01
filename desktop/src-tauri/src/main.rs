@@ -87,6 +87,77 @@ fn maybe_add_klein_defaults(cmd: &mut Command) {
     }
 }
 
+fn maybe_add_h3_defaults(cmd: &mut Command) {
+    let te = std::env::var("FELSIC_H3_TE").ok().filter(|s| !s.is_empty()).or_else(|| {
+        if cfg!(windows) {
+            let p = Path::new(r"C:\Dev\router\sd_models\text_encoders\Qwen3-VL-32B-Ultra-Heretic-H3-L0-49-IQ2_XXS.gguf");
+            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
+        }
+        None
+    });
+    let img_dit = std::env::var("FELSIC_H3_IMG_DIT").ok().filter(|s| !s.is_empty()).or_else(|| {
+        if cfg!(windows) {
+            let p = Path::new(r"C:\Dev\router\sd_models\diffusion_models\minimax_h3_image_pruned-UD-Q2_K_XL.gguf");
+            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
+        }
+        None
+    });
+    let img_vae = std::env::var("FELSIC_H3_IMG_VAE").ok().filter(|s| !s.is_empty()).or_else(|| {
+        if cfg!(windows) {
+            let p = Path::new(r"C:\Dev\router\sd_models\vae\minimax_h3_image_vae_fp16.safetensors");
+            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
+        }
+        None
+    });
+    let vid_dit = std::env::var("FELSIC_H3_VID_DIT").ok().filter(|s| !s.is_empty()).or_else(|| {
+        if cfg!(windows) {
+            let p = Path::new(r"C:\Dev\router\sd_models\diffusion_models\minimax_h3_fl2va_turbo_8step_v1.0-Q4_K_M.gguf");
+            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
+        }
+        None
+    });
+    let vid_vae = std::env::var("FELSIC_H3_VID_VAE").ok().filter(|s| !s.is_empty()).or_else(|| {
+        if cfg!(windows) {
+            let p = Path::new(r"C:\Dev\router\sd_models\vae\minimax_h3_video_vae_fp16.safetensors");
+            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
+        }
+        None
+    });
+    let audio_vae = std::env::var("FELSIC_H3_AUDIO_VAE").ok().filter(|s| !s.is_empty()).or_else(|| {
+        if cfg!(windows) {
+            let p = Path::new(r"C:\Dev\router\sd_models\vae\minimax_h3_audio_vae_fp32.safetensors");
+            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
+        }
+        None
+    });
+
+    if let Some(te_p) = te.as_deref() {
+        if Path::new(te_p).is_file() {
+            cmd.args(["--h3-te", te_p]);
+        }
+    }
+    if let (Some(d), Some(v)) = (img_dit.as_deref(), img_vae.as_deref()) {
+        if Path::new(d).is_file() && Path::new(v).is_file() {
+            cmd.args(["--h3-img-dit", d, "--h3-img-vae", v]);
+        }
+    }
+    if let (Some(d), Some(v)) = (vid_dit.as_deref(), vid_vae.as_deref()) {
+        if Path::new(d).is_file() && Path::new(v).is_file() {
+            cmd.args(["--h3-vid-dit", d, "--h3-vid-vae", v]);
+        }
+    }
+    if let Some(a) = audio_vae.as_deref() {
+        if Path::new(a).is_file() {
+            cmd.args(["--h3-audio-vae", a]);
+        }
+    }
+    if let Ok(ff) = std::env::var("FELSIC_FFMPEG") {
+        if !ff.is_empty() {
+            cmd.args(["--ffmpeg", &ff]);
+        }
+    }
+}
+
 fn spawn_daemon_if_needed() -> Option<Child> {
     if daemon_is_listening() {
         return None;
@@ -109,6 +180,7 @@ fn spawn_daemon_if_needed() -> Option<Child> {
     }
 
     maybe_add_klein_defaults(&mut cmd);
+    maybe_add_h3_defaults(&mut cmd);
 
     #[cfg(windows)]
     {
