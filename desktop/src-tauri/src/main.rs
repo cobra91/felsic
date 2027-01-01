@@ -85,6 +85,16 @@ fn maybe_add_klein_defaults(cmd: &mut Command) {
             cmd.env("FELSIC_STRATA_API_KEY", &strata_key);
         }
     }
+    if let Ok(duplex_url) = std::env::var("FELSIC_DUPLEX_URL") {
+        if !duplex_url.is_empty() {
+            cmd.args(["--duplex-url", &duplex_url]);
+        }
+    }
+    if let Ok(endpoint) = std::env::var("FELSIC_ENDPOINT") {
+        if !endpoint.is_empty() {
+            cmd.args(["--endpoint", &endpoint]);
+        }
+    }
 }
 
 fn maybe_add_h3_defaults(cmd: &mut Command) {

@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 if(FELSIC_ENABLE_CUDA)
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-    set(CMAKE_CUDA_ARCHITECTURES "89;120" CACHE STRING "Target CUDA SM architectures" FORCE)
+    set(CMAKE_CUDA_ARCHITECTURES "86;89;120" CACHE STRING "Target CUDA SM architectures" FORCE)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -45,11 +45,12 @@ endif()
 # 2b. Native C++ in-process Strata wrapper (AGPL-3.0 + Sec. 7(b))
 add_subdirectory(engines/llm)
 
-# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, MediaEngine, HttpServer)
+# 3. Felsic Core Library (DeviceManager, Scheduler, StrataBridge, EndpointRegistry, MediaEngine, HttpServer)
 add_library(felsic_core STATIC
   core/src/device_manager.cpp
   core/src/scheduler.cpp
   core/src/strata_bridge.cpp
+  core/src/endpoint_registry.cpp
   core/src/media_engine.cpp
   core/src/http_server.cpp
 )
@@ -60,6 +61,7 @@ target_include_directories(felsic_core PUBLIC
 
 target_link_libraries(felsic_core PUBLIC
   felsic_kernels
+  felsic_omni
   felsic_image
   felsic_video
   felsic_llm
@@ -152,5 +154,9 @@ target_link_libraries(felsic_h3_video_gen PRIVATE felsic_video felsic_image)
     add_executable(felsic_h3_ops_test tests/h3_ops_test.cpp)
     target_link_libraries(felsic_h3_ops_test PRIVATE felsic_kernels CUDA::cudart)
     add_test(NAME felsic_h3_ops_parity COMMAND felsic_h3_ops_test)
+
+    add_executable(felsic_ampere_kernels_test tests/ampere_kernels_test.cpp)
+    target_link_libraries(felsic_ampere_kernels_test PRIVATE felsic_kernels CUDA::cudart)
+    add_test(NAME felsic_ampere_kernels_parity COMMAND felsic_ampere_kernels_test)
   endif()
 endif()
