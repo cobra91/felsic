@@ -136,7 +136,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [x] **Phase 1 — Testable POC Daemon & Native Desktop App**: Submodule aligned on `Niko1221/Strata` `v0.2.47` (`cobra91/Strata-DualGPU`), thread-safe VRAM leases, `StrataBridge` HTTP proxy, async `Klein 9B` POC adapter pinned to Media GPU, calm beginner-friendly **Tauri v2 Desktop App** (`felsic-studio.exe`, `3.63 MiB`, Windows & Linux), CTest suite, and `.ps1`/`.sh` build/launch scripts.
 - [ ] **Phase 2 — `MiniCPM-o 5.5` Custom Omni Engine (Priority #1)**: Native `35B-A3B` full-duplex engine (`engines/omni/`, `AGPL-3.0 + Sec. 7(b)`) + custom MoE / `LES 2.0` CUDA kernels strictly inside `kernels/` (`LICENSE-KERNELS`, zero MIT code).
 - [x] **Phase 3 — Native Image Engine (`Klein 9B`)**: In-process C++/CUDA DiT/VAE pipeline (`engines/image/`) + custom kernels replacing the POC `sd-cli` adapter (performance optimizations tracked in #31).
-- [ ] **Phase 4 — Video (`H3`) & Full-Duplex Cross-Calls**: `H3` video pipeline (`engines/video/`) triggered inline from voice/text agent on `GPU 0` while rendering on `GPU 1`.
+- [x] **Phase 4 — Video (`H3`) & Full-Duplex Cross-Calls**: Native `H3` Image & Video+Audio pipeline (`engines/video/`, zero `sd-cli`) wired into `felsicd` API, Studio UI (`[Klein 9B | H3 Image]`, `Video` mode, live progress bar, per-GPU parallel workers), and inline chat cross-calls (`/image`, `/h3-image`, `/video`, `/h3-video`). Further perf tracked in #32; `MiniCPM-o 5.5` voice/omni tracked in Phase 2 (#4, #5, #6).
 
 ---
 
