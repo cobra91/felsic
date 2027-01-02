@@ -16,6 +16,18 @@
 
 namespace felsic::omni {
 
+struct MiniCpmLoadOptions {
+  int device_index = 0;
+  int secondary_device_index = -1; // >= 0 activates 32 GiB Dual-GPU Split Mode (e.g. 2x 16 GiB)
+  uint32_t split_layer = 0;        // 0 = auto-select optimal split layer via LES 2.0 Split planner
+  uint64_t expert_cache_bytes = 0; // 0 = auto from primary GPU free VRAM
+  uint64_t secondary_expert_cache_bytes = 0; // 0 = auto from secondary GPU free VRAM
+  uint32_t max_seq_len = 4096;
+  Agnes31KvType kv_type = Agnes31KvType::FP32;
+  bool enable_les_lru = true;      // LES 2.0 dynamic LRU + async pinned-ring prefetch (false = static baseline)
+  bool allow_same_device_split = false; // allows self-testing Dual-GPU Split pipeline on one physical GPU
+};
+
 struct MiniCpmGenerateParams {
   uint32_t max_new_tokens = 128;
   uint32_t max_seq_len = 4096;
@@ -38,10 +50,14 @@ struct MiniCpmGenerateResult {
   double tokens_per_sec = 0.0;
   uint64_t expert_cache_hits = 0;
   uint64_t expert_cache_misses = 0;
+  uint64_t expert_cache_evictions = 0;
+  uint64_t pcie_transfer_bytes = 0;
 };
 
 // Native 100% Felsic 40-layer MiniCPM-o 5.5 (qwen35moe) runner:
 //   30 GDN linear-attention layers + 10 Full-Attention layers + 256E top-8 MoE + shared expert.
+//   Supports Cross Mode (16 GiB single-GPU with LES 2.0 dynamic LRU + async pinned-ring prefetch)
+//   and Split Mode (32 GiB Dual-GPU full-VRAM pipeline parallel with P2P / pinned activation handoff).
 //   ZERO GGML, ZERO llama.cpp, ZERO Strata, ZERO cuBLAS runtime dependencies.
 class MiniCpmRunner {
 public:
@@ -51,10 +67,12 @@ public:
   MiniCpmRunner(const MiniCpmRunner&) = delete;
   MiniCpmRunner& operator=(const MiniCpmRunner&) = delete;
 
-  // Loads GGUF weights onto `device_index`.
-  // `expert_cache_bytes == 0` auto-sizes: keeps 100% experts resident in VRAM when they fit
-  // (e.g. Q4_K_M 19.71 GiB on 24 GiB RTX 3090), otherwise sizes a bounded VRAM expert cache
-  // with pinned host zero-copy fallback.
+  // Loads GGUF weights with full LES 2.0 Cross / Dual-GPU Split configuration.
+  bool load(const std::string& gguf_path,
+            const MiniCpmLoadOptions& options,
+            std::string& error);
+
+  // Backward-compatible single-GPU load helper.
   bool load(const std::string& gguf_path,
             int device_index,
             uint64_t expert_cache_bytes,
@@ -68,7 +86,19 @@ public:
   uint64_t trunk_vram_bytes() const noexcept { return trunk_vram_bytes_; }
   uint64_t state_vram_bytes() const noexcept { return state_vram_bytes_; }
   uint64_t expert_vram_bytes() const noexcept { return expert_vram_bytes_; }
+  uint64_t primary_vram_bytes() const noexcept { return primary_vram_bytes_; }
+  uint64_t secondary_vram_bytes() const noexcept { return secondary_vram_bytes_; }
+  uint64_t expert_vram_bytes_gpu0() const noexcept { return expert_vram_bytes_gpu0_; }
+  uint64_t expert_vram_bytes_gpu1() const noexcept { return expert_vram_bytes_gpu1_; }
+  uint32_t resident_experts_gpu0() const noexcept { return resident_experts_gpu0_; }
+  uint32_t resident_experts_gpu1() const noexcept { return resident_experts_gpu1_; }
   bool all_experts_resident() const noexcept { return all_experts_resident_; }
+  bool is_split_mode() const noexcept { return split_mode_; }
+  uint32_t split_layer() const noexcept { return split_layer_; }
+  int primary_device_index() const noexcept { return primary_device_; }
+  int secondary_device_index() const noexcept { return secondary_device_; }
+  bool p2p_enabled() const noexcept { return p2p_enabled_; }
+  bool les_lru_enabled() const noexcept { return les_lru_enabled_; }
   Agnes31KvType kv_type() const noexcept { return kv_type_; }
 
   const MiniCpmTokenizer& tokenizer() const noexcept { return tokenizer_; }
@@ -97,7 +127,19 @@ private:
   uint64_t trunk_vram_bytes_ = 0;
   uint64_t state_vram_bytes_ = 0;
   uint64_t expert_vram_bytes_ = 0;
+  uint64_t primary_vram_bytes_ = 0;
+  uint64_t secondary_vram_bytes_ = 0;
+  uint64_t expert_vram_bytes_gpu0_ = 0;
+  uint64_t expert_vram_bytes_gpu1_ = 0;
+  uint32_t resident_experts_gpu0_ = 0;
+  uint32_t resident_experts_gpu1_ = 0;
   bool all_experts_resident_ = false;
+  bool split_mode_ = false;
+  uint32_t split_layer_ = 0;
+  int primary_device_ = 0;
+  int secondary_device_ = -1;
+  bool p2p_enabled_ = false;
+  bool les_lru_enabled_ = false;
   Agnes31KvType kv_type_ = Agnes31KvType::FP32;
   MiniCpmMetadata meta_;
   MiniCpmTokenizer tokenizer_;
