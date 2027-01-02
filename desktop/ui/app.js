@@ -2453,6 +2453,18 @@ function openSession(id) {
         rendered = true;
       }
     } else if (t.kind === 'chat' && t.reply) {
+      if (!t.error && t.reasoning) {
+        const box = document.createElement('details');
+        box.className = 'think-box';
+        const sum = document.createElement('summary');
+        sum.textContent = i18n('reasoning_label');
+        const bodyDiv = document.createElement('div');
+        bodyDiv.className = 'think-body';
+        bodyDiv.textContent = t.reasoning;
+        box.appendChild(sum);
+        box.appendChild(bodyDiv);
+        el.appendChild(box);
+      }
       const b = document.createElement('div');
       if (t.error) {
         b.className = 'bubble-err';
@@ -4080,6 +4092,7 @@ async function refreshModels() {
         const target = btn.getAttribute('data-unload-model');
         if (!target) return;
         btn.disabled = true;
+        let errMsg = '';
         try {
           const headers = { 'Content-Type': 'application/json' };
           if (apiToken) headers['Authorization'] = 'Bearer ' + apiToken;
@@ -4092,9 +4105,29 @@ async function refreshModels() {
           if (r.ok) {
             refreshModels();
             if (typeof refreshMonitor === 'function') refreshMonitor();
+          } else {
+            errMsg = 'HTTP ' + r.status;
+            try {
+              const j = await r.json();
+              if (j && j.error) errMsg += ' · ' + j.error + (j.hint ? ' (' + j.hint + ')' : '');
+            } catch (_) {}
           }
-        } catch (e) {} finally {
+        } catch (e) {
+          errMsg = String((e && e.message) || e);
+        } finally {
           btn.disabled = false;
+        }
+        if (errMsg && btn.parentNode) {
+          let errSpan = btn.parentNode.querySelector('.unload-msg');
+          if (!errSpan) {
+            errSpan = document.createElement('span');
+            errSpan.className = 'unload-msg';
+            errSpan.setAttribute('role', 'status');
+            errSpan.setAttribute('aria-live', 'polite');
+            errSpan.style.cssText = 'font-size:11px;color:var(--red)';
+            btn.parentNode.appendChild(errSpan);
+          }
+          errSpan.textContent = errMsg;
         }
       });
     });

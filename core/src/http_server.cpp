@@ -57,6 +57,10 @@
   #include <netinet/tcp.h>
   #include <poll.h>
   #include <signal.h>
+#ifdef __linux__
+  #include <sys/prctl.h>
+  #include <sys/syscall.h>
+#endif
   #include <sys/select.h>
   #include <sys/socket.h>
   #include <sys/time.h>
@@ -731,7 +735,87 @@ HttpServer::~HttpServer() {
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
   }
   stop_omni();
+#ifndef _WIN32
+  {
+    std::lock_guard<std::mutex> lk(spawner_mu_);
+    spawner_stop_ = true;
+  }
+  spawner_cv_.notify_all();
+  if (spawner_thread_.joinable()) spawner_thread_.join();
+#endif
 }
+
+#ifndef _WIN32
+intptr_t HttpServer::spawn_omni_posix(int port, bool multi_gpu) {
+  std::unique_lock<std::mutex> lk(spawner_mu_);
+  if (!spawner_thread_.joinable()) {
+    spawner_thread_ = std::thread([this]() {
+      for (;;) {
+        int target_port = 8080;
+        bool use_multi = false;
+        {
+          std::unique_lock<std::mutex> wlk(spawner_mu_);
+          spawner_cv_.wait(wlk, [this]() { return spawner_stop_ || spawner_req_; });
+          if (spawner_stop_) break;
+          target_port = spawner_port_;
+          use_multi = spawner_multi_gpu_;
+          spawner_req_ = false;
+        }
+        const std::string port_str = std::to_string(target_port);
+        const pid_t parent_pid = ::getpid();
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+#ifdef __linux__
+          ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+          if (::getppid() != parent_pid) ::_exit(0);
+#else
+          (void)parent_pid;
+#endif
+#if defined(__linux__) && defined(SYS_close_range)
+          if (::syscall(SYS_close_range, 3u, ~0u, 0u) != 0) {
+            const long max_fd = ::sysconf(_SC_OPEN_MAX);
+            const int limit = (max_fd > 3 && max_fd < 1048576) ? static_cast<int>(max_fd) : 4096;
+            for (int fd = 3; fd < limit; ++fd) ::close(fd);
+          }
+#else
+          const long max_fd = ::sysconf(_SC_OPEN_MAX);
+          const int limit = (max_fd > 3 && max_fd < 1048576) ? static_cast<int>(max_fd) : 4096;
+          for (int fd = 3; fd < limit; ++fd) ::close(fd);
+#endif
+          if (use_multi) {
+            ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
+                    "-m", cfg_.omni_model_path.c_str(),
+                    "--host", "127.0.0.1", "--port", port_str.c_str(),
+                    "-ngl", "99", "-c", "2048", "-ts", "2,1", "--main-gpu", "0",
+                    static_cast<char*>(nullptr));
+          } else {
+            ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
+                    "-m", cfg_.omni_model_path.c_str(),
+                    "--host", "127.0.0.1", "--port", port_str.c_str(),
+                    "-ngl", "99", "-c", "2048",
+                    static_cast<char*>(nullptr));
+          }
+          ::_exit(127);
+        }
+        {
+          std::lock_guard<std::mutex> dlk(spawner_mu_);
+          spawner_result_pid_ = static_cast<intptr_t>(pid);
+          spawner_done_ = true;
+        }
+        spawner_cv_.notify_all();
+      }
+    });
+  }
+  spawner_port_ = port;
+  spawner_multi_gpu_ = multi_gpu;
+  spawner_done_ = false;
+  spawner_result_pid_ = -1;
+  spawner_req_ = true;
+  spawner_cv_.notify_all();
+  spawner_cv_.wait(lk, [this]() { return spawner_done_ || spawner_stop_; });
+  return spawner_done_ ? spawner_result_pid_ : -1;
+}
+#endif
 
 static bool probe_tcp_loopback(int port, int timeout_ms = 250) {
   if (port <= 0 || port > 65535) return false;
@@ -790,6 +874,10 @@ bool HttpServer::is_omni_managed_running() const {
   if (!GetExitCodeProcess(h, &code) || code != STILL_ACTIVE) {
     CloseHandle(h);
     const_cast<HttpServer*>(this)->omni_proc_ = 0;
+    if (omni_job_) {
+      CloseHandle(reinterpret_cast<HANDLE>(omni_job_));
+      const_cast<HttpServer*>(this)->omni_job_ = 0;
+    }
     return false;
   }
   return true;
@@ -806,17 +894,25 @@ bool HttpServer::is_omni_managed_running() const {
 
 bool HttpServer::stop_omni() {
   intptr_t proc = 0;
+  intptr_t job = 0;
   {
     std::lock_guard<std::mutex> lk(omni_mu_);
     proc = omni_proc_;
+    job = omni_job_;
     omni_proc_ = 0;
+    omni_job_ = 0;
   }
-  if (!proc) return false;
+  if (!proc && !job) return false;
 #ifdef _WIN32
-  HANDLE h = reinterpret_cast<HANDLE>(proc);
-  TerminateProcess(h, 0);
-  WaitForSingleObject(h, 3000);
-  CloseHandle(h);
+  if (proc) {
+    HANDLE h = reinterpret_cast<HANDLE>(proc);
+    TerminateProcess(h, 0);
+    WaitForSingleObject(h, 3000);
+    CloseHandle(h);
+  }
+  if (job) {
+    CloseHandle(reinterpret_cast<HANDLE>(job));
+  }
 #else
   const pid_t pid = static_cast<pid_t>(proc);
   ::kill(pid, SIGTERM);
@@ -841,6 +937,7 @@ bool HttpServer::stop_omni() {
 }
 
 bool HttpServer::ensure_omni_running(int port, std::string& out_error) {
+  std::lock_guard<std::mutex> swap_lk(swap_mu_);
   if (probe_tcp_loopback(port)) return true;
   if (cfg_.omni_bin_path.empty() || cfg_.omni_model_path.empty()) {
     out_error = "omni_server_not_configured";
@@ -853,7 +950,7 @@ bool HttpServer::ensure_omni_running(int port, std::string& out_error) {
     return false;
   }
   // Free Agnes VRAM before launching llama-omni-server.
-  // Lock order note: agnes_mu_ and omni_mu_ are never nested.
+  // Lock order: swap_mu_ -> (agnes_mu_ | omni_mu_); agnes_mu_ and omni_mu_ are never nested.
   unload_agnes();
 
   // Clear any stale exited child handle before spawning.
@@ -869,41 +966,44 @@ bool HttpServer::ensure_omni_running(int port, std::string& out_error) {
       std::string cmd = "\"" + cfg_.omni_bin_path + "\" -m \"" + cfg_.omni_model_path +
                         "\" --host 127.0.0.1 --port " + port_str +
                         " -ngl 99 -c 2048" + (multi_gpu ? " -ts 2,1 --main-gpu 0" : "");
+      HANDLE hJob = CreateJobObjectA(nullptr, nullptr);
+      if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+          CloseHandle(hJob);
+          hJob = nullptr;
+        }
+      }
       STARTUPINFOA si{};
       si.cb = sizeof(si);
       PROCESS_INFORMATION pi{};
       std::vector<char> mut_cmd(cmd.begin(), cmd.end());
       mut_cmd.push_back('\0');
+      const DWORD flags = CREATE_NO_WINDOW | (hJob ? CREATE_SUSPENDED : 0);
       if (!CreateProcessA(nullptr, mut_cmd.data(), nullptr, nullptr, FALSE,
-                          CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                          flags, nullptr, nullptr, &si, &pi)) {
+        if (hJob) CloseHandle(hJob);
         out_error = "omni_spawn_failed";
         return false;
+      }
+      if (hJob) {
+        if (AssignProcessToJobObject(hJob, pi.hProcess)) {
+          omni_job_ = reinterpret_cast<intptr_t>(hJob);
+        } else {
+          CloseHandle(hJob);
+        }
+        ResumeThread(pi.hThread);
       }
       CloseHandle(pi.hThread);
       omni_proc_ = reinterpret_cast<intptr_t>(pi.hProcess);
 #else
-      const pid_t pid = ::fork();
+      const intptr_t pid = spawn_omni_posix(target_port, multi_gpu);
       if (pid < 0) {
         out_error = "omni_spawn_failed";
         return false;
       }
-      if (pid == 0) {
-        if (multi_gpu) {
-          ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
-                  "-m", cfg_.omni_model_path.c_str(),
-                  "--host", "127.0.0.1", "--port", port_str.c_str(),
-                  "-ngl", "99", "-c", "2048", "-ts", "2,1", "--main-gpu", "0",
-                  static_cast<char*>(nullptr));
-        } else {
-          ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
-                  "-m", cfg_.omni_model_path.c_str(),
-                  "--host", "127.0.0.1", "--port", port_str.c_str(),
-                  "-ngl", "99", "-c", "2048",
-                  static_cast<char*>(nullptr));
-        }
-        ::_exit(127);
-      }
-      omni_proc_ = static_cast<intptr_t>(pid);
+      omni_proc_ = pid;
 #endif
     }
   }
@@ -927,6 +1027,7 @@ bool HttpServer::unload_agnes() {
 }
 
 bool HttpServer::ensure_agnes_loaded(std::string& out_error) {
+  std::lock_guard<std::mutex> swap_lk(swap_mu_);
   if (!agnes_) {
     out_error = "agnes_runner_unavailable";
     return false;
@@ -986,19 +1087,6 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
                           (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
   if (!use_agnes) return false;
 
-  if (!agnes_->is_loaded()) {
-    std::string load_err;
-    if (!ensure_agnes_loaded(load_err)) {
-      const socket_t cs_err = static_cast<socket_t>(client_sock);
-      const std::string wire = build_http_response(
-          503, "Service Unavailable", "application/json",
-          "{\"error\":\"agnes_auto_load_failed\",\"detail\":\"" + json::escape(load_err) + "\"}",
-          allowed_origin);
-      send_all(cs_err, wire);
-      return true;
-    }
-  }
-
   const auto msgs = parse_chat_messages(body);
   if (msgs.empty()) return false;
 
@@ -1009,6 +1097,19 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
         409, "Conflict", "application/json", Scheduler::record_to_json(rec), allowed_origin);
     send_all(cs, wire);
     return true;
+  }
+
+  if (!agnes_->is_loaded()) {
+    std::string load_err;
+    if (!ensure_agnes_loaded(load_err)) {
+      sched_.update_job(rec.id, JobStatus::Failed, "agnes_auto_load_failed:" + load_err);
+      const std::string wire = build_http_response(
+          503, "Service Unavailable", "application/json",
+          "{\"error\":\"agnes_auto_load_failed\",\"detail\":\"" + json::escape(load_err) + "\"}",
+          allowed_origin);
+      send_all(cs, wire);
+      return true;
+    }
   }
 
   const int nodelay = 1;
@@ -1385,14 +1486,16 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   }
 
   if (method == "POST" && path == "/v1/models/unload") {
-    const std::string target = json::get_string(body, "model", "all");
+    const std::string target = json::get_string(body, "model", "");
+    const bool want_agnes = (target == "agnes" || target == "agnes-3.1-flash" || target == "all");
+    const bool want_omni = (target == "omni" || target == "minicpm-o-5.5" || target == "all");
+    if (!want_agnes && !want_omni) {
+      return {400, "Bad Request", "application/json",
+              "{\"ok\":false,\"error\":\"invalid_model\",\"hint\":\"Expected model: agnes | omni | all\"}"};
+    }
     std::vector<std::string> unloaded;
-    if (target == "agnes" || target == "agnes-3.1-flash" || target == "all") {
-      if (unload_agnes()) unloaded.push_back("agnes-3.1-flash");
-    }
-    if (target == "omni" || target == "minicpm-o-5.5" || target == "all") {
-      if (stop_omni()) unloaded.push_back("minicpm-o-5.5");
-    }
+    if (want_agnes && unload_agnes()) unloaded.push_back("agnes-3.1-flash");
+    if (want_omni && stop_omni()) unloaded.push_back("minicpm-o-5.5");
     std::ostringstream os;
     os << "{\"ok\":true,\"unloaded\":[";
     for (size_t i = 0; i < unloaded.size(); ++i) {
@@ -1668,13 +1771,6 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     const bool agnes_available = (agnes_ != nullptr && (agnes_->is_loaded() || !cfg_.agnes_model_path.empty()));
     const bool use_agnes = agnes_available &&
                            (model == "agnes-3.1-flash" || (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
-    if (use_agnes && !agnes_->is_loaded()) {
-      std::string load_err;
-      if (!ensure_agnes_loaded(load_err)) {
-        return {503, "Service Unavailable", "application/json",
-                "{\"error\":\"agnes_auto_load_failed\",\"detail\":\"" + json::escape(load_err) + "\"}"};
-      }
-    }
     const JobRecord rec = sched_.submit({0, JobKind::Chat, use_agnes ? "agnes-3.1-flash" : model, body});
     if (rec.status == JobStatus::Rejected) {
       return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
@@ -1684,6 +1780,14 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       if (msgs.empty()) {
         sched_.update_job(rec.id, JobStatus::Failed, "empty_messages");
         return {400, "Bad Request", "application/json", "{\"error\":\"messages_required\"}"};
+      }
+      if (!agnes_->is_loaded()) {
+        std::string load_err;
+        if (!ensure_agnes_loaded(load_err)) {
+          sched_.update_job(rec.id, JobStatus::Failed, "agnes_auto_load_failed:" + load_err);
+          return {503, "Service Unavailable", "application/json",
+                  "{\"error\":\"agnes_auto_load_failed\",\"detail\":\"" + json::escape(load_err) + "\"}"};
+        }
       }
       const uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 512), 1, 4096));
       sched_.update_job(rec.id, JobStatus::Running, "generating_native_agnes");
@@ -1712,7 +1816,6 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       std::string content_text;
       {
         std::string rem = ares.text;
-        content_text.clear();
         while (!rem.empty()) {
           const size_t open_p = rem.find("<think>");
           if (open_p == std::string::npos) {
