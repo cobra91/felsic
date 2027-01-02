@@ -68,9 +68,8 @@ WHISPER_HALLUCINATIONS = {
 }
 
 CHAT_DUPLEX_PLAIN_PROMPT = (
-    "You are Felsic Live Assistant in full-duplex voice, photo, and webcam chat mode. "
-    "Reply naturally and concisely in 1 to 3 short sentences in the user's language, without markdown symbols. "
-    "When a photo or webcam image is attached, answer directly based on what you see in the image."
+    "You are Felsic Live Assistant in full-duplex voice mode. "
+    "Reply naturally and concisely in 1 to 3 short sentences in the user's language, without markdown symbols."
 )
 
 CHAT_DUPLEX_SYSTEM_PROMPT = """You are Felsic Voice Assistant in direct full-duplex voice & chat mode.
@@ -577,7 +576,7 @@ class DuplexSession:
                 try:
                     messages[-1] = {
                         "role": "user",
-                        "content": f"{user_text}\n[Note: the user also attached a photo or live webcam frame, but this local model endpoint does not accept image inputs.]",
+                        "content": f"{user_text}\n[Note: the user also attached a photo, shared screen, or live camera frame, but this local model endpoint does not accept image inputs.]",
                     }
                     raw = await loop.run_in_executor(
                         None,
@@ -689,14 +688,13 @@ class DuplexSession:
                 self.latest_frame_b64 = ""
                 self.has_explicit_photo = False
 
-        # Optional typed text turn injected while live duplex is running (with optional photo/webcam frame)
+        # Optional typed text turn injected while live duplex is running (with optional photo/screen/camera frame)
         injected_text = str(inp.get("text") or "").strip()
         if injected_text:
             await self.interrupt_active_turn("new_turn")
             self.turn_task = asyncio.create_task(self.process_user_utterance(injected_text))
-
-        # Explicit barge-in request from UI (Interrupt button or client VAD)
-        if inp.get("force_listen"):
+        elif inp.get("force_listen"):
+            # Explicit barge-in request from UI (Interrupt button or client VAD)
             await self.interrupt_active_turn("listen")
 
         pcm = _b64_to_float32(str(inp.get("audio") or ""))
@@ -761,7 +759,14 @@ class DuplexSession:
                     self.stt_task = asyncio.create_task(self._transcribe_and_dispatch(utterance, seq))
 
         dt_ms = int((time.perf_counter() - t0) * 1000)
-        await self.send_json({"type": "response.unit.committed", "unit_index": self.unit_index, "elapsed_ms": dt_ms})
+        committed: Dict[str, Any] = {
+            "type": "response.unit.committed",
+            "unit_index": self.unit_index,
+            "elapsed_ms": dt_ms,
+        }
+        if isinstance(inp.get("input_id"), str) and inp["input_id"]:
+            committed["input_id"] = inp["input_id"]
+        await self.send_json(committed)
 
     async def handle_message(self, raw: str) -> bool:
         try:
@@ -804,7 +809,7 @@ class DuplexSession:
                 self.turn_task = asyncio.create_task(self.process_user_utterance(txt))
             return True
 
-        if etype == "input.interrupt":
+        if etype in ("input.interrupt", "output_audio_buffer.clear", "response.cancel"):
             await self.interrupt_active_turn("listen")
             return True
 

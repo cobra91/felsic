@@ -7,12 +7,216 @@
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::RunEvent;
+use tauri::{
+    Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
+};
 
 const DAEMON_ADDR: &str = "127.0.0.1:8090";
+const OVERLAY_LABEL: &str = "duplex-overlay";
+const OVERLAY_DEFAULT_W: f64 = 740.0;
+const OVERLAY_DEFAULT_H: f64 = 108.0;
+const OVERLAY_MAX_JSON_BYTES: usize = 262_144;
+
+struct OverlayState {
+    wanted: AtomicBool,
+    create_lock: tauri::async_runtime::Mutex<()>,
+}
+
+impl Default for OverlayState {
+    fn default() -> Self {
+        Self {
+            wanted: AtomicBool::new(false),
+            create_lock: tauri::async_runtime::Mutex::new(()),
+        }
+    }
+}
+
+fn clamp_overlay_dim(val: Option<f64>, default: f64, min: f64, max: f64) -> f64 {
+    val.filter(|v| v.is_finite())
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+fn resize_overlay_window(win: &tauri::WebviewWindow, w: f64, h: f64) {
+    #[cfg(target_os = "linux")]
+    {
+        // GTK3 ignores gtk_window_resize() on non-resizable windows
+        let _ = win.set_resizable(true);
+        let _ = win.set_size(LogicalSize::new(w, h));
+        let _ = win.set_resizable(false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = win.set_size(LogicalSize::new(w, h));
+    }
+}
+
+fn position_overlay_top_center(app: &tauri::AppHandle, win: &tauri::WebviewWindow, logical_w: f64) {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let raw_scale = mon.scale_factor();
+        let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+            raw_scale
+        } else {
+            1.0
+        };
+        let mon_pos = mon.position();
+        let mon_size = mon.size();
+        let phys_w = (logical_w * scale).round() as i32;
+        let margin_x = (16.0 * scale).round() as i32;
+        let margin_y = (14.0 * scale).round() as i32;
+        let x = mon_pos.x + ((mon_size.width as i32 - phys_w) / 2).max(margin_x);
+        let y = mon_pos.y + margin_y;
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+fn ensure_overlay_window(
+    app: &tauri::AppHandle,
+    width: f64,
+    height: f64,
+) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(OVERLAY_LABEL) {
+        return Some(existing);
+    }
+    let w = clamp_overlay_dim(Some(width), OVERLAY_DEFAULT_W, 200.0, 840.0);
+    let h = clamp_overlay_dim(Some(height), OVERLAY_DEFAULT_H, 52.0, 340.0);
+    let win = WebviewWindowBuilder::new(
+        app,
+        OVERLAY_LABEL,
+        WebviewUrl::App("index.html?overlay=1".into()),
+    )
+    .title("Felsic Live Overlay")
+    .background_color(tauri::window::Color(0x0c, 0x0e, 0x11, 255))
+    .inner_size(w, h)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false)
+    .build()
+    .ok()?;
+    position_overlay_top_center(app, &win, w);
+    Some(win)
+}
+
+#[tauri::command]
+async fn duplex_overlay_show(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OverlayState>,
+    state_json: String,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("unauthorized_window".to_string());
+    }
+    if state_json.len() > OVERLAY_MAX_JSON_BYTES {
+        return Err("payload_too_large".to_string());
+    }
+    let w = clamp_overlay_dim(width, OVERLAY_DEFAULT_W, 200.0, 840.0);
+    let h = clamp_overlay_dim(height, OVERLAY_DEFAULT_H, 52.0, 340.0);
+    state.wanted.store(true, Ordering::SeqCst);
+    let _guard = state.create_lock.lock().await;
+    if !state.wanted.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let win = ensure_overlay_window(&app, w, h).ok_or_else(|| "overlay_create_failed".to_string())?;
+    if !state.wanted.load(Ordering::SeqCst) {
+        let _ = win.hide();
+        return Ok(());
+    }
+    resize_overlay_window(&win, w, h);
+    let _ = win.set_always_on_top(true);
+    let _ = win.show();
+    let _ = app.emit_to(OVERLAY_LABEL, "duplex:state", state_json);
+    Ok(())
+}
+
+#[tauri::command]
+fn duplex_overlay_sync(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state_json: String,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("unauthorized_window".to_string());
+    }
+    if state_json.len() > OVERLAY_MAX_JSON_BYTES {
+        return Err("payload_too_large".to_string());
+    }
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        if let (Some(rw), Some(rh)) = (width, height) {
+            if rw.is_finite() && rh.is_finite() {
+                resize_overlay_window(
+                    &win,
+                    rw.clamp(200.0, 840.0),
+                    rh.clamp(52.0, 340.0),
+                );
+            }
+        }
+        let _ = app.emit_to(OVERLAY_LABEL, "duplex:state", state_json);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn duplex_overlay_hide(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OverlayState>,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("unauthorized_window".to_string());
+    }
+    state.wanted.store(false, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        let _ = win.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn duplex_overlay_action(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    action: String,
+) -> Result<(), String> {
+    if webview.label() != OVERLAY_LABEL {
+        return Err("unauthorized_window".to_string());
+    }
+    if !matches!(
+        action.as_str(),
+        "overlay_ready"
+            | "mute"
+            | "cam"
+            | "interrupt"
+            | "preview"
+            | "stop_share"
+            | "focus_studio"
+            | "end"
+            | "collapse"
+    ) {
+        return Err("invalid_action".to_string());
+    }
+    if action == "focus_studio" {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.unminimize();
+            let _ = main_win.show();
+            let _ = main_win.set_focus();
+        }
+    }
+    let _ = app.emit_to("main", "duplex:action", action);
+    Ok(())
+}
 
 fn daemon_is_listening() -> bool {
     if let Ok(mut addrs) = DAEMON_ADDR.to_socket_addrs() {
@@ -257,7 +461,37 @@ fn main() {
     let daemon_child: Mutex<Option<Child>> = Mutex::new(spawn_daemon_if_needed());
 
     let app = tauri::Builder::default()
+        .manage(OverlayState::default())
+        .invoke_handler(tauri::generate_handler![
+            duplex_overlay_show,
+            duplex_overlay_sync,
+            duplex_overlay_hide,
+            duplex_overlay_action
+        ])
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed = event {
+                    if let Some(ov) = window.app_handle().get_webview_window(OVERLAY_LABEL) {
+                        let _ = ov.destroy();
+                    }
+                }
+            } else if window.label() == OVERLAY_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if let Some(st) = window.app_handle().try_state::<OverlayState>() {
+                        st.wanted.store(false, Ordering::SeqCst);
+                    }
+                    let _ = window.hide();
+                    let _ = window
+                        .app_handle()
+                        .emit_to("main", "duplex:action", "overlay_closed");
+                }
+            }
+        })
         .on_page_load(|webview, _payload| {
+            if webview.label() != "main" {
+                return;
+            }
             if let Some(tok) = read_local_remote_token() {
                 let js = format!(
                     "try{{localStorage.setItem('felsic_studio_api_token_v1','{tok}');if(typeof apiToken!=='undefined'){{apiToken='{tok}';const ov=document.getElementById('authOverlay');if(ov)ov.classList.add('hidden');const ae=document.getElementById('authErr');if(ae)ae.classList.add('hidden');if(typeof refreshGpus==='function')refreshGpus();if(typeof refreshModels==='function')refreshModels();}}}}catch(e){{}}"
