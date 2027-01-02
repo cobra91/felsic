@@ -35,6 +35,31 @@ Running local multimodal workflows usually means juggling separate processes (`S
 
 ---
 
+## First Official Native Model: Agnes 3.1 Flash (`qwen4exp`)
+
+**Felsic** natively runs **Agnes 3.1 Flash (42B-A4.4B, `IQ4_XS` 33.15 GiB)** with 100% custom Felsic C++/CUDA kernels (`kernels/`, `engines/omni/`) — zero Python, zero Strata dependency required for Agnes inference:
+
+- **IMMA.16832 Tensor Core prefill** (`M=512` chunking) + **CSR-grouped `IQ4_XS __dp4a` MoE** (`256` staging slots)
+- **Batched causal full-attention prefill** (`launch_qwen4_attn_prefill_kv`) & **register-resident GDN chunk recurrence**
+- **DFlash2 speculative decoding (`M=6`)** with CUDA-Graphed draft/verify/rollback and batched GPU LRU pointer-table patching
+- **Dynamic KV cache** (`fp32` / `fp16` / `q8_0` / `q5_0` / `q4_0`) + **content-aware sparse page attention** + native `mmproj` vision encoder (`qwen3vl_merger`)
+
+### Verified RTX 5080 (16 GB) Benchmark vs `llama.cpp b13909`
+
+Same GPU (`RTX 5080`, `sm_120`), same model (`Agnes-3.1-Flash-NumaroQ-IQ4_XS`), same C++ code prompt (`LRU cache`, `256` tokens, greedy):
+
+| Engine | Prefill | Decode (`tok/s`) | Latency / tok | Speedup vs `llama.cpp` |
+| --- | ---: | ---: | ---: | ---: |
+| `llama.cpp b13909` (CUDA 13.5, `-ot exps=CPU`) | `1,046.53 ms` (`27` tok) | `25.99 tok/s` | `38.48 ms/tok` | `1.00x` |
+| **Felsic `32ef5dc` (`M=1` baseline)** | `593.78 ms` (`36` tok) | **`63.68 tok/s`** | `15.67 ms/tok` | **`2.45x`** |
+| **Felsic `32ef5dc` (`M=6` DFlash2)** | **`570.12 ms`** (`36` tok) | **`121.16 – 123.27 tok/s`** | **`6.00 – 6.13 ms/tok`** | **`4.74x`** |
+
+Long-prompt prefill (`670` tokens, `cache=12 GiB`, `kv=q8_0`): **`6,203.98 ms` → `2,573.95 ms` (`260.3 tok/s`, `-58.5%`, `m=512` chunk at `316.5 tok/s`)**.
+
+*(All `kernels/` verified `0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads` on `sm_89` and `sm_120`; `ctest -C Release`: `14/14` passed.)*
+
+---
+
 ## Architecture
 
 ```text
