@@ -389,6 +389,11 @@ struct Agnes31Runner::Impl {
   const uint8_t** d_p_moe_miss_e[3] = {nullptr, nullptr, nullptr}; // [kPrefillStageSlots] each
   uint8_t* d_p_mono_stage[3] = {nullptr, nullptr, nullptr};        // [kPrefillStageSlots * expert_bytes] each
   uint32_t* d_p_miss_counter = nullptr;
+  const uint8_t*** d_patch_dsts = nullptr;
+  const uint8_t** d_patch_vals = nullptr;
+  uint32_t patch_cap = 0;
+  std::vector<const uint8_t**> h_patch_dsts;
+  std::vector<const uint8_t*> h_patch_vals;
   float* d_p_ple_k = nullptr;        // [kMaxPrefillM * 8192]
   float* d_p_ple_v = nullptr;        // [kMaxPrefillM * 2048]
   uint32_t last_topk_log_toks = 1u;
@@ -844,10 +849,8 @@ struct Agnes31Runner::Impl {
     if (!d_v_topk_log || split_mode || d_lru_arena == nullptr) return;
     cudaStream_t lru_st = (prefetch_stream != nullptr) ? prefetch_stream : st;
     if (lru_st != st) cudaStreamSynchronize(lru_st);
-    h_res_ptr_stage.clear();
-    struct PtrPatch { const uint8_t** dst; size_t idx; };
-    static thread_local std::vector<PtrPatch> patches;
-    patches.clear();
+    h_patch_dsts.clear();
+    h_patch_vals.clear();
     const uint32_t n_picks = std::min(last_topk_log_toks, kTopkLogMaxTok) * 8u;
     uint64_t seen[4];
     for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
@@ -884,8 +887,8 @@ struct Agnes31Runner::Impl {
                 lru_map.erase(eit);
                 const uint8_t** rtbl = layers[ev.layer].d_res_ptr[ev.kind];
                 if (rtbl) {
-                  patches.push_back({rtbl + ev.expert, h_res_ptr_stage.size()});
-                  h_res_ptr_stage.push_back(nullptr);
+                  h_patch_dsts.push_back(rtbl + ev.expert);
+                  h_patch_vals.push_back(nullptr);
                 }
               }
             }
@@ -895,16 +898,46 @@ struct Agnes31Runner::Impl {
               lru_map[key] = ExpertCacheEntry{dst, hes[kind]->expert_bytes, lru_list.begin()};
               const uint8_t** rtbl = ly.d_res_ptr[kind];
               if (rtbl) {
-                patches.push_back({rtbl + eid, h_res_ptr_stage.size()});
-                h_res_ptr_stage.push_back(dst);
+                h_patch_dsts.push_back(rtbl + eid);
+                h_patch_vals.push_back(dst);
               }
             }
           }
         }
       }
     }
-    for (const auto& pt : patches) {
-      cudaMemcpyAsync(pt.dst, &h_res_ptr_stage[pt.idx], sizeof(const uint8_t*), cudaMemcpyHostToDevice, lru_st);
+    if (!h_patch_dsts.empty()) {
+      const uint32_t cnt = static_cast<uint32_t>(h_patch_dsts.size());
+      if (cnt > patch_cap) {
+        if (d_patch_dsts) cudaFree(d_patch_dsts);
+        if (d_patch_vals) cudaFree(d_patch_vals);
+        const uint32_t ncap = std::max(cnt, patch_cap * 2u + 1024u);
+        void* pd = nullptr; void* pv = nullptr;
+        if (cudaMalloc(&pd, static_cast<size_t>(ncap) * sizeof(const uint8_t**)) == cudaSuccess &&
+            cudaMalloc(&pv, static_cast<size_t>(ncap) * sizeof(const uint8_t*)) == cudaSuccess) {
+          d_patch_dsts = static_cast<const uint8_t***>(pd);
+          d_patch_vals = static_cast<const uint8_t**>(pv);
+          patch_cap = ncap;
+        } else {
+          if (pd) cudaFree(pd);
+          if (pv) cudaFree(pv);
+          d_patch_dsts = nullptr;
+          d_patch_vals = nullptr;
+          patch_cap = 0;
+          (void)cudaGetLastError();
+        }
+      }
+      if (d_patch_dsts && d_patch_vals) {
+        cudaMemcpyAsync(d_patch_dsts, h_patch_dsts.data(),
+                        static_cast<size_t>(cnt) * sizeof(const uint8_t**), cudaMemcpyHostToDevice, lru_st);
+        cudaMemcpyAsync(d_patch_vals, h_patch_vals.data(),
+                        static_cast<size_t>(cnt) * sizeof(const uint8_t*), cudaMemcpyHostToDevice, lru_st);
+        felsic::kernels::launch_mono_moe_apply_ptr_patches(d_patch_dsts, d_patch_vals, cnt, lru_st);
+      } else {
+        for (uint32_t i = 0; i < cnt; ++i) {
+          cudaMemcpyAsync(h_patch_dsts[i], &h_patch_vals[i], sizeof(const uint8_t*), cudaMemcpyHostToDevice, lru_st);
+        }
+      }
     }
     if (lru_st != st && miss_events[0] != nullptr) {
       cudaEventRecord(miss_events[0], lru_st);
@@ -3102,6 +3135,7 @@ void Agnes31Runner::unload() noexcept {
       vf(impl_->d_p_moe_ptrs_e[k]); vf(impl_->d_p_moe_miss_e[k]); vf(impl_->d_p_mono_stage[k]);
     }
     vf(impl_->d_p_miss_counter); vf(impl_->d_p_ple_k); vf(impl_->d_p_ple_v);
+    vf(impl_->d_patch_dsts); vf(impl_->d_patch_vals); impl_->patch_cap = 0;
     vf(impl_->d_ple_b_bak); vf(impl_->d_ple_H_bak); vf(impl_->d_ple_k_bak); vf(impl_->d_ple_v_bak); vf(impl_->d_ple_in_batch);
     vf(impl_->d_p_qkv_scratch); vf(impl_->d_bl_counts); vf(impl_->d_bl_offsets);
     vf(impl_->d_bl_cursors); vf(impl_->d_bl_tokens); vf(impl_->d_bl_weights);

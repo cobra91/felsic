@@ -479,6 +479,25 @@ bool launch_mono_moe_route_by_eid_3(const uint32_t* d_offsets,
   return (cudaGetLastError() == cudaSuccess);
 }
 
+__global__ void mono_moe_apply_ptr_patches_kernel(const uint8_t*** __restrict__ dsts,
+                                                  const uint8_t* const* __restrict__ vals,
+                                                  uint32_t count) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  *dsts[i] = vals[i];
+}
+
+bool launch_mono_moe_apply_ptr_patches(const uint8_t*** d_dsts,
+                                       const uint8_t* const* d_vals,
+                                       uint32_t count,
+                                       void* stream) noexcept {
+  if (!d_dsts || !d_vals || count == 0u) return false;
+  const uint32_t blocks = (count + 255u) / 256u;
+  mono_moe_apply_ptr_patches_kernel<<<blocks, 256u, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_dsts, d_vals, count);
+  return (cudaGetLastError() == cudaSuccess);
+}
+
 } // namespace felsic::kernels
 
 #endif // FELSIC_KERNELS_CUDA

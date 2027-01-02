@@ -123,6 +123,13 @@ bool launch_mono_moe_route_by_eid_3(const uint32_t* d_offsets,
                                     const uint8_t** d_miss_src_d,
                                     void* stream = nullptr) noexcept;
 
+// Applies batched 8-byte residence-table pointer patches in ONE kernel launch
+// (replaces hundreds/thousands of individual 8-byte cudaMemcpyAsync H2D calls).
+bool launch_mono_moe_apply_ptr_patches(const uint8_t*** d_dsts,
+                                       const uint8_t* const* d_vals,
+                                       uint32_t count,
+                                       void* stream = nullptr) noexcept;
+
 #endif // FELSIC_KERNELS_CUDA
 
 } // namespace felsic::kernels
