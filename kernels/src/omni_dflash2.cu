@@ -248,6 +248,138 @@ __global__ void dflash2_topk16_kernel(const float* __restrict__ logits,
   }
 }
 
+__global__ void dflash2_qk_norm_rope_dpos_kernel(float* __restrict__ q,
+                                                 float* __restrict__ k,
+                                                 const float* __restrict__ v,
+                                                 const float* __restrict__ q_norm,
+                                                 const float* __restrict__ k_norm,
+                                                 __half* __restrict__ k_ring,
+                                                 __half* __restrict__ v_ring,
+                                                 const uint32_t* __restrict__ d_start_pos,
+                                                 uint32_t ring_mask,
+                                                 float rope_freq_base,
+                                                 float rms_eps,
+                                                 bool write_ring) {
+  constexpr uint32_t kHeadDim = 128u;
+  constexpr uint32_t kHalf = 64u;
+  constexpr uint32_t kQHeads = 16u;
+  constexpr uint32_t kKvHeads = 2u;
+
+  __shared__ float s_x[kHeadDim];
+  __shared__ float s_red[4];
+
+  const uint32_t start_pos = *d_start_pos;
+  const uint32_t r = blockIdx.y;
+  const uint32_t h_all = blockIdx.x;
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const bool is_q = (h_all < kQHeads);
+  const uint32_t h = is_q ? h_all : (h_all - kQHeads);
+
+  float* head_ptr = is_q
+      ? (q + (static_cast<size_t>(r) * kQHeads + h) * kHeadDim)
+      : (k + (static_cast<size_t>(r) * kKvHeads + h) * kHeadDim);
+  const float* norm_w = is_q ? q_norm : k_norm;
+
+  const float val = head_ptr[tid];
+  float ss = warp_sum_df(val * val);
+  if (lane == 0u) s_red[warp] = ss;
+  __syncthreads();
+  float total = (lane < 4u) ? s_red[lane] : 0.0f;
+  total = warp_sum_df(total);
+  const float inv = rsqrtf(total / static_cast<float>(kHeadDim) + rms_eps);
+  s_x[tid] = val * inv * norm_w[tid];
+  __syncthreads();
+
+  const uint32_t i = (tid < kHalf) ? tid : (tid - kHalf);
+  const double inv_freq = pow(static_cast<double>(rope_freq_base), -2.0 * static_cast<double>(i) / 128.0);
+  float sn = 0.0f, cs = 1.0f;
+  df_reduce_sincos(static_cast<double>(start_pos + r) * inv_freq, sn, cs);
+  const float rot = (tid < kHalf)
+      ? fmaf(s_x[i], cs, -s_x[i + kHalf] * sn)
+      : fmaf(s_x[i], sn, s_x[tid] * cs);
+  head_ptr[tid] = rot;
+
+  if (!is_q && write_ring && k_ring != nullptr && v_ring != nullptr && v != nullptr) {
+    const uint32_t slot = (start_pos + r) & ring_mask;
+    const size_t ring_idx = (static_cast<size_t>(slot) * kKvHeads + h) * kHeadDim + tid;
+    k_ring[ring_idx] = __float2half(rot);
+    v_ring[ring_idx] = __float2half(v[(static_cast<size_t>(r) * kKvHeads + h) * kHeadDim + tid]);
+  }
+}
+
+__global__ void dflash2_attn_dpos_kernel(const float* __restrict__ q_block,
+                                         const float* __restrict__ k_block,
+                                         const float* __restrict__ v_block,
+                                         const __half* __restrict__ k_ring,
+                                         const __half* __restrict__ v_ring,
+                                         float* __restrict__ out,
+                                         const uint32_t* __restrict__ d_start_pos,
+                                         uint32_t ring_mask,
+                                         uint32_t window) {
+  constexpr uint32_t kHeadDim = 128u;
+  constexpr uint32_t kQHeads = 16u;
+  constexpr uint32_t kKvHeads = 2u;
+  constexpr float kScale = 0.08838834764831845f;
+
+  __shared__ float s_red[4];
+
+  const uint32_t start_pos = *d_start_pos;
+  const uint32_t qh = blockIdx.x;
+  const uint32_t r = blockIdx.y;
+  const uint32_t kh = qh >> 3;
+  const uint32_t tid = threadIdx.x;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+
+  const float q_val = q_block[(static_cast<size_t>(r) * kQHeads + qh) * kHeadDim + tid];
+  float m_stat = -1e30f;
+  float l_stat = 0.0f;
+  float acc = 0.0f;
+
+  const uint32_t cur_pos = start_pos + r;
+  const uint32_t win_start = (cur_pos + 1u > window) ? (cur_pos + 1u - window) : 0u;
+
+  if (k_ring != nullptr && v_ring != nullptr) {
+    for (uint32_t p = win_start; p < start_pos; ++p) {
+      const size_t base = (static_cast<size_t>(p & ring_mask) * kKvHeads + kh) * kHeadDim + tid;
+      const float kv = __half2float(k_ring[base]);
+      float dot = warp_sum_df(q_val * kv);
+      if (lane == 0u) s_red[warp] = dot;
+      __syncthreads();
+      float sc = (lane < 4u) ? s_red[lane] : 0.0f;
+      sc = __shfl_sync(0xFFFFFFFFu, warp_sum_df(sc), 0) * kScale;
+      const float m_new = fmaxf(m_stat, sc);
+      const float alpha = __expf(m_stat - m_new);
+      const float pr = __expf(sc - m_new);
+      acc = fmaf(acc, alpha, pr * __half2float(v_ring[base]));
+      l_stat = fmaf(l_stat, alpha, pr);
+      m_stat = m_new;
+      __syncthreads();
+    }
+  }
+
+  for (uint32_t j = 0u; j <= r; ++j) {
+    const size_t base = (static_cast<size_t>(j) * kKvHeads + kh) * kHeadDim + tid;
+    const float kv = k_block[base];
+    float dot = warp_sum_df(q_val * kv);
+    if (lane == 0u) s_red[warp] = dot;
+    __syncthreads();
+    float sc = (lane < 4u) ? s_red[lane] : 0.0f;
+    sc = __shfl_sync(0xFFFFFFFFu, warp_sum_df(sc), 0) * kScale;
+    const float m_new = fmaxf(m_stat, sc);
+    const float alpha = __expf(m_stat - m_new);
+    const float pr = __expf(sc - m_new);
+    acc = fmaf(acc, alpha, pr * v_block[base]);
+    l_stat = fmaf(l_stat, alpha, pr);
+    m_stat = m_new;
+    __syncthreads();
+  }
+
+  out[(static_cast<size_t>(r) * kQHeads + qh) * kHeadDim + tid] = acc / fmaxf(l_stat, 1e-12f);
+}
+
 } // namespace
 
 int launch_dflash2_conv2_f32(const float* d_x,
@@ -321,6 +453,60 @@ int launch_dflash2_attn_f32(const float* d_q_block,
       reinterpret_cast<const __half*>(d_k_ring_f16),
       reinterpret_cast<const __half*>(d_v_ring_f16),
       d_out, start_pos, ring_size - 1u, window);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_dflash2_qk_norm_rope_dpos_f32(float* d_q,
+                                         float* d_k,
+                                         const float* d_v,
+                                         const float* d_q_norm,
+                                         const float* d_k_norm,
+                                         uint16_t* d_k_ring_f16,
+                                         uint16_t* d_v_ring_f16,
+                                         const uint32_t* d_start_pos,
+                                         uint32_t m,
+                                         uint32_t ring_size,
+                                         float rope_freq_base,
+                                         float rms_eps,
+                                         bool write_ring,
+                                         void* stream) noexcept {
+  if (!d_q || !d_k || !d_q_norm || !d_k_norm || !d_start_pos || m == 0u || ring_size == 0u ||
+      (ring_size & (ring_size - 1u)) != 0u || !std::isfinite(rope_freq_base) ||
+      rope_freq_base <= 0.0f) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const dim3 grid(18u, m);
+  const dim3 block(128u);
+  dflash2_qk_norm_rope_dpos_kernel<<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_q, d_k, d_v, d_q_norm, d_k_norm,
+      reinterpret_cast<__half*>(d_k_ring_f16),
+      reinterpret_cast<__half*>(d_v_ring_f16),
+      d_start_pos, ring_size - 1u, rope_freq_base, rms_eps, write_ring);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_dflash2_attn_dpos_f32(const float* d_q_block,
+                                 const float* d_k_block,
+                                 const float* d_v_block,
+                                 const uint16_t* d_k_ring_f16,
+                                 const uint16_t* d_v_ring_f16,
+                                 float* d_out,
+                                 const uint32_t* d_start_pos,
+                                 uint32_t m,
+                                 uint32_t ring_size,
+                                 uint32_t window,
+                                 void* stream) noexcept {
+  if (!d_q_block || !d_k_block || !d_v_block || !d_out || !d_start_pos || m == 0u || ring_size == 0u ||
+      (ring_size & (ring_size - 1u)) != 0u || window == 0u) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const dim3 grid(16u, m);
+  const dim3 block(128u);
+  dflash2_attn_dpos_kernel<<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_q_block, d_k_block, d_v_block,
+      reinterpret_cast<const __half*>(d_k_ring_f16),
+      reinterpret_cast<const __half*>(d_v_ring_f16),
+      d_out, d_start_pos, ring_size - 1u, window);
   return static_cast<int>(cudaGetLastError());
 }
 

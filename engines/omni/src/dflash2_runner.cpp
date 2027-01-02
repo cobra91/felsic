@@ -245,6 +245,12 @@ struct DFlash2Runner::Impl {
   int32_t* d_top_ids = nullptr;    // [7, 16]
   float* d_top_scores = nullptr;   // [7, 16]
   float* d_sel_hp = nullptr;       // [7, 256]
+  uint32_t* d_start_pos = nullptr; // [1] device-side start_pos for CUDA-Graphed draft()
+  uint32_t h_start_pos = 0;        // persistent host staging for async start_pos copy
+  cudaGraphExec_t draft_graph_exec = nullptr;
+  uint32_t draft_graph_m = 0;
+  uint32_t draft_graph_vs = 0;
+  const uint8_t* draft_graph_out_w = nullptr;
 
   // Tiny host staging buffers for candidate selector
   std::vector<int32_t> h_top_ids;
@@ -293,6 +299,10 @@ DFlash2Runner::~DFlash2Runner() { unload(); }
 void DFlash2Runner::unload() noexcept {
   if (!impl_) return;
   cudaSetDevice(impl_->device_index);
+  if (impl_->draft_graph_exec) {
+    cudaGraphExecDestroy(impl_->draft_graph_exec);
+    impl_->draft_graph_exec = nullptr;
+  }
   for (uint8_t* p : impl_->allocs) {
     if (p) cudaFree(p);
   }
@@ -418,13 +428,14 @@ bool DFlash2Runner::load(const std::string& gguf_path,
   im->d_top_ids = reinterpret_cast<int32_t*>(im->gpu_alloc((B - 1u) * 16u * sizeof(int32_t), bytes));
   im->d_top_scores = reinterpret_cast<float*>(im->gpu_alloc((B - 1u) * 16u * sizeof(float), bytes));
   im->d_sel_hp = reinterpret_cast<float*>(im->gpu_alloc((B - 1u) * cfg.selector_rank * sizeof(float), bytes));
+  im->d_start_pos = reinterpret_cast<uint32_t*>(im->gpu_alloc(sizeof(uint32_t), bytes));
 
   im->h_top_ids.resize((B - 1u) * 16u);
   im->h_top_scores.resize((B - 1u) * 16u);
   im->h_sel_hp.resize((B - 1u) * cfg.selector_rank);
   im->h_pred_row.resize(cfg.selector_rank);
 
-  if (!im->d_q8_ctx || !im->d_logits || !im->d_sel_hp) {
+  if (!im->d_q8_ctx || !im->d_logits || !im->d_sel_hp || !im->d_start_pos) {
     error = "dflash2: scratch cudaMalloc failed";
     impl_ = im; unload(); return false;
   }
@@ -497,74 +508,110 @@ bool DFlash2Runner::draft(const float* d_block_embd,
   const uint32_t vs = std::min(vocab_shortlist, std::min(im.logits_cap_vocab, cfg_.vocab_size));
   if (vs < 16u) return false;
 
+  im.h_start_pos = start_pos;
   if (cudaMemcpyAsync(im.d_h, d_block_embd, static_cast<size_t>(m) * H * sizeof(float),
-                      cudaMemcpyDeviceToDevice, st) != cudaSuccess) {
+                      cudaMemcpyDeviceToDevice, st) != cudaSuccess ||
+      cudaMemcpyAsync(im.d_start_pos, &im.h_start_pos, sizeof(uint32_t),
+                      cudaMemcpyHostToDevice, st) != cudaSuccess) {
     return false;
   }
 
-  for (uint32_t l = 0; l < cfg_.block_count; ++l) {
-    auto& b = im.blocks[l];
-    // --- Attention branch ---
-    if (felsic::kernels::launch_fused_rmsnorm_q8_1_f32(
-            im.d_h, nullptr, b.attn_norm, nullptr, im.d_x, im.d_q8_h, m, H, cfg_.rms_eps, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.attn_conv_proj), im.d_q8_h, im.d_dyn, 512u, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_dflash2_conv2_f32(
-            im.d_x, nullptr, b.attn_conv_base, im.d_dyn, im.d_xc, m, H, 0u, stream) != 0) return false;
-    if (felsic::kernels::launch_quantize_f32_to_q8_1(im.d_xc, im.d_q8_h, m, H, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.attn_q), im.d_q8_h, im.d_q, H, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.attn_k), im.d_q8_h, im.d_k, 256u, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.attn_v), im.d_q8_h, im.d_v, 256u, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_dflash2_qk_norm_rope_f32(
-            im.d_q, im.d_k, im.d_v, b.attn_q_norm, b.attn_k_norm,
-            nullptr, nullptr, start_pos, m, cfg_.ring_size,
-            cfg_.rope_freq_base, cfg_.rms_eps, false, stream) != 0) return false;
-    if (felsic::kernels::launch_dflash2_attn_f32(
-            im.d_q, im.d_k, im.d_v, b.k_ring_f16, b.v_ring_f16, im.d_attn,
-            start_pos, m, cfg_.ring_size, cfg_.sliding_window, stream) != 0) return false;
-    if (felsic::kernels::launch_quantize_f32_to_q8_1(im.d_attn, im.d_q8_h, m, H, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.attn_o), im.d_q8_h, im.d_o, H, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_dflash2_conv2_f32(
-            im.d_o, nullptr, b.attn_conv_base, im.d_dyn, im.d_xc, m, H, 1u, stream) != 0) return false;
-    if (felsic::kernels::launch_vec_add_scaled_f32(im.d_h, im.d_xc, 1.0f, nullptr, m * H, stream) != 0) return false;
+  auto launch_draft_body = [&]() -> bool {
+    for (uint32_t l = 0; l < cfg_.block_count; ++l) {
+      auto& b = im.blocks[l];
+      if (felsic::kernels::launch_fused_rmsnorm_q8_1_f32(
+              im.d_h, nullptr, b.attn_norm, nullptr, im.d_x, im.d_q8_h, m, H, cfg_.rms_eps, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_conv_proj), im.d_q8_h, im.d_dyn, 512u, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_conv2_f32(
+              im.d_x, nullptr, b.attn_conv_base, im.d_dyn, im.d_xc, m, H, 0u, stream) != 0) return false;
+      if (felsic::kernels::launch_quantize_f32_to_q8_1(im.d_xc, im.d_q8_h, m, H, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_q), im.d_q8_h, im.d_q, H, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_k), im.d_q8_h, im.d_k, 256u, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_v), im.d_q8_h, im.d_v, 256u, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_qk_norm_rope_dpos_f32(
+              im.d_q, im.d_k, im.d_v, b.attn_q_norm, b.attn_k_norm,
+              nullptr, nullptr, im.d_start_pos, m, cfg_.ring_size,
+              cfg_.rope_freq_base, cfg_.rms_eps, false, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_attn_dpos_f32(
+              im.d_q, im.d_k, im.d_v, b.k_ring_f16, b.v_ring_f16, im.d_attn,
+              im.d_start_pos, m, cfg_.ring_size, cfg_.sliding_window, stream) != 0) return false;
+      if (felsic::kernels::launch_quantize_f32_to_q8_1(im.d_attn, im.d_q8_h, m, H, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_o), im.d_q8_h, im.d_o, H, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_conv2_f32(
+              im.d_o, nullptr, b.attn_conv_base, im.d_dyn, im.d_xc, m, H, 1u, stream) != 0) return false;
+      if (felsic::kernels::launch_vec_add_scaled_f32(im.d_h, im.d_xc, 1.0f, nullptr, m * H, stream) != 0) return false;
 
-    // --- FFN branch ---
+      if (felsic::kernels::launch_fused_rmsnorm_q8_1_f32(
+              im.d_h, nullptr, b.ffn_norm, nullptr, im.d_x, im.d_q8_h, m, H, cfg_.rms_eps, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.ffn_conv_proj), im.d_q8_h, im.d_dyn, 512u, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_conv2_f32(
+              im.d_x, nullptr, b.ffn_conv_base, im.d_dyn, im.d_xc, m, H, 0u, stream) != 0) return false;
+      if (felsic::kernels::launch_quantize_f32_to_q8_1(im.d_xc, im.d_q8_h, m, H, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.ffn_gate), im.d_q8_h, im.d_gate, I, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.ffn_up), im.d_q8_h, im.d_up, I, H, m, stream) != 0) return false;
+      if (felsic::kernels::launch_fused_swiglu_q8_1_f32(
+              im.d_gate, im.d_up, im.d_q8_ffn, m, I, 0.0f, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.ffn_down), im.d_q8_ffn, im.d_down, H, I, m, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_conv2_f32(
+              im.d_down, nullptr, b.ffn_conv_base, im.d_dyn, im.d_xc, m, H, 1u, stream) != 0) return false;
+      if (felsic::kernels::launch_vec_add_scaled_f32(im.d_h, im.d_xc, 1.0f, nullptr, m * H, stream) != 0) return false;
+    }
+
+    const float* d_h_draft = im.d_h + H;
     if (felsic::kernels::launch_fused_rmsnorm_q8_1_f32(
-            im.d_h, nullptr, b.ffn_norm, nullptr, im.d_x, im.d_q8_h, m, H, cfg_.rms_eps, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.ffn_conv_proj), im.d_q8_h, im.d_dyn, 512u, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_dflash2_conv2_f32(
-            im.d_x, nullptr, b.ffn_conv_base, im.d_dyn, im.d_xc, m, H, 0u, stream) != 0) return false;
-    if (felsic::kernels::launch_quantize_f32_to_q8_1(im.d_xc, im.d_q8_h, m, H, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.ffn_gate), im.d_q8_h, im.d_gate, I, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.ffn_up), im.d_q8_h, im.d_up, I, H, m, stream) != 0) return false;
-    if (felsic::kernels::launch_fused_swiglu_q8_1_f32(
-            im.d_gate, im.d_up, im.d_q8_ffn, m, I, 0.0f, stream) != 0) return false;
-    if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
-            reinterpret_cast<const BlockIQ4NL*>(b.ffn_down), im.d_q8_ffn, im.d_down, H, I, m, stream) != 0) return false;
-    if (felsic::kernels::launch_dflash2_conv2_f32(
-            im.d_down, nullptr, b.ffn_conv_base, im.d_dyn, im.d_xc, m, H, 1u, stream) != 0) return false;
-    if (felsic::kernels::launch_vec_add_scaled_f32(im.d_h, im.d_xc, 1.0f, nullptr, m * H, stream) != 0) return false;
+            d_h_draft, nullptr, im.d_out_norm, nullptr, im.d_x, im.d_q8_h, n_drafts, H, cfg_.rms_eps, stream) != 0) return false;
+    if (felsic::kernels::launch_mmvq_q6_k_q8_1(
+            reinterpret_cast<const BlockQ6K*>(d_output_w), im.d_q8_h, im.d_logits, vs, H, n_drafts, stream) != 0) return false;
+    if (felsic::kernels::launch_dflash2_topk16_f32(
+            im.d_logits, n_drafts, vs, im.d_top_ids, im.d_top_scores, stream) != 0) return false;
+    if (felsic::kernels::launch_mmvf_bf16_f32(
+            im.d_sel_hidden_bf16, im.d_x, im.d_sel_hp, cfg_.selector_rank, H, n_drafts, stream) != 0) return false;
+    return true;
+  };
+
+  if (st != nullptr) {
+    if (im.draft_graph_m != m || im.draft_graph_vs != vs || im.draft_graph_out_w != d_output_w) {
+      if (im.draft_graph_exec) {
+        cudaGraphExecDestroy(im.draft_graph_exec);
+        im.draft_graph_exec = nullptr;
+      }
+      im.draft_graph_m = 0;
+      cudaGraph_t dg = nullptr;
+      cudaError_t ce = cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed);
+      bool body_ok = false;
+      if (ce == cudaSuccess) {
+        body_ok = launch_draft_body();
+        ce = cudaStreamEndCapture(st, &dg);
+      }
+      if (ce == cudaSuccess && body_ok && dg) {
+        ce = cudaGraphInstantiate(&im.draft_graph_exec, dg, nullptr, nullptr, 0);
+      }
+      if (dg) cudaGraphDestroy(dg);
+      if (ce == cudaSuccess && body_ok && im.draft_graph_exec) {
+        im.draft_graph_m = m;
+        im.draft_graph_vs = vs;
+        im.draft_graph_out_w = d_output_w;
+      } else {
+        cudaGetLastError();
+        im.draft_graph_exec = nullptr;
+        if (!launch_draft_body()) return false;
+      }
+    }
+    if (im.draft_graph_exec && im.draft_graph_m == m) {
+      if (cudaGraphLaunch(im.draft_graph_exec, st) != cudaSuccess) return false;
+    }
+  } else {
+    if (!launch_draft_body()) return false;
   }
-
-  // Final RMSNorm over rows 1..n_drafts (skip anchor row 0).
-  const float* d_h_draft = im.d_h + H;
-  if (felsic::kernels::launch_fused_rmsnorm_q8_1_f32(
-          d_h_draft, nullptr, im.d_out_norm, nullptr, im.d_x, im.d_q8_h, n_drafts, H, cfg_.rms_eps, stream) != 0) return false;
-
-  // Shortlist Q6_K LM head over rows 1..n_drafts + top-16 + selector_hidden projection.
-  if (felsic::kernels::launch_mmvq_q6_k_q8_1(
-          reinterpret_cast<const BlockQ6K*>(d_output_w), im.d_q8_h, im.d_logits, vs, H, n_drafts, stream) != 0) return false;
-  if (felsic::kernels::launch_dflash2_topk16_f32(
-          im.d_logits, n_drafts, vs, im.d_top_ids, im.d_top_scores, stream) != 0) return false;
-  if (felsic::kernels::launch_mmvf_bf16_f32(
-          im.d_sel_hidden_bf16, im.d_x, im.d_sel_hp, cfg_.selector_rank, H, n_drafts, stream) != 0) return false;
 
   // Tiny host staging for sequential candidate selector (7 * 16 * 256 = 28K FMAs, < 10 us).
   if (cudaMemcpyAsync(im.h_top_ids.data(), im.d_top_ids, n_drafts * 16u * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||

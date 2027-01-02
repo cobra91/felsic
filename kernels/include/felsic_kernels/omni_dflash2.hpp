@@ -58,6 +58,34 @@ int launch_dflash2_attn_f32(const float* d_q_block,
                             uint32_t window = 2048u,
                             void* stream = nullptr) noexcept;
 
+// Device-pointer start_pos variants for zero-recapture CUDA Graph capture of DFlash2 draft().
+int launch_dflash2_qk_norm_rope_dpos_f32(float* d_q,
+                                         float* d_k,
+                                         const float* d_v,
+                                         const float* d_q_norm,
+                                         const float* d_k_norm,
+                                         uint16_t* d_k_ring_f16,
+                                         uint16_t* d_v_ring_f16,
+                                         const uint32_t* d_start_pos,
+                                         uint32_t m,
+                                         uint32_t ring_size,
+                                         float rope_freq_base = 10000000.0f,
+                                         float rms_eps = 1e-6f,
+                                         bool write_ring = true,
+                                         void* stream = nullptr) noexcept;
+
+int launch_dflash2_attn_dpos_f32(const float* d_q_block,
+                                 const float* d_k_block,
+                                 const float* d_v_block,
+                                 const uint16_t* d_k_ring_f16,
+                                 const uint16_t* d_v_ring_f16,
+                                 float* d_out,
+                                 const uint32_t* d_start_pos,
+                                 uint32_t m,
+                                 uint32_t ring_size,
+                                 uint32_t window = 2048u,
+                                 void* stream = nullptr) noexcept;
+
 // DFlash2 top-16 candidate extraction over shortlist logits [slots, vocab_listed].
 // Deterministic lowest-index tie-break.
 int launch_dflash2_topk16_f32(const float* d_logits,

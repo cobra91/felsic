@@ -892,7 +892,7 @@ __global__ void hc_low_and_inject_batch_kernel(const float* __restrict__ down_ou
                                                uint32_t streams) {
   const uint32_t t = blockIdx.y;
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t down_stride = rank + streams;
+  const uint32_t down_stride = rank + (inject != nullptr ? streams : 0u);
   if (i < rank) {
     low[static_cast<size_t>(t) * rank + i] = silu_f(down_out[static_cast<size_t>(t) * down_stride + i] * 0.25f);
   } else if (inject != nullptr && i < down_stride) {
@@ -984,7 +984,7 @@ int launch_hc_low_and_inject_batch_f32(const float* d_down_out, float* d_low, fl
   if (!d_down_out || !d_low || m_tokens == 0 || rank == 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
-  const uint32_t n = rank + streams;
+  const uint32_t n = rank + (d_inject != nullptr ? streams : 0u);
   hc_low_and_inject_batch_kernel<<<dim3((n + 255u) / 256u, m_tokens), 256, 0, static_cast<cudaStream_t>(stream)>>>(
       d_down_out, d_low, d_inject, rank, streams);
   return static_cast<int>(cudaGetLastError());
