@@ -1233,6 +1233,8 @@ int launch_mmvq_q8_0_q8_1(const BlockQ8_0* d_w, const BlockQ8_1* d_x, float* d_y
       mmvq_q8_0_q8_1_kernel<2, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w, xo, yo, rows, nb, active);
     } else if (spec == 4) {
       mmvq_q8_0_q8_1_kernel<4, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w, xo, yo, rows, nb, active);
+    } else if (active == 6u) {
+      mmvq_q8_0_q8_1_kernel<6, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w, xo, yo, rows, nb, active);
     } else {
       mmvq_q8_0_q8_1_kernel<8, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w, xo, yo, rows, nb, active);
     }

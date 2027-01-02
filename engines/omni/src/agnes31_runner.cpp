@@ -389,6 +389,15 @@ struct Agnes31Runner::Impl {
   float* d_ple_H_bak = nullptr;      // [M * 8192]
   float* d_ple_k_bak = nullptr;      // [M * 8192]
   float* d_ple_v_bak = nullptr;      // [M * 2048]
+  float* d_ple_in_batch = nullptr;   // [M * 2048]
+  std::vector<float> h_ple_batch;    // [M * 2048]
+  std::vector<const uint8_t*> h_res_ptr_stage; // persistent host staging for async d_res_ptr updates
+  uint32_t* d_v_pos = nullptr;       // [M] device-side positions for CUDA-Graphed verify
+  std::vector<uint32_t> h_v_pos;
+  cudaGraphExec_t verify_graph_exec = nullptr;
+  uint32_t verify_graph_m = 0;
+  cudaGraphExec_t rollback_graph_exec[kMaxVerifyM] = {};
+  bool lru_pending = false;
   bool verify_ready = false;
 
   bool ensure_verify_buffers(std::string& error) {
@@ -422,7 +431,10 @@ struct Agnes31Runner::Impl {
         alloc_scratch(&d_ple_b_bak, 10u * 8192u, dummy, error) &&
         alloc_scratch(&d_ple_H_bak, M * 8192u, dummy, error) &&
         alloc_scratch(&d_ple_k_bak, M * 8192u, dummy, error) &&
-        alloc_scratch(&d_ple_v_bak, M * 2048u, dummy, error);
+        alloc_scratch(&d_ple_v_bak, M * 2048u, dummy, error) &&
+        alloc_scratch(&d_ple_in_batch, M * 2048u, dummy, error);
+    h_ple_batch.resize(static_cast<size_t>(M) * 2048u);
+    h_res_ptr_stage.reserve(Agnes31Config::kTrunkLayers * 48u);
     if (!ok) return false;
     void* qp = nullptr;
     if (cudaMalloc(&qp, M * (8192u / 32u) * sizeof(felsic::kernels::BlockQ8_1)) != cudaSuccess || !qp) {
@@ -441,6 +453,12 @@ struct Agnes31Runner::Impl {
     }
     d_v_topk_log = static_cast<int32_t*>(tlp);
     h_v_topk_log.resize(Agnes31Config::kTrunkLayers * 8u);
+    void* pp = nullptr;
+    if (cudaMalloc(&pp, M * sizeof(uint32_t)) != cudaSuccess || !pp) {
+      error = "verify_pos_alloc_failed"; return false;
+    }
+    d_v_pos = static_cast<uint32_t*>(pp);
+    h_v_pos.resize(M);
     const size_t max_picks = static_cast<size_t>(M) * 8u;
     uint64_t bsz[3] = {0, 0, 0};
     for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
@@ -489,17 +507,33 @@ struct Agnes31Runner::Impl {
     cudaStream_t st = sc[0].stream;
     GpuScratch& S = sc[0];
 
-    // 1. Snapshot GDN & PLE states before batch
-    for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
-      if (!layers[l].linear) continue;
-      cudaMemcpyAsync(gdn_conv_bak[l], gdn_conv_states[l], 4u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-      cudaMemcpyAsync(gdn_state_bak[l], gdn_states[l], 32u * 128u * 128u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+    // 1. Wait for any previous block's background LRU H2D updates before launching verify_graph_exec.
+    if (lru_pending && prefetch_stream != nullptr && miss_events[0] != nullptr) {
+      cudaStreamWaitEvent(st, miss_events[0], 0);
+      lru_pending = false;
     }
-    if (d_ple_b_hist && d_ple_b_bak) {
-      cudaMemcpyAsync(d_ple_b_bak, d_ple_b_hist, 10u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+    // Pre-compute PLE embeddings on host & upload positions + embeddings BEFORE graph capture/launch.
+    for (uint32_t t = 0; t < m; ++t) h_v_pos[t] = start_pos + t;
+    cudaMemcpyAsync(d_v_pos, h_v_pos.data(), m * sizeof(uint32_t), cudaMemcpyHostToDevice, st);
+
+    const bool has_ple = (model.has_ple_table() && model.meta().has_ple_meta);
+    if (has_ple) {
+      for (uint32_t t = 0; t < m; ++t) {
+        tok_hist.push_back(toks[t]);
+        compute_ple_embedding(start_pos + t);
+        std::memcpy(h_ple_batch.data() + static_cast<size_t>(t) * 2048u, h_ple.data(), 2048u * sizeof(float));
+      }
+      for (uint32_t t = 0; t < m; ++t) tok_hist.pop_back();
+      cudaMemcpyAsync(d_ple_in_batch, h_ple_batch.data(), static_cast<size_t>(m) * 2048u * sizeof(float),
+                      cudaMemcpyHostToDevice, st);
+      for (uint32_t t = 0; t < m; ++t) {
+        const float* pin = d_ple_in_batch + static_cast<size_t>(t) * 2048u;
+        dispatch_gemv(ple_key.type, ple_key.d_ptr, pin, d_ple_k_bak + t * 8192u, ple_key.rows, ple_key.cols, st);
+        dispatch_gemv(ple_value.type, ple_value.d_ptr, pin, d_ple_v_bak + t * 2048u, ple_value.rows, ple_value.cols, st);
+      }
     }
 
-    // 2. Embed M tokens and replicate into 4 HC streams
+    // 2. Embed M tokens and replicate into 4 HC streams (outside graph)
     const TensorView* embd_tv = model.find_tensor("token_embd.weight");
     if (!embd_tv) { out_error = "missing_token_embd"; return false; }
     h_df2_embd.resize(static_cast<size_t>(m) * 8192u);
@@ -524,176 +558,200 @@ struct Agnes31Runner::Impl {
       }
     };
 
-    // 3. 48 trunk layers with batched-M Q8_0 trunk projections!
-    for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
-      const DevLayer& ly = layers[l];
-
-      if (l == Agnes31Config::kPleLayerIndex && model.has_ple_table() && model.meta().has_ple_meta) {
-        cudaMemcpyAsync(d_ple_H_bak, d_v_H, static_cast<size_t>(m) * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-        for (uint32_t t = 0; t < m; ++t) {
-          // Push toks[t] into tok_hist temporarily for PLE N-gram hash
-          tok_hist.push_back(toks[t]);
-          compute_ple_embedding(start_pos + t);
-          // Async copy on st + sync avoids default-stream hazard and prevents overwriting h_ple.
-          cudaMemcpyAsync(d_ple_in, h_ple.data(), 2048u * sizeof(float), cudaMemcpyHostToDevice, st);
-          cudaStreamSynchronize(st);
-          dispatch_gemv(ple_key.type, ple_key.d_ptr, d_ple_in, d_ple_k_bak + t * 8192u, ple_key.rows, ple_key.cols, st);
-          dispatch_gemv(ple_value.type, ple_value.d_ptr, d_ple_in, d_ple_v_bak + t * 2048u, ple_value.rows, ple_value.cols, st);
-          launch_ple_mix_f32(d_v_H + t * 8192u, d_ple_k_bak + t * 8192u, d_ple_v_bak + t * 2048u,
-                             ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv1d, d_ple_b_hist,
-                             start_pos + t, Agnes31Config::kRmsEps, st);
-        }
-        // Remove temporary history entries; caller commits only accepted prefix!
-        for (uint32_t t = 0; t < m; ++t) tok_hist.pop_back();
+    auto launch_verify_body = [&]() {
+      // Snapshot GDN & PLE states before batch
+      for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
+        if (!layers[l].linear) continue;
+        cudaMemcpyAsync(gdn_conv_bak[l], gdn_conv_states[l], 4u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        cudaMemcpyAsync(gdn_state_bak[l], gdn_states[l], 32u * 128u * 128u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+      }
+      if (d_ple_b_hist && d_ple_b_bak) {
+        cudaMemcpyAsync(d_ple_b_bak, d_ple_b_hist, 10u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
       }
 
-      // Attention HC read (batched Q8_0!)
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_norm_streams_f32(d_v_H + t * 8192u, ly.hc_attn_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
-      }
-      q8_gemm(ly.hc_attn_down_inject, d_v_N, d_v_down_out);
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, d_v_inject + t * 4u, 256u, 4u, st);
-      }
-      q8_gemm(ly.hc_attn_up, d_v_low, d_v_up_out);
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
-      }
-      if (dflash2.is_loaded() && d_v_taps != nullptr) {
-        const auto& tl = dflash2.config().target_layers;
-        for (size_t ti = 0; ti < tl.size(); ++ti) {
-          if (tl[ti] == l) {
-            for (uint32_t t = 0; t < m; ++t) {
-              cudaMemcpyAsync(d_v_taps + t * 10240u + ti * 2048u, d_v_x + t * 2048u, 2048u * sizeof(float),
-                              cudaMemcpyDeviceToDevice, st);
-            }
-            break;
+      // 48 trunk layers with batched-M Q8_0 trunk projections + indirect_batch MoE!
+      for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
+        const DevLayer& ly = layers[l];
+
+        if (l == Agnes31Config::kPleLayerIndex && has_ple) {
+          cudaMemcpyAsync(d_ple_H_bak, d_v_H, static_cast<size_t>(m) * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+          for (uint32_t t = 0; t < m; ++t) {
+            launch_ple_mix_dpos_f32(d_v_H + t * 8192u, d_ple_k_bak + t * 8192u, d_ple_v_bak + t * 2048u,
+                                    ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv1d, d_ple_b_hist,
+                                    d_v_pos + t, Agnes31Config::kRmsEps, st);
           }
         }
-      }
 
-      // Attention / GDN (batched Q8_0 projections, sequential tiny state recurrence!)
-      if (ly.linear) {
-        q8_gemm(ly.attn_qkv_gate, d_v_x, d_v_qkv_gate);
-        q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
-        cudaMemcpyAsync(gdn_qkv_bak[l], d_v_qkv_gate, static_cast<size_t>(m) * 12288u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-        cudaMemcpyAsync(gdn_beta_bak[l], d_v_beta_alpha, static_cast<size_t>(m) * 64u * sizeof(float), cudaMemcpyDeviceToDevice, st);
         for (uint32_t t = 0; t < m; ++t) {
-          launch_gdn_qwen4_step_f32(d_v_qkv_gate + t * 12288u, d_v_beta_alpha + t * 64u,
-                                    ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt, ly.ssm_norm,
-                                    gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
-                                    d_v_attn_out + t * 4096u, Agnes31Config::kRmsEps, st);
+          launch_hc_norm_streams_f32(d_v_H + t * 8192u, ly.hc_attn_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
         }
-        q8_gemm(ly.ssm_out, d_v_attn_out, d_v_y);
-      } else {
-        q8_gemm(ly.attn_q, d_v_x, d_v_q_gate);
-        if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u) {
-          launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_k.d_ptr), d_v_q8, d_v_kv, 512u, 2048u, m, st);
-          // Write V into d_v_kv + m * 512u (non-overlapping since m <= kMaxVerifyM and d_v_kv is M * 1024u).
-          launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_v.d_ptr), d_v_q8, d_v_kv + m * 512u, 512u, 2048u, m, st);
+        q8_gemm(ly.hc_attn_down_inject, d_v_N, d_v_down_out);
+        for (uint32_t t = 0; t < m; ++t) {
+          launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, d_v_inject + t * 4u, 256u, 4u, st);
+        }
+        q8_gemm(ly.hc_attn_up, d_v_low, d_v_up_out);
+        for (uint32_t t = 0; t < m; ++t) {
+          launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
+        }
+        if (dflash2.is_loaded() && d_v_taps != nullptr) {
+          const auto& tl = dflash2.config().target_layers;
+          for (size_t ti = 0; ti < tl.size(); ++ti) {
+            if (tl[ti] == l) {
+              for (uint32_t t = 0; t < m; ++t) {
+                cudaMemcpyAsync(d_v_taps + t * 10240u + ti * 2048u, d_v_x + t * 2048u, 2048u * sizeof(float),
+                                cudaMemcpyDeviceToDevice, st);
+              }
+              break;
+            }
+          }
+        }
+
+        if (ly.linear) {
+          q8_gemm(ly.attn_qkv_gate, d_v_x, d_v_qkv_gate);
+          q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
+          cudaMemcpyAsync(gdn_qkv_bak[l], d_v_qkv_gate, static_cast<size_t>(m) * 12288u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+          cudaMemcpyAsync(gdn_beta_bak[l], d_v_beta_alpha, static_cast<size_t>(m) * 64u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+          for (uint32_t t = 0; t < m; ++t) {
+            launch_gdn_qwen4_step_f32(d_v_qkv_gate + t * 12288u, d_v_beta_alpha + t * 64u,
+                                      ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt, ly.ssm_norm,
+                                      gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
+                                      d_v_attn_out + t * 4096u, Agnes31Config::kRmsEps, st);
+          }
+          q8_gemm(ly.ssm_out, d_v_attn_out, d_v_y);
+        } else {
+          q8_gemm(ly.attn_q, d_v_x, d_v_q_gate);
+          if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u) {
+            launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_k.d_ptr), d_v_q8, d_v_kv, 512u, 2048u, m, st);
+            launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_v.d_ptr), d_v_q8, d_v_kv + m * 512u, 512u, 2048u, m, st);
+          } else {
+            for (uint32_t t = 0; t < m; ++t) {
+              dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr, d_v_x + t * 2048u, d_v_kv + t * 512u, 512u, 2048u, st);
+              dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr, d_v_x + t * 2048u, d_v_kv + m * 512u + t * 512u, 512u, 2048u, st);
+            }
+          }
+          for (uint32_t t = 0; t < m; ++t) {
+            launch_qwen4_attn_step_dpos_f32(d_v_q_gate + t * 8192u,
+                                            d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
+                                            ly.attn_q_norm, ly.attn_k_norm,
+                                            kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
+                                            d_v_pos + t, max_seq_len,
+                                            Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+          }
+          q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
+        }
+
+        for (uint32_t t = 0; t < m; ++t) {
+          launch_hc_inject_add_and_norm_f32(d_v_H + t * 8192u, d_v_inject + t * 4u, d_v_y + t * 2048u, nullptr, nullptr,
+                                            ly.hc_ffn_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
+        }
+        q8_gemm(ly.hc_ffn_down_inject, d_v_N, d_v_down_out);
+        for (uint32_t t = 0; t < m; ++t) {
+          launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, d_v_inject + t * 4u, 256u, 4u, st);
+        }
+        q8_gemm(ly.hc_ffn_up, d_v_low, d_v_up_out);
+        for (uint32_t t = 0; t < m; ++t) {
+          launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
+        }
+
+        q8_gemm(ly.shexp_gate, d_v_x, d_v_ffn_gate);
+        if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
+          launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.shexp_up.d_ptr), d_v_q8, d_v_ffn_up, 512u, 2048u, m, st);
         } else {
           for (uint32_t t = 0; t < m; ++t) {
-            dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr, d_v_x + t * 2048u, d_v_kv + t * 512u, 512u, 2048u, st);
-            dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr, d_v_x + t * 2048u, d_v_kv + m * 512u + t * 512u, 512u, 2048u, st);
+            dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, d_v_x + t * 2048u, d_v_ffn_up + t * 512u, 512u, 2048u, st);
           }
         }
+        launch_swiglu_f32(d_v_ffn_gate, d_v_ffn_up, d_v_ffn_act, static_cast<uint64_t>(m) * 512u, st);
+        q8_gemm(ly.shexp_down, d_v_ffn_act, d_v_y);
+
         for (uint32_t t = 0; t < m; ++t) {
-          launch_qwen4_attn_step_f32(d_v_q_gate + t * 8192u,
-                                     d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
-                                     ly.attn_q_norm, ly.attn_k_norm,
-                                     kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
-                                     start_pos + t, max_seq_len,
-                                     Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+          const float* xt = d_v_x + t * 2048u;
+          dispatch_gemv(ly.router.type, ly.router.d_ptr, xt, d_v_router_logits + t * 256u, 256u, 2048u, st);
+          dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr, xt, d_v_shexp_gate + t, 1u, 2048u, st);
+          launch_sigmoid_scalar_f32(d_v_shexp_gate + t, st);
         }
-        q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
+        launch_moe_topk_softmax_f32(d_v_router_logits, m, 256u, 8u, d_v_topk_idx, d_v_topk_w, st);
+        if (d_v_topk_log) {
+          cudaMemcpyAsync(d_v_topk_log + l * 8u, d_v_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToDevice, st);
+        }
+        launch_mono_moe_route_dedup_3(
+            d_v_topk_idx,
+            ly.d_res_ptr[0], ly.d_res_ptr[1], ly.d_res_ptr[2],
+            ly.gate_exps.d_mapped, ly.up_exps.d_mapped, ly.down_exps.d_mapped,
+            d_v_mono_stage[0], d_v_mono_stage[1], d_v_mono_stage[2],
+            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+            256u, m * 8u,
+            d_v_moe_ptrs[0], d_v_moe_ptrs[1], d_v_moe_ptrs[2],
+            d_v_moe_miss[0], d_v_moe_miss[1], d_v_moe_miss[2], st);
+        launch_mono_moe_pull_zero_copy_3(
+            d_v_moe_miss[0], d_v_moe_miss[1], d_v_moe_miss[2],
+            d_v_mono_stage[0], d_v_mono_stage[1], d_v_mono_stage[2],
+            ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
+            m * 8u, st);
+        launch_qwen4_grouped_moe_gate_up_swiglu_indirect_batch_f32(
+            ly.gate_exps.type, d_v_moe_ptrs[0],
+            ly.up_exps.type, d_v_moe_ptrs[1],
+            m, 8u, d_v_x, d_v_ffn_act_all, 2048u, 512u, st);
+        launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(
+            ly.down_exps.type, d_v_moe_ptrs[2],
+            d_v_topk_w, m, 8u, d_v_ffn_act_all, d_v_moe_sum, 2048u, 512u, st);
+        for (uint32_t t = 0; t < m; ++t) {
+          launch_hc_inject_add_f32(d_v_H + t * 8192u, d_v_inject + t * 4u,
+                                   d_v_moe_sum + t * 2048u, d_v_y + t * 2048u, d_v_shexp_gate + t,
+                                   4u, 2048u, st);
+        }
       }
 
-      // Inject attn + FFN HC read (batched Q8_0!)
       for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_inject_add_and_norm_f32(d_v_H + t * 8192u, d_v_inject + t * 4u, d_v_y + t * 2048u, nullptr, nullptr,
-                                          ly.hc_ffn_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
+        launch_hc_norm_streams_f32(d_v_H + t * 8192u, output_hc_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
       }
-      q8_gemm(ly.hc_ffn_down_inject, d_v_N, d_v_down_out);
+      q8_gemm(output_hc_down, d_v_N, d_v_down_out);
       for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, d_v_inject + t * 4u, 256u, 4u, st);
+        launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, nullptr, 256u, 4u, st);
       }
-      q8_gemm(ly.hc_ffn_up, d_v_low, d_v_up_out);
+      q8_gemm(output_hc_up, d_v_low, d_v_up_out);
       for (uint32_t t = 0; t < m; ++t) {
         launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
       }
+      launch_quantize_f32_to_q8_1(d_v_x, d_v_q8, m, 2048u, st);
+      launch_mmvq_q6_k_q8_1(reinterpret_cast<const BlockQ6K*>(output_weight.d_ptr), d_v_q8, d_v_logits,
+                             Agnes31Config::kVocabSize, 2048u, m, st);
+      for (uint32_t t = 0; t < m; ++t) {
+        launch_argmax_f32(d_v_logits + static_cast<size_t>(t) * Agnes31Config::kVocabSize,
+                          Agnes31Config::kVocabSize, d_argmax, st,
+                          d_argmax_vals, d_argmax_idxs, 128u);
+        cudaMemcpyAsync(d_v_topk_idx + t, d_argmax, sizeof(int32_t), cudaMemcpyDeviceToDevice, st);
+      }
+    };
 
-      // Shared expert batched Q8_0 (1x weight read across all M tokens!)
-      q8_gemm(ly.shexp_gate, d_v_x, d_v_ffn_gate);
-      if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
-        launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.shexp_up.d_ptr), d_v_q8, d_v_ffn_up, 512u, 2048u, m, st);
+    if (verify_graph_m != m) {
+      if (verify_graph_exec) {
+        cudaGraphExecDestroy(verify_graph_exec);
+        verify_graph_exec = nullptr;
+      }
+      verify_graph_m = 0;
+      cudaGraph_t vg = nullptr;
+      cudaError_t ce = cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed);
+      if (ce == cudaSuccess) {
+        launch_verify_body();
+        ce = cudaStreamEndCapture(st, &vg);
+      }
+      if (ce == cudaSuccess && vg) {
+        ce = cudaGraphInstantiate(&verify_graph_exec, vg, nullptr, nullptr, 0);
+      }
+      if (vg) cudaGraphDestroy(vg);
+      if (ce == cudaSuccess) {
+        verify_graph_m = m;
       } else {
-        for (uint32_t t = 0; t < m; ++t) {
-          dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, d_v_x + t * 2048u, d_v_ffn_up + t * 512u, 512u, 2048u, st);
-        }
-      }
-      launch_swiglu_f32(d_v_ffn_gate, d_v_ffn_up, d_v_ffn_act, static_cast<uint64_t>(m) * 512u, st);
-      q8_gemm(ly.shexp_down, d_v_ffn_act, d_v_y);
-
-      // Batched router + topk + cross-token deduplicated zero-copy pull (1x launch per layer!)
-      for (uint32_t t = 0; t < m; ++t) {
-        const float* xt = d_v_x + t * 2048u;
-        dispatch_gemv(ly.router.type, ly.router.d_ptr, xt, d_v_router_logits + t * 256u, 256u, 2048u, st);
-        dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr, xt, d_v_shexp_gate + t, 1u, 2048u, st);
-        launch_sigmoid_scalar_f32(d_v_shexp_gate + t, st);
-      }
-      launch_moe_topk_softmax_f32(d_v_router_logits, m, 256u, 8u, d_v_topk_idx, d_v_topk_w, st);
-      if (d_v_topk_log) {
-        cudaMemcpyAsync(d_v_topk_log + l * 8u, d_v_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToDevice, st);
-      }
-      launch_mono_moe_route_dedup_3(
-          d_v_topk_idx,
-          ly.d_res_ptr[0], ly.d_res_ptr[1], ly.d_res_ptr[2],
-          ly.gate_exps.d_mapped, ly.up_exps.d_mapped, ly.down_exps.d_mapped,
-          d_v_mono_stage[0], d_v_mono_stage[1], d_v_mono_stage[2],
-          ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
-          256u, m * 8u,
-          d_v_moe_ptrs[0], d_v_moe_ptrs[1], d_v_moe_ptrs[2],
-          d_v_moe_miss[0], d_v_moe_miss[1], d_v_moe_miss[2], st);
-      launch_mono_moe_pull_zero_copy_3(
-          d_v_moe_miss[0], d_v_moe_miss[1], d_v_moe_miss[2],
-          d_v_mono_stage[0], d_v_mono_stage[1], d_v_mono_stage[2],
-          ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
-          m * 8u, st);
-      launch_qwen4_grouped_moe_gate_up_swiglu_indirect_batch_f32(
-          ly.gate_exps.type, d_v_moe_ptrs[0],
-          ly.up_exps.type, d_v_moe_ptrs[1],
-          m, 8u, d_v_x, d_v_ffn_act_all, 2048u, 512u, st);
-      launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(
-          ly.down_exps.type, d_v_moe_ptrs[2],
-          d_v_topk_w, m, 8u, d_v_ffn_act_all, d_v_moe_sum, 2048u, 512u, st);
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_inject_add_f32(d_v_H + t * 8192u, d_v_inject + t * 4u,
-                                 d_v_moe_sum + t * 2048u, d_v_y + t * 2048u, d_v_shexp_gate + t,
-                                 4u, 2048u, st);
+        cudaGetLastError();
+        verify_graph_exec = nullptr;
+        launch_verify_body();
       }
     }
-
-    // 4. Final output HC (batched Q8_0) + Q6_K LM head (1x weight read across all M tokens!)
-    for (uint32_t t = 0; t < m; ++t) {
-      launch_hc_norm_streams_f32(d_v_H + t * 8192u, output_hc_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
+    if (verify_graph_exec && verify_graph_m == m) {
+      cudaGraphLaunch(verify_graph_exec, st);
     }
-    q8_gemm(output_hc_down, d_v_N, d_v_down_out);
-    for (uint32_t t = 0; t < m; ++t) {
-      launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, nullptr, 256u, 4u, st);
-    }
-    q8_gemm(output_hc_up, d_v_low, d_v_up_out);
-    for (uint32_t t = 0; t < m; ++t) {
-      launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
-    }
-    launch_quantize_f32_to_q8_1(d_v_x, d_v_q8, m, 2048u, st);
-    launch_mmvq_q6_k_q8_1(reinterpret_cast<const BlockQ6K*>(output_weight.d_ptr), d_v_q8, d_v_logits,
-                           Agnes31Config::kVocabSize, 2048u, m, st);
-    for (uint32_t t = 0; t < m; ++t) {
-      launch_argmax_f32(d_v_logits + static_cast<size_t>(t) * Agnes31Config::kVocabSize,
-                        Agnes31Config::kVocabSize, d_argmax, st,
-                        d_argmax_vals, d_argmax_idxs, 128u);
-      cudaMemcpyAsync(&out_next_toks[t], d_argmax, sizeof(int32_t), cudaMemcpyDeviceToHost, st);
-    }
+    cudaMemcpyAsync(out_next_toks, d_v_topk_idx, m * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
     if (d_v_topk_log) {
       cudaMemcpyAsync(h_v_topk_log.data(), d_v_topk_log,
                       Agnes31Config::kTrunkLayers * 8u * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
@@ -704,8 +762,16 @@ struct Agnes31Runner::Impl {
       out_error = std::string("verify_batch_failed:") + cudaGetErrorString(ce);
       return false;
     }
-    // Keep the 10.59 GiB LRU arena warm during speculative decode (updates d_res_ptr for next block).
+    // Keep the 10.59 GiB LRU arena warm during speculative decode using persistent host staging
+    // (zero synchronous cudaMemcpy stalls on the critical path!).
     if (d_v_topk_log && !split_mode && d_lru_arena != nullptr) {
+      h_res_ptr_stage.clear();
+      struct PtrPatch { const uint8_t** dst; size_t idx; };
+      static thread_local std::vector<PtrPatch> patches;
+      patches.clear();
+      cudaStream_t lru_st = (prefetch_stream != nullptr) ? prefetch_stream : st;
+      // Ensure previous block's async LRU H2D + pointer patches finished before clearing host staging.
+      if (lru_st != st) cudaStreamSynchronize(lru_st);
       for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
         const DevLayer& ly = layers[l];
         if (ly.experts_resident) continue;
@@ -735,24 +801,31 @@ struct Agnes31Runner::Impl {
                   lru_map.erase(eit);
                   const uint8_t** rtbl = layers[ev.layer].d_res_ptr[ev.kind];
                   if (rtbl) {
-                    const uint8_t* z = nullptr;
-                    cudaMemcpy(rtbl + ev.expert, &z, sizeof(const uint8_t*), cudaMemcpyHostToDevice);
+                    patches.push_back({rtbl + ev.expert, h_res_ptr_stage.size()});
+                    h_res_ptr_stage.push_back(nullptr);
                   }
                 }
               }
               if (dst) {
-                cudaMemcpyAsync(dst, src, static_cast<size_t>(hes[kind]->expert_bytes), cudaMemcpyHostToDevice, st);
+                cudaMemcpyAsync(dst, src, static_cast<size_t>(hes[kind]->expert_bytes), cudaMemcpyHostToDevice, lru_st);
                 lru_list.push_front(key);
                 lru_map[key] = ExpertCacheEntry{dst, hes[kind]->expert_bytes, lru_list.begin()};
                 const uint8_t** rtbl = ly.d_res_ptr[kind];
                 if (rtbl) {
-                  const uint8_t* p = dst;
-                  cudaMemcpy(rtbl + eid, &p, sizeof(const uint8_t*), cudaMemcpyHostToDevice);
+                  patches.push_back({rtbl + eid, h_res_ptr_stage.size()});
+                  h_res_ptr_stage.push_back(dst);
                 }
               }
             }
           }
         }
+      }
+      for (const auto& pt : patches) {
+        cudaMemcpyAsync(pt.dst, &h_res_ptr_stage[pt.idx], sizeof(const uint8_t*), cudaMemcpyHostToDevice, lru_st);
+      }
+      if (lru_st != st && miss_events[0] != nullptr) {
+        cudaEventRecord(miss_events[0], lru_st);
+        lru_pending = true;
       }
     }
     return true;
@@ -765,23 +838,51 @@ struct Agnes31Runner::Impl {
     if (accepted_count + 1u >= m) return;
     const uint32_t keep = accepted_count + 1u;
     if (d_ple_b_hist && d_ple_b_bak && d_ple_H_bak) {
-      cudaMemcpyAsync(d_ple_b_hist, d_ple_b_bak, 10u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-      for (uint32_t t = 0; t < keep; ++t) {
-        launch_ple_mix_f32(d_ple_H_bak + t * 8192u, d_ple_k_bak + t * 8192u, d_ple_v_bak + t * 2048u,
-                           ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv1d, d_ple_b_hist,
-                           start_pos + t, Agnes31Config::kRmsEps, st);
-      }
+      for (uint32_t t = 0; t < keep; ++t) h_v_pos[t] = start_pos + t;
+      cudaMemcpyAsync(d_v_pos, h_v_pos.data(), keep * sizeof(uint32_t), cudaMemcpyHostToDevice, st);
     }
-    for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
-      if (!layers[l].linear) continue;
-      cudaMemcpyAsync(gdn_conv_states[l], gdn_conv_bak[l], 4u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-      cudaMemcpyAsync(gdn_states[l], gdn_state_bak[l], 32u * 128u * 128u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-      for (uint32_t t = 0; t < keep; ++t) {
-        launch_gdn_qwen4_step_f32(gdn_qkv_bak[l] + t * 12288u, gdn_beta_bak[l] + t * 64u,
-                                  layers[l].ssm_conv1d, layers[l].ssm_a, layers[l].ssm_dt, layers[l].ssm_norm,
-                                  gdn_conv_states[l], gdn_states[l], sc[0].d_qkv_scratch,
-                                  d_v_attn_out, Agnes31Config::kRmsEps, st);
+    auto launch_rb = [&]() {
+      if (d_ple_b_hist && d_ple_b_bak && d_ple_H_bak) {
+        cudaMemcpyAsync(d_ple_b_hist, d_ple_b_bak, 10u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        for (uint32_t t = 0; t < keep; ++t) {
+          launch_ple_mix_dpos_f32(d_ple_H_bak + t * 8192u, d_ple_k_bak + t * 8192u, d_ple_v_bak + t * 2048u,
+                                  ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv1d, d_ple_b_hist,
+                                  d_v_pos + t, Agnes31Config::kRmsEps, st);
+        }
       }
+      for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
+        if (!layers[l].linear) continue;
+        cudaMemcpyAsync(gdn_conv_states[l], gdn_conv_bak[l], 4u * 8192u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        cudaMemcpyAsync(gdn_states[l], gdn_state_bak[l], 32u * 128u * 128u * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        for (uint32_t t = 0; t < keep; ++t) {
+          launch_gdn_qwen4_step_f32(gdn_qkv_bak[l] + t * 12288u, gdn_beta_bak[l] + t * 64u,
+                                    layers[l].ssm_conv1d, layers[l].ssm_a, layers[l].ssm_dt, layers[l].ssm_norm,
+                                    gdn_conv_states[l], gdn_states[l], sc[0].d_qkv_scratch,
+                                    d_v_attn_out, Agnes31Config::kRmsEps, st);
+        }
+      }
+    };
+    if (accepted_count < kMaxVerifyM) {
+      if (!rollback_graph_exec[accepted_count]) {
+        cudaGraph_t rg = nullptr;
+        cudaError_t ce = cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed);
+        if (ce == cudaSuccess) {
+          launch_rb();
+          ce = cudaStreamEndCapture(st, &rg);
+        }
+        if (ce == cudaSuccess && rg) {
+          ce = cudaGraphInstantiate(&rollback_graph_exec[accepted_count], rg, nullptr, nullptr, 0);
+        }
+        if (rg) cudaGraphDestroy(rg);
+        if (ce != cudaSuccess) {
+          cudaGetLastError();
+          launch_rb();
+          return;
+        }
+      }
+      cudaGraphLaunch(rollback_graph_exec[accepted_count], st);
+    } else {
+      launch_rb();
     }
   }
 
@@ -2426,7 +2527,17 @@ void Agnes31Runner::unload() noexcept {
     for (int k = 0; k < 3; ++k) {
       vf(impl_->d_v_moe_ptrs[k]); vf(impl_->d_v_moe_miss[k]); vf(impl_->d_v_mono_stage[k]);
     }
-    vf(impl_->d_ple_b_bak); vf(impl_->d_ple_H_bak); vf(impl_->d_ple_k_bak); vf(impl_->d_ple_v_bak);
+    vf(impl_->d_ple_b_bak); vf(impl_->d_ple_H_bak); vf(impl_->d_ple_k_bak); vf(impl_->d_ple_v_bak); vf(impl_->d_ple_in_batch);
+    vf(impl_->d_v_pos);
+    if (impl_->verify_graph_exec) {
+      cudaGraphExecDestroy(impl_->verify_graph_exec);
+      impl_->verify_graph_exec = nullptr;
+    }
+    for (auto& g : impl_->rollback_graph_exec) {
+      if (g) { cudaGraphExecDestroy(g); g = nullptr; }
+    }
+    impl_->verify_graph_m = 0;
+    impl_->lru_pending = false;
     for (auto*& p : impl_->gdn_conv_bak) vf(p);
     for (auto*& p : impl_->gdn_state_bak) vf(p);
     for (auto*& p : impl_->gdn_qkv_bak) vf(p);
@@ -2666,6 +2777,11 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
       pos += accepted + 1u;
       next_tok = out_toks[accepted];
       if (stopped) break;
+    }
+    // Flush any deferred background LRU H2D updates before returning to non-speculative paths.
+    if (impl_->lru_pending && impl_->prefetch_stream != nullptr && impl_->miss_events[0] != nullptr) {
+      cudaStreamWaitEvent(impl_->sc[0].stream, impl_->miss_events[0], 0);
+      impl_->lru_pending = false;
     }
   } else for (uint32_t step = 0; step < params.max_new_tokens && pos < max_ctx; ++step) {
     if (tokenizer_.is_stop_token(next_tok)) break;
