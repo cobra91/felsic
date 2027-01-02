@@ -1889,7 +1889,11 @@ function renderInlineMarkdown(text) {
 
 function renderMarkdownToHtml(rawText, depth = 0) {
   const MAX_QUOTE_DEPTH = 8;
-  const lines = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let cleaned = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (depth === 0) {
+    cleaned = cleaned.replace(/^\s*<think>[\s\S]*?(?:<\/think>\s*|$)/, '');
+  }
+  const lines = cleaned.split('\n');
   const total = lines.length;
   const blocks = [];
   let i = 0;
