@@ -224,7 +224,7 @@
                 </div>
                 <div class="top-actions">
                   <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
-                  <span class="status-chip off" id="modelStatus">Checking…</span>
+                  <button type="button" class="status-chip off" id="modelStatus">Checking…</button>
                 </div>
               </div>
 
@@ -233,6 +233,11 @@
                 <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
                 <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
                 <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
+              </div>
+
+              <div class="setup-callout hidden" id="setupCallout" role="status" aria-live="polite">
+                <span class="setup-callout-msg" id="setupCalloutMsg"></span>
+                <button type="button" class="pill-btn active setup-callout-btn" id="setupCalloutBtn">Open Models</button>
               </div>
 
               <div class="composer-body">
@@ -299,47 +304,73 @@
       </div>
     </div>
 
-    <!-- Models View (simple, honest, real backend status only) -->
+    <!-- Models View (tabbed: Installed / Discover / Network) -->
     <div class="view hidden" id="view-models">
       <div class="page">
         <h2>Models</h2>
         <p class="desc">Live status of local models detected by Felsic on this computer.</p>
-        <div class="card-grid" id="modelsGrid"></div>
-        <h3 id="profilesHeading" class="hidden" style="margin:26px 0 10px;font-size:15px;font-weight:600">Installed Chat Profiles</h3>
-        <div class="card-grid" id="profilesGrid"></div>
-        <h3 id="discoverHeading" style="margin:26px 0 10px;font-size:15px;font-weight:600">Discover</h3>
-        <div class="card-grid" id="catalogGrid"></div>
 
-        <h3 id="lanEndpointsHeading" style="margin:28px 0 4px;font-size:15px;font-weight:600">Network Endpoints (Workstation / LAN)</h3>
-        <p class="desc" id="lanEndpointsSub" style="margin-bottom:12px">Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.</p>
-        <div class="card ep-form-card">
-          <div class="ep-form-grid">
-            <div><label for="epId">ID</label><input class="ep-input" id="epId" type="text" placeholder="workstation-qwen4" /></div>
-            <div><label for="epName">Name</label><input class="ep-input" id="epName" type="text" placeholder="Workstation Qwen4" /></div>
-            <div><label for="epUrl">URL</label><input class="ep-input" id="epUrl" type="text" placeholder="http://192.168.1.42:8080" /></div>
-            <div><label for="epModel">Default Model</label><input class="ep-input" id="epModel" type="text" placeholder="qwen4-35b-a3b" /></div>
-            <div>
-              <label for="epRole">Role</label>
-              <select class="ep-input" id="epRole">
-                <option value="primary">primary</option>
-                <option value="escalate">escalate</option>
-                <option value="chat">chat</option>
-              </select>
+        <div class="models-tabs" id="modelsTabs" role="tablist" aria-label="Models sections">
+          <button type="button" class="models-tab active" data-mtab="installed" role="tab" aria-selected="true" id="tabInstalledBtn">Installed</button>
+          <button type="button" class="models-tab" data-mtab="discover" role="tab" aria-selected="false" id="tabDiscoverBtn">Discover</button>
+          <button type="button" class="models-tab expert-only" data-mtab="network" role="tab" aria-selected="false" id="tabNetworkBtn">Network</button>
+        </div>
+
+        <div id="mpanel-installed" class="models-panel" role="tabpanel">
+          <div class="card-grid" id="modelsGrid"></div>
+          <h3 id="profilesHeading" class="hidden" style="margin:26px 0 10px;font-size:15px;font-weight:600">Installed Chat Profiles</h3>
+          <div class="card-grid" id="profilesGrid"></div>
+        </div>
+
+        <div id="mpanel-discover" class="models-panel hidden" role="tabpanel">
+          <div class="catalog-toolbar">
+            <input type="search" id="catalogSearch" class="ep-input catalog-search" placeholder="Search models…" aria-label="Search models" />
+            <div class="catalog-filters" id="catalogFilters" role="group" aria-label="Filter models">
+              <button type="button" class="chip active" data-cflt="all" id="fltAllBtn">All</button>
+              <button type="button" class="chip" data-cflt="installed" id="fltInstBtn">Installed</button>
+              <button type="button" class="chip" data-cflt="chat" id="fltChatBtn">Chat</button>
+              <button type="button" class="chip" data-cflt="image" id="fltImgBtn">Image</button>
+              <button type="button" class="chip" data-cflt="video" id="fltVidBtn">Video</button>
+              <button type="button" class="chip" data-cflt="omni" id="fltOmniBtn">Voice &amp; Vision</button>
             </div>
-            <div><label for="epKey">API Key (optional)</label><input class="ep-input" id="epKey" type="password" placeholder="optional" /></div>
           </div>
-          <div class="ep-form-foot">
-            <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
-              <input type="checkbox" id="epVision" checked /> Vision capable
-            </label>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <span id="epFormMsg" style="font-size:11px;color:var(--muted)"></span>
-              <button type="button" class="pill-btn" id="probeAllEpBtn">Probe All</button>
-              <button type="button" class="pill-btn active" id="addEpBtn">Add &amp; Probe</button>
+          <div class="card-grid" id="catalogGrid"></div>
+        </div>
+
+        <div id="mpanel-network" class="models-panel hidden expert-only" role="tabpanel">
+          <div id="lanEndpointsSection">
+            <h3 id="lanEndpointsHeading" style="margin:4px 0 4px;font-size:15px;font-weight:600">Network Endpoints (Workstation / LAN)</h3>
+            <p class="desc" id="lanEndpointsSub" style="margin-bottom:12px">Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.</p>
+            <div class="card ep-form-card">
+              <div class="ep-form-grid">
+                <div><label for="epId">ID</label><input class="ep-input" id="epId" type="text" placeholder="workstation-qwen4" /></div>
+                <div><label for="epName">Name</label><input class="ep-input" id="epName" type="text" placeholder="Workstation Qwen4" /></div>
+                <div><label for="epUrl">URL</label><input class="ep-input" id="epUrl" type="text" placeholder="http://192.168.1.42:8080" /></div>
+                <div><label for="epModel">Default Model</label><input class="ep-input" id="epModel" type="text" placeholder="qwen4-35b-a3b" /></div>
+                <div>
+                  <label for="epRole">Role</label>
+                  <select class="ep-input" id="epRole">
+                    <option value="primary">primary</option>
+                    <option value="escalate">escalate</option>
+                    <option value="chat">chat</option>
+                  </select>
+                </div>
+                <div><label for="epKey">API Key (optional)</label><input class="ep-input" id="epKey" type="password" placeholder="optional" /></div>
+              </div>
+              <div class="ep-form-foot">
+                <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+                  <input type="checkbox" id="epVision" checked /> Vision capable
+                </label>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <span id="epFormMsg" style="font-size:11px;color:var(--muted)"></span>
+                  <button type="button" class="pill-btn" id="probeAllEpBtn">Probe All</button>
+                  <button type="button" class="pill-btn active" id="addEpBtn">Add &amp; Probe</button>
+                </div>
+              </div>
             </div>
+            <div class="card-grid" id="endpointsGrid"></div>
           </div>
         </div>
-        <div class="card-grid" id="endpointsGrid"></div>
       </div>
     </div>
 

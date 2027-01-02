@@ -522,6 +522,17 @@ function applyLanguage(lang) {
   if (modelsSub) modelsSub.textContent = i18n('models_sub');
   const discH = document.getElementById('discoverHeading');
   if (discH) discH.textContent = i18n('discover_title');
+  setTxt('tabInstalledBtn', 'tab_installed');
+  setTxt('tabDiscoverBtn', 'tab_discover');
+  setTxt('tabNetworkBtn', 'tab_network');
+  setTxt('fltAllBtn', 'flt_all');
+  setTxt('fltInstBtn', 'flt_installed');
+  setTxt('fltChatBtn', 'chat_chip');
+  setTxt('fltImgBtn', 'img_chip');
+  setTxt('fltVidBtn', 'video_chip');
+  setTxt('fltOmniBtn', 'kind_omni');
+  const catSearchEl = document.getElementById('catalogSearch');
+  if (catSearchEl) catSearchEl.placeholder = i18n('cat_search_ph');
   const attachBtn = document.getElementById('attachImgBtn');
   if (attachBtn) {
     const k = chatVoice.active ? 'attach_img_live' : 'attach_img';
@@ -569,6 +580,12 @@ let cvQuickMode = ''; // '' | 'cam' | 'audio'
 let cvPopStatusTimer = null;
 let gpuMode = 'cross';
 let gpuCount = 0;
+let gpuSingleMaxBytes = 0;
+let gpuTotalVramBytes = 0;
+let activeModelsTab = 'installed';
+let catalogFilter = 'all';
+let catalogQuery = '';
+let catalogCache = [];
 let modelsLoaded = false;
 let modelState = { agnes: false, strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
@@ -683,6 +700,7 @@ function toggleExpertMode() {
     document.getElementById('advDrawer').classList.add('hidden');
     document.getElementById('advBtn').classList.remove('open');
     if (activeView === 'monitor' || activeView === 'tasks') showView('home');
+    if (activeModelsTab === 'network') setModelsTab('installed');
   }
   updateModelSub();
   syncLiveChrome(false);
@@ -3784,6 +3802,15 @@ async function refreshGpus() {
     document.getElementById('offlineBanner').classList.add('hidden');
     gpuMode = data.mode;
     gpuCount = Array.isArray(data.gpus) ? data.gpus.length : 0;
+    gpuSingleMaxBytes = 0;
+    gpuTotalVramBytes = 0;
+    if (Array.isArray(data.gpus)) {
+      data.gpus.forEach(g => {
+        const tot = Number(g.total_vram_bytes) || 0;
+        if (tot > gpuSingleMaxBytes) gpuSingleMaxBytes = tot;
+        gpuTotalVramBytes += tot;
+      });
+    }
     updateGpuModeButtons();
 
     if (!data.gpus.length) {
@@ -4149,20 +4176,27 @@ async function stopStrataProfile(btn, msg) {
   }
 }
 
-async function refreshCatalog() {
+function setModelsTab(tab) {
+  const expert = document.body.classList.contains('expert');
+  if (tab === 'network' && !expert) tab = 'installed';
+  if (tab !== 'installed' && tab !== 'discover' && tab !== 'network') tab = 'installed';
+  activeModelsTab = tab;
+  document.querySelectorAll('#modelsTabs .models-tab').forEach(btn => {
+    const act = btn.dataset.mtab === tab;
+    btn.classList.toggle('active', act);
+    btn.setAttribute('aria-selected', act ? 'true' : 'false');
+  });
+  ['installed', 'discover', 'network'].forEach(t => {
+    const panel = document.getElementById('mpanel-' + t);
+    if (panel) panel.classList.toggle('hidden', t !== tab);
+  });
+}
+
+function renderCatalogFromCache() {
   const grid = document.getElementById('catalogGrid');
   if (!grid) return;
-  try {
-    const r = await fetch(API_BASE + '/v1/catalog');
-    if (!r.ok) return;
-    const data = await r.json();
-    const list = Array.isArray(data.data) ? data.data : [];
-    const expert = document.body.classList.contains('expert');
-    const familyCounts = Object.create(null);
-    list.forEach(m => {
-      const f = m.family || m.id;
-      familyCounts[f] = (familyCounts[f] || 0) + 1;
-    });
+  const list = catalogCache;
+  const expert = document.body.classList.contains('expert');
     const kindLabel = k => {
       const map = { image: 'kind_image', video: 'kind_video', chat: 'kind_chat', omni: 'kind_omni' };
       return map[k] ? i18n(map[k]) : String(k || '');
@@ -4172,52 +4206,120 @@ async function refreshCatalog() {
       if (t === 'Balanced') return i18n('tier_balanced');
       return String(t || '');
     };
-    grid.innerHTML = list.map(m => {
+    // Group catalog entries by model family (1 card per model, variant switcher when >1)
+    const groups = [];
+    const groupMap = Object.create(null);
+    list.forEach(m => {
+      const fam = m.family || m.id;
+      if (!groupMap[fam]) {
+        groupMap[fam] = { family: fam, items: [] };
+        groups.push(groupMap[fam]);
+      }
+      groupMap[fam].items.push(m);
+    });
+    const renderVariantInner = (g, m) => {
       const gib = m.estimated_bytes ? (m.estimated_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GiB' : '—';
-      const fitsCls = m.fits_in_vram ? 'completed' : '';
-      const fitsTxt = m.status === 'planned_phase4'
-        ? i18n('st_coming_soon')
-        : (m.fits_in_vram
-          ? i18n(expert ? 'fits_yes' : 'fits_yes_simple')
-          : i18n(expert ? 'fits_no' : 'fits_no_simple'));
+      const req = Number(m.estimated_bytes) || 0;
+      let fitsCls = 'hybrid';
+      let fitsTxt = i18n('fit_hybrid');
+      if (m.status === 'planned_phase4') {
+        fitsCls = '';
+        fitsTxt = i18n('st_coming_soon');
+      } else if (m.fits_in_vram || (gpuSingleMaxBytes > 0 && req > 0 && req <= gpuSingleMaxBytes)) {
+        fitsCls = 'completed';
+        fitsTxt = i18n('fit_vram');
+      } else if (gpuCount >= 2 && gpuTotalVramBytes > 0 && req > 0 && req <= gpuTotalVramBytes) {
+        fitsCls = 'split';
+        fitsTxt = i18n('fit_split');
+      }
       const installed = m.status === 'installed' || m.status === 'active';
       const stTxt = installed ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
-      const fam = m.family || m.id;
-      const displayTitle = expert
-        ? m.id
-        : ((familyCounts[fam] > 1 && m.tier_label) ? `${fam} · ${tierLabel(m.tier_label)}` : fam);
       const metaLine = expert
-        ? `${m.kind} · ${m.quant || ''} · ${gib} · ${stTxt}`
+        ? `${m.id} · ${m.quant || ''} · ${gib} · ${stTxt}`
         : `${kindLabel(m.kind)} · ${gib} · ${stTxt}`;
       const dlLabel = m.estimated_bytes ? `${i18n('cat_download')} · ${gib}` : i18n('cat_download');
+      const switcher = g.items.length > 1
+        ? `<div class="seg-switch" style="margin-top:10px" role="group" aria-label="${escapeHtml(g.family)}">${g.items.map(it => {
+            const lbl = expert ? (it.quant || it.id) : (it.tier_label ? tierLabel(it.tier_label) : (it.quant || it.id));
+            const act = it.id === m.id;
+            return `<button type="button" class="seg-btn${act ? ' active' : ''}" data-cat-var="${escapeHtml(it.id)}" aria-pressed="${act ? 'true' : 'false'}">${escapeHtml(lbl)}</button>`;
+          }).join('')}</div>`
+        : '';
       const actions = installed ? '' : `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <button type="button" class="pill-btn active" data-cat-dl="${escapeHtml(m.id)}">${escapeHtml(dlLabel)}</button>
         <button type="button" class="pill-btn expert-only" data-cat-imp="${escapeHtml(m.id)}">${escapeHtml(i18n('cat_import'))}</button>
         <span data-cat-msg="${escapeHtml(m.id)}" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
       </div>`;
-      return `<div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <h3>${escapeHtml(displayTitle)}</h3>
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <h3>${escapeHtml(g.family)}</h3>
           <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(metaLine)}</div>
-        ${actions}
-      </div>`;
-    }).join('');
-    grid.querySelectorAll('button[data-cat-dl]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.catDl;
-        const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
-        downloadCatalogModel(id, btn, msg);
+        ${switcher}
+        ${actions}`;
+    };
+    const bindCardEvents = (card, g) => {
+      card.querySelectorAll('button[data-cat-var]').forEach(vbtn => {
+        vbtn.addEventListener('click', () => {
+          const picked = g.items.find(it => it.id === vbtn.dataset.catVar);
+          if (!picked) return;
+          card.innerHTML = renderVariantInner(g, picked);
+          bindCardEvents(card, g);
+        });
       });
-    });
-    grid.querySelectorAll('button[data-cat-imp]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.catImp;
-        const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
-        importCatalogModel(id, btn, msg);
+      card.querySelectorAll('button[data-cat-dl]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.catDl;
+          const msg = card.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+          downloadCatalogModel(id, btn, msg);
+        });
       });
+      card.querySelectorAll('button[data-cat-imp]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.catImp;
+          const msg = card.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+          importCatalogModel(id, btn, msg);
+        });
+      });
+    };
+    grid.innerHTML = '';
+    const q = (catalogQuery || '').trim().toLowerCase();
+    const visibleGroups = groups.filter(g => {
+      const matchesFilter = catalogFilter === 'all'
+        || (catalogFilter === 'installed' && g.items.some(it => it.status === 'installed' || it.status === 'active'))
+        || g.items.some(it => it.kind === catalogFilter);
+      if (!matchesFilter) return false;
+      if (!q) return true;
+      return g.family.toLowerCase().includes(q)
+        || g.items.some(it => (it.id || '').toLowerCase().includes(q)
+          || (it.quant || '').toLowerCase().includes(q)
+          || (it.kind || '').toLowerCase().includes(q));
     });
+    if (!visibleGroups.length) {
+      grid.innerHTML = `<div class="card" style="color:var(--muted);font-size:13px">${escapeHtml(i18n('cat_no_match'))}</div>`;
+      return;
+    }
+    visibleGroups.forEach(g => {
+      const def = g.items.find(it => it.status === 'installed' || it.status === 'active')
+        || g.items.find(it => it.fits_in_vram)
+        || g.items[0];
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = renderVariantInner(g, def);
+      bindCardEvents(card, g);
+      grid.appendChild(card);
+    });
+}
+
+async function refreshCatalog() {
+  const grid = document.getElementById('catalogGrid');
+  if (!grid) return;
+  try {
+    const r = await fetch(API_BASE + '/v1/catalog');
+    if (!r.ok) return;
+    const data = await r.json();
+    catalogCache = Array.isArray(data.data) ? data.data : [];
+    renderCatalogFromCache();
     // Auto-resume polling for any in-progress catalog download jobs (survives page reload)
     try {
       const jr = await fetch(API_BASE + '/v1/jobs');
@@ -4245,8 +4347,7 @@ async function refreshCatalog() {
                 msg.textContent = i18n('cat_download_done');
                 await refreshModels();
               } else {
-                const detail = (pj && typeof pj.message === 'string' && pj.message) ? ` (${pj.message})` : '';
-                msg.textContent = i18n('cat_download_err') + detail;
+                msg.textContent = formatDownloadError(pj && pj.message);
                 if (btn) btn.disabled = false;
               }
             } catch (e) {}
@@ -4256,6 +4357,15 @@ async function refreshCatalog() {
       }
     } catch (e) {}
   } catch (e) {}
+}
+
+function formatDownloadError(code) {
+  const c = typeof code === 'string' ? code.trim() : '';
+  if (c === 'hf_auth_required') return i18n('cat_dl_err_auth');
+  if (c === 'network_error') return i18n('cat_dl_err_net');
+  if (c === 'downloader_not_found' || c === 'hf_cli_not_found') return i18n('cat_dl_err_tool');
+  if (c === 'download_cancelled') return i18n('cat_dl_err_cancel');
+  return c ? `${i18n('cat_download_err')} (${c})` : i18n('cat_download_err');
 }
 
 function formatDownloadMessage(raw) {
@@ -4336,8 +4446,7 @@ async function downloadCatalogModel(id, btn, msg) {
         }
         if (j.status === 'failed' || j.status === 'rejected') {
           if (barWrap) barWrap.remove();
-          const detail = (j && typeof j.message === 'string' && j.message) ? ` (${j.message})` : '';
-          if (msg) msg.textContent = i18n('cat_download_err') + detail;
+          if (msg) msg.textContent = formatDownloadError(j && j.message);
           if (btn) btn.disabled = false;
           return;
         }
@@ -6605,10 +6714,29 @@ function bindEvents() {
   on('gpuModePill', 'click', toggleGpuMode);
   on('monitorModeBtn', 'click', toggleGpuMode);
   on('advBtn', 'click', toggleAdv);
-  on('setupCalloutBtn', 'click', () => showView('models'));
+  on('setupCalloutBtn', 'click', () => { showView('models'); setModelsTab('discover'); });
   on('modelStatus', 'click', () => {
     const chip = document.getElementById('modelStatus');
-    if (chip && chip.classList.contains('clickable')) showView('models');
+    if (chip && chip.classList.contains('clickable')) { showView('models'); setModelsTab('discover'); }
+  });
+  document.querySelectorAll('#modelsTabs .models-tab').forEach(btn => {
+    btn.addEventListener('click', () => setModelsTab(btn.dataset.mtab));
+  });
+  const catSearchInput = document.getElementById('catalogSearch');
+  if (catSearchInput) {
+    catSearchInput.addEventListener('input', e => {
+      catalogQuery = e.target.value || '';
+      renderCatalogFromCache();
+    });
+  }
+  document.querySelectorAll('#catalogFilters .chip[data-cflt]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      catalogFilter = btn.dataset.cflt || 'all';
+      document.querySelectorAll('#catalogFilters .chip[data-cflt]').forEach(b => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderCatalogFromCache();
+    });
   });
   on('promptInput', 'keydown', onComposerKey);
   on('pillImage', 'click', () => setTaskMode('image'));

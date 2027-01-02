@@ -267,17 +267,6 @@ fn maybe_add_klein_defaults(cmd: &mut Command) {
         if !dit.is_empty() && !te.is_empty() && !vae.is_empty() {
             cmd.args(["--klein-dit", &dit, "--klein-te", &te, "--klein-vae", &vae]);
         }
-    } else if cfg!(windows) {
-        let dit = Path::new(r"C:\Dev\router\sd_models\diffusion_models\flux-2-klein-9b-Q4_0.gguf");
-        let te = Path::new(r"C:\Dev\router\sd_models\text_encoders\flux2-klein-9b-uncensored-q4_k_m.gguf");
-        let vae = Path::new(r"C:\Dev\router\sd_models\vae\ae.safetensors");
-        if dit.is_file() && te.is_file() && vae.is_file() {
-            cmd.args([
-                "--klein-dit", dit.to_str().unwrap_or_default(),
-                "--klein-te", te.to_str().unwrap_or_default(),
-                "--klein-vae", vae.to_str().unwrap_or_default(),
-            ]);
-        }
     }
     if let Ok(strata_url) = std::env::var("FELSIC_STRATA_URL") {
         if !strata_url.is_empty() {
@@ -302,48 +291,12 @@ fn maybe_add_klein_defaults(cmd: &mut Command) {
 }
 
 fn maybe_add_h3_defaults(cmd: &mut Command) {
-    let te = std::env::var("FELSIC_H3_TE").ok().filter(|s| !s.is_empty()).or_else(|| {
-        if cfg!(windows) {
-            let p = Path::new(r"C:\Dev\router\sd_models\text_encoders\Qwen3-VL-32B-Ultra-Heretic-H3-L0-49-IQ2_XXS.gguf");
-            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
-        }
-        None
-    });
-    let img_dit = std::env::var("FELSIC_H3_IMG_DIT").ok().filter(|s| !s.is_empty()).or_else(|| {
-        if cfg!(windows) {
-            let p = Path::new(r"C:\Dev\router\sd_models\diffusion_models\minimax_h3_image_pruned-UD-Q2_K_XL.gguf");
-            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
-        }
-        None
-    });
-    let img_vae = std::env::var("FELSIC_H3_IMG_VAE").ok().filter(|s| !s.is_empty()).or_else(|| {
-        if cfg!(windows) {
-            let p = Path::new(r"C:\Dev\router\sd_models\vae\minimax_h3_image_vae_fp16.safetensors");
-            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
-        }
-        None
-    });
-    let vid_dit = std::env::var("FELSIC_H3_VID_DIT").ok().filter(|s| !s.is_empty()).or_else(|| {
-        if cfg!(windows) {
-            let p = Path::new(r"C:\Dev\router\sd_models\diffusion_models\minimax_h3_fl2va_turbo_8step_v1.0-Q4_K_M.gguf");
-            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
-        }
-        None
-    });
-    let vid_vae = std::env::var("FELSIC_H3_VID_VAE").ok().filter(|s| !s.is_empty()).or_else(|| {
-        if cfg!(windows) {
-            let p = Path::new(r"C:\Dev\router\sd_models\vae\minimax_h3_video_vae_fp16.safetensors");
-            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
-        }
-        None
-    });
-    let audio_vae = std::env::var("FELSIC_H3_AUDIO_VAE").ok().filter(|s| !s.is_empty()).or_else(|| {
-        if cfg!(windows) {
-            let p = Path::new(r"C:\Dev\router\sd_models\vae\minimax_h3_audio_vae_fp32.safetensors");
-            if p.is_file() { return p.to_str().map(|s| s.to_string()); }
-        }
-        None
-    });
+    let te = std::env::var("FELSIC_H3_TE").ok().filter(|s| !s.is_empty());
+    let img_dit = std::env::var("FELSIC_H3_IMG_DIT").ok().filter(|s| !s.is_empty());
+    let img_vae = std::env::var("FELSIC_H3_IMG_VAE").ok().filter(|s| !s.is_empty());
+    let vid_dit = std::env::var("FELSIC_H3_VID_DIT").ok().filter(|s| !s.is_empty());
+    let vid_vae = std::env::var("FELSIC_H3_VID_VAE").ok().filter(|s| !s.is_empty());
+    let audio_vae = std::env::var("FELSIC_H3_AUDIO_VAE").ok().filter(|s| !s.is_empty());
 
     if let Some(te_p) = te.as_deref() {
         if Path::new(te_p).is_file() {
@@ -368,6 +321,14 @@ fn maybe_add_h3_defaults(cmd: &mut Command) {
     if let Ok(ff) = std::env::var("FELSIC_FFMPEG") {
         if !ff.is_empty() {
             cmd.args(["--ffmpeg", &ff]);
+        }
+    }
+}
+
+fn maybe_add_agnes_defaults(cmd: &mut Command) {
+    if let Ok(m) = std::env::var("FELSIC_AGNES_MODEL") {
+        if !m.is_empty() && Path::new(&m).is_file() {
+            cmd.args(["--agnes-model", &m]);
         }
     }
 }
@@ -400,6 +361,7 @@ fn spawn_daemon_if_needed() -> Option<Child> {
 
     maybe_add_klein_defaults(&mut cmd);
     maybe_add_h3_defaults(&mut cmd);
+    maybe_add_agnes_defaults(&mut cmd);
 
     #[cfg(windows)]
     {

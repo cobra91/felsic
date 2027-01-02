@@ -1071,8 +1071,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     if (id.empty()) {
       return {400, "Bad Request", "application/json", "{\"error\":\"catalog_id_required\"}"};
     }
-    if (id != "klein-9b" && id != "h3-image" && id != "h3-video" &&
-        id != "minicpm-o-5.5-q3" && id != "minicpm-o-5.5") {
+    if (!media_.is_catalog_id_supported(id)) {
       return {400, "Bad Request", "application/json", "{\"error\":\"unknown_catalog_id\"}"};
     }
     const JobRecord rec = sched_.submit({0, JobKind::Image, "download:" + id, body});

@@ -162,38 +162,55 @@ MediaEngine::~MediaEngine() {
   stop();
 }
 
+MediaEngineConfig MediaEngine::snapshot_config() const {
+  std::lock_guard<std::mutex> lk(cfg_mutex_);
+  return cfg_;
+}
+
 bool MediaEngine::is_configured() const noexcept {
+  std::lock_guard<std::mutex> lk(cfg_mutex_);
   return file_exists(cfg_.klein_dit_path) &&
          file_exists(cfg_.klein_te_path) &&
          file_exists(cfg_.klein_vae_path);
 }
 
 bool MediaEngine::is_h3_image_configured() const noexcept {
+  std::lock_guard<std::mutex> lk(cfg_mutex_);
   return file_exists(cfg_.h3_img_dit_path) &&
          file_exists(cfg_.h3_te_path) &&
          file_exists(cfg_.h3_img_vae_path);
 }
 
 bool MediaEngine::is_h3_video_configured() const noexcept {
+  std::lock_guard<std::mutex> lk(cfg_mutex_);
   return file_exists(cfg_.h3_vid_dit_path) &&
          file_exists(cfg_.h3_te_path) &&
          file_exists(cfg_.h3_vid_vae_path);
 }
 
 std::string MediaEngine::status_json() const {
-  const std::string dit_name = std::filesystem::path(cfg_.klein_dit_path).filename().string();
+  const MediaEngineConfig cfg = snapshot_config();
+  const bool ok = file_exists(cfg.klein_dit_path) &&
+                  file_exists(cfg.klein_te_path) &&
+                  file_exists(cfg.klein_vae_path);
+  const std::string dit_name = std::filesystem::path(cfg.klein_dit_path).filename().string();
   std::ostringstream os;
   os << "{\"backend\":\"native-klein9b (in-process C++/CUDA, zero sd-cli)\""
-     << ",\"configured\":" << (is_configured() ? "true" : "false")
+     << ",\"configured\":" << (ok ? "true" : "false")
      << ",\"klein_dit_model\":\"" << json::escape(dit_name) << "\"}";
   return os.str();
 }
 
 std::string MediaEngine::h3_status_json() const {
-  const bool img_ok = is_h3_image_configured();
-  const bool vid_ok = is_h3_video_configured();
-  const std::string img_name = std::filesystem::path(cfg_.h3_img_dit_path).filename().string();
-  const std::string vid_name = std::filesystem::path(cfg_.h3_vid_dit_path).filename().string();
+  const MediaEngineConfig cfg = snapshot_config();
+  const bool img_ok = file_exists(cfg.h3_img_dit_path) &&
+                      file_exists(cfg.h3_te_path) &&
+                      file_exists(cfg.h3_img_vae_path);
+  const bool vid_ok = file_exists(cfg.h3_vid_dit_path) &&
+                      file_exists(cfg.h3_te_path) &&
+                      file_exists(cfg.h3_vid_vae_path);
+  const std::string img_name = std::filesystem::path(cfg.h3_img_dit_path).filename().string();
+  const std::string vid_name = std::filesystem::path(cfg.h3_vid_dit_path).filename().string();
   std::ostringstream os;
   os << "{\"backend\":\"minimax-h3-native (in-process C++/CUDA, zero sd-cli)\""
      << ",\"image_models_present\":" << (img_ok ? "true" : "false")
@@ -204,6 +221,7 @@ std::string MediaEngine::h3_status_json() const {
 }
 
 void MediaEngine::start() {
+  auto_detect_local_models();
   running_.store(true);
 }
 
@@ -239,14 +257,16 @@ namespace {
 struct CatalogEntry {
   const char* id;
   const char* repo;
+  uint64_t estimated_bytes;
 };
 
 static constexpr CatalogEntry kCatalogAllowlist[] = {
-    {"klein-9b", "black-forest-labs/FLUX.2-klein-9B"},
-    {"minicpm-o-5.5-q3", "openbmb/MiniCPM-o-5_5-gguf"},
-    {"minicpm-o-5.5", "openbmb/MiniCPM-o-5_5-gguf"},
-    {"h3-image", "MiniMaxAI/H3-Image"},
-    {"h3-video", "MiniMaxAI/H3-FL2VA"},
+    {"klein-9b", "black-forest-labs/FLUX.2-klein-9B", 10980202972ULL},
+    {"agnes-3.1-flash", "numaro/Agnes-3.1-Flash-GGUF", 23410000000ULL},
+    {"minicpm-o-5.5-q3", "openbmb/MiniCPM-o-5_5-gguf", 19001177984ULL},
+    {"minicpm-o-5.5", "openbmb/MiniCPM-o-5_5-gguf", 24663487968ULL},
+    {"h3-image", "MiniMaxAI/H3-Image", 12884901888ULL},
+    {"h3-video", "MiniMaxAI/H3-FL2VA", 12884901888ULL},
 };
 
 const CatalogEntry* find_catalog_entry(const std::string& id) noexcept {
@@ -254,6 +274,27 @@ const CatalogEntry* find_catalog_entry(const std::string& id) noexcept {
     if (id == e.id) return &e;
   }
   return nullptr;
+}
+
+std::string to_lower_ascii(std::string s) {
+  for (char& c : s) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+std::string find_curl_cli() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+#ifdef _WIN32
+  if (const char* windir = std::getenv("SystemRoot")) {
+    const fs::path p = fs::path(windir) / "System32" / "curl.exe";
+    if (fs::is_regular_file(p, ec) && !ec) return p.string();
+  }
+  return "curl.exe";
+#else
+  return "curl";
+#endif
 }
 
 std::string find_hf_cli() {
@@ -272,6 +313,195 @@ std::string find_hf_cli() {
   }
   return "hf";
 #endif
+}
+
+int run_process_capture(const std::string& exe,
+                        const std::vector<std::string>& args,
+                        std::string& out_stdout) {
+  out_stdout.clear();
+#ifdef _WIN32
+  auto quote = [](const std::string& arg) {
+    std::string out = "\"";
+    size_t bs = 0;
+    for (char c : arg) {
+      if (c == '\\') ++bs;
+      else if (c == '"') { out.append(bs * 2u + 1u, '\\'); out.push_back('"'); bs = 0; }
+      else { out.append(bs, '\\'); out.push_back(c); bs = 0; }
+    }
+    out.append(bs * 2u, '\\');
+    out.push_back('"');
+    return out;
+  };
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE rd = nullptr;
+  HANDLE wr = nullptr;
+  if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+  std::string cmdline = quote(exe);
+  for (const auto& a : args) { cmdline.push_back(' '); cmdline += quote(a); }
+  std::vector<char> buf(cmdline.begin(), cmdline.end());
+  buf.push_back('\0');
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = wr;
+  si.hStdError = wr;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessA(nullptr, buf.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  CloseHandle(wr);
+  if (!ok) {
+    CloseHandle(rd);
+    return -1;
+  }
+  char chunk[4096];
+  DWORD n = 0;
+  while (ReadFile(rd, chunk, sizeof(chunk), &n, nullptr) && n > 0) {
+    if (out_stdout.size() < 4U * 1024U * 1024U) {
+      out_stdout.append(chunk, n);
+    }
+  }
+  CloseHandle(rd);
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return static_cast<int>(code);
+#else
+  int pipefd[2];
+  if (pipe(pipefd) != 0) return -1;
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addclose(&fa, pipefd[0]);
+  posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addclose(&fa, pipefd[1]);
+  std::vector<char*> argv;
+  argv.reserve(args.size() + 2u);
+  argv.push_back(const_cast<char*>(exe.c_str()));
+  for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = -1;
+  const int sp = posix_spawnp(&pid, exe.c_str(), &fa, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&fa);
+  close(pipefd[1]);
+  if (sp != 0) {
+    close(pipefd[0]);
+    return -1;
+  }
+  char chunk[4096];
+  ssize_t n = 0;
+  while ((n = read(pipefd[0], chunk, sizeof(chunk))) > 0) {
+    if (out_stdout.size() < 4U * 1024U * 1024U) {
+      out_stdout.append(chunk, static_cast<size_t>(n));
+    }
+  }
+  close(pipefd[0]);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return -1;
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+}
+
+struct RepoFileEntry {
+  std::string path;
+  uint64_t size = 0;
+};
+
+bool is_safe_rel_path(const std::string& p) {
+  if (p.empty() || p.front() == '/' || p.front() == '\\') return false;
+  if (p.find("..") != std::string::npos) return false;
+  if (p.find(':') != std::string::npos) return false;
+  if (p.find('\\') != std::string::npos) return false;
+  for (unsigned char c : p) {
+    if (c <= 0x1F || c == 0x7F) return false;
+  }
+  return true;
+}
+
+std::vector<RepoFileEntry> parse_hf_tree_json(const std::string& body) {
+  std::vector<RepoFileEntry> out;
+  size_t i = 0;
+  const size_t n = body.size();
+  while (i < n) {
+    while (i < n && body[i] != '{') ++i;
+    if (i >= n) break;
+    const size_t start = i;
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    while (i < n) {
+      const char c = body[i++];
+      if (in_str) {
+        if (esc) { esc = false; }
+        else if (c == '\\') { esc = true; }
+        else if (c == '"') { in_str = false; }
+      } else {
+        if (c == '"') { in_str = true; }
+        else if (c == '{') { ++depth; }
+        else if (c == '}') {
+          --depth;
+          if (depth == 0) break;
+        }
+      }
+    }
+    if (depth != 0) break;
+    const std::string obj = body.substr(start, i - start);
+    if (json::get_string(obj, "type", "") != "file") continue;
+    const std::string rel = json::get_string(obj, "path", "");
+    if (!is_safe_rel_path(rel)) continue;
+    int64_t sz = json::get_int(obj, "size", 0);
+    if (sz < 0) sz = 0;
+    out.push_back({rel, static_cast<uint64_t>(sz)});
+  }
+  return out;
+}
+
+bool should_download_repo_file(const std::string& catalog_id, const std::string& rel_path) {
+  const std::string lo = to_lower_ascii(rel_path);
+  const std::string fname = to_lower_ascii(std::filesystem::path(rel_path).filename().string());
+  if (fname.empty() || fname.front() == '.') return false;
+  if (lo.rfind("readme", 0) == 0 || fname.rfind("readme", 0) == 0) return false;
+  if (lo.size() >= 3 && lo.substr(lo.size() - 3) == ".md") return false;
+  if (lo.size() >= 4 && (lo.substr(lo.size() - 4) == ".png" || lo.substr(lo.size() - 4) == ".jpg")) return false;
+
+  if (catalog_id == "minicpm-o-5.5-q3" || catalog_id == "minicpm-o-5.5") {
+    if (lo.rfind("audio/", 0) == 0 || lo.rfind("token2wav-gguf/", 0) == 0 ||
+        lo.rfind("tts/", 0) == 0 || lo.rfind("vision/", 0) == 0) {
+      return true;
+    }
+    if (catalog_id == "minicpm-o-5.5-q3") {
+      return fname == "minicpm-o-5_5-mix_q3gud_im.gguf";
+    }
+    return fname == "minicpm-o-5_5-q4_k_m.gguf";
+  }
+  if (catalog_id == "agnes-3.1-flash") {
+    return lo.find(".gguf") != std::string::npos && lo.find("iq4_xs") != std::string::npos;
+  }
+  return lo.find(".gguf") != std::string::npos ||
+         lo.find(".safetensors") != std::string::npos;
+}
+
+std::string url_encode_path(const std::string& rel_path) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(rel_path.size() + 16);
+  for (unsigned char c : rel_path) {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[(c >> 4) & 0x0F]);
+      out.push_back(kHex[c & 0x0F]);
+    }
+  }
+  return out;
 }
 
 int run_process_direct(const std::string& exe, const std::vector<std::string>& args) {
@@ -338,12 +568,130 @@ bool MediaEngine::is_catalog_id_installed(const std::string& catalog_id) const n
   return std::filesystem::is_regular_file(marker, ec) && !ec;
 }
 
+bool MediaEngine::is_catalog_id_supported(const std::string& catalog_id) const noexcept {
+  return find_catalog_entry(catalog_id) != nullptr;
+}
+
+void MediaEngine::auto_detect_local_models() {
+  namespace fs = std::filesystem;
+  const std::string models_dir = snapshot_config().models_dir;
+  std::vector<fs::path> search_roots;
+  std::error_code ec;
+  const fs::path base_models(models_dir);
+  if (fs::is_directory(base_models, ec) && !ec) {
+    search_roots.push_back(base_models);
+  }
+
+  auto add_imported_dirs = [&](const std::string& catalog_id) {
+    const fs::path marker = base_models / catalog_id / "imported.json";
+    std::ifstream f(marker);
+    if (!f.is_open()) return;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string raw = ss.str();
+    const std::string p = json::get_string(raw, "path", "");
+    if (!p.empty()) {
+      const fs::path fp(p);
+      if (fp.has_parent_path()) {
+        const fs::path par = fp.parent_path();
+        search_roots.push_back(par);
+        if (par.has_parent_path()) {
+          const fs::path gp = par.parent_path();
+          for (const char* sub : {"diffusion_models", "text_encoders", "vae"}) {
+            const fs::path cand = gp / sub;
+            std::error_code sec;
+            if (fs::is_directory(cand, sec) && !sec) search_roots.push_back(cand);
+          }
+        }
+      }
+    }
+  };
+  add_imported_dirs("klein-9b");
+  add_imported_dirs("h3-image");
+  add_imported_dirs("h3-video");
+
+  std::vector<fs::path> files;
+  for (const auto& root : search_roots) {
+    std::error_code rec;
+    if (!fs::is_directory(root, rec) || rec) continue;
+    for (const auto& de : fs::recursive_directory_iterator(
+             root, fs::directory_options::skip_permission_denied, rec)) {
+      if (rec) break;
+      std::error_code fec;
+      if (!de.is_regular_file(fec) || fec) continue;
+      const std::string p = de.path().string();
+      if (has_model_ext(p)) files.push_back(de.path());
+    }
+  }
+
+  std::string klein_dit, klein_te, klein_vae;
+  std::string h3_te, h3_img_dit, h3_vid_dit;
+  std::string h3_img_vae, h3_vid_vae, h3_audio_vae;
+  auto pick_first = [](std::string& slot, const std::string& cand) {
+    if (slot.empty() && file_exists(cand)) slot = cand;
+  };
+
+  for (const auto& fp : files) {
+    const std::string full = fp.string();
+    const std::string fname = to_lower_ascii(fp.filename().string());
+    const std::string ext = to_lower_ascii(fp.extension().string());
+
+    if (ext == ".gguf") {
+      if (fname.find("klein") != std::string::npos) {
+        const bool looks_te = fname.find("uncensored") != std::string::npos ||
+                              fname.find("qwen") != std::string::npos ||
+                              fname.find("text_encoder") != std::string::npos ||
+                              fname.find("_te") != std::string::npos ||
+                              fname.find("-te") != std::string::npos;
+        if (looks_te) pick_first(klein_te, full);
+        else pick_first(klein_dit, full);
+      }
+      if (fname.find("qwen3-vl") != std::string::npos ||
+          (fname.find("qwen") != std::string::npos && fname.find("h3") != std::string::npos)) {
+        pick_first(h3_te, full);
+      }
+      if (fname.find("h3") != std::string::npos && fname.find("image") != std::string::npos &&
+          fname.find("vae") == std::string::npos) {
+        pick_first(h3_img_dit, full);
+      }
+      if (fname.find("h3") != std::string::npos &&
+          (fname.find("fl2va") != std::string::npos || fname.find("video") != std::string::npos) &&
+          fname.find("vae") == std::string::npos) {
+        pick_first(h3_vid_dit, full);
+      }
+    } else if (ext == ".safetensors") {
+      if (fname == "ae.safetensors") {
+        pick_first(klein_vae, full);
+      } else if (fname.find("h3") != std::string::npos && fname.find("vae") != std::string::npos) {
+        if (fname.find("image") != std::string::npos) pick_first(h3_img_vae, full);
+        else if (fname.find("video") != std::string::npos) pick_first(h3_vid_vae, full);
+        else if (fname.find("audio") != std::string::npos) pick_first(h3_audio_vae, full);
+      }
+    }
+  }
+
+  auto set_if_missing = [](std::string& slot, const std::string& cand) {
+    if (!file_exists(slot) && !cand.empty()) slot = cand;
+  };
+  std::lock_guard<std::mutex> lk(cfg_mutex_);
+  set_if_missing(cfg_.klein_dit_path, klein_dit);
+  set_if_missing(cfg_.klein_te_path, klein_te);
+  set_if_missing(cfg_.klein_vae_path, klein_vae);
+  set_if_missing(cfg_.h3_te_path, h3_te);
+  set_if_missing(cfg_.h3_img_dit_path, h3_img_dit);
+  set_if_missing(cfg_.h3_vid_dit_path, h3_vid_dit);
+  set_if_missing(cfg_.h3_img_vae_path, h3_img_vae);
+  set_if_missing(cfg_.h3_vid_vae_path, h3_vid_vae);
+  set_if_missing(cfg_.h3_audio_vae_path, h3_audio_vae);
+}
+
 bool MediaEngine::start_model_download(const std::string& catalog_id, uint64_t job_id, std::string& error) {
   const CatalogEntry* entry = find_catalog_entry(catalog_id);
   if (!entry) {
     error = "unknown_catalog_id";
     return false;
   }
+  const std::string curl_exe = find_curl_cli();
   const std::string hf_exe = find_hf_cli();
   const std::filesystem::path dest = std::filesystem::path(cfg_.models_dir) / entry->id;
   std::error_code ec;
@@ -352,19 +700,21 @@ bool MediaEngine::start_model_download(const std::string& catalog_id, uint64_t j
     error = "models_dir_create_failed";
     return false;
   }
+  const std::string cid = entry->id;
   const std::string repo = entry->repo;
   const std::string dest_str = dest.string();
-  const uint64_t estimated_bytes = 0;
+  const uint64_t fallback_total = entry->estimated_bytes;
   std::lock_guard<std::mutex> dlock(dl_mutex_);
   if (!running_.load()) {
     error = "engine_stopped";
     return false;
   }
-  sched_.update_job(job_id, JobStatus::Running, "downloading:0:" + std::to_string(estimated_bytes) + ":0");
-  dl_threads_.emplace_back([this, job_id, hf_exe, repo, dest_str, estimated_bytes]() {
+  sched_.update_job(job_id, JobStatus::Running, "downloading:0:" + std::to_string(fallback_total) + ":0");
+  dl_threads_.emplace_back([this, job_id, cid, curl_exe, hf_exe, repo, dest_str, fallback_total]() {
     const auto t0 = std::chrono::steady_clock::now();
     std::atomic<bool> done{false};
-    std::thread monitor([this, job_id, dest_str, estimated_bytes, &done]() {
+    std::atomic<uint64_t> target_total{fallback_total};
+    std::thread monitor([this, job_id, dest_str, &target_total, &done]() {
       uint64_t prev_bytes = 0;
       auto prev_t = std::chrono::steady_clock::now();
       while (!done.load()) {
@@ -393,10 +743,168 @@ bool MediaEngine::start_model_download(const std::string& catalog_id, uint64_t j
         const uint64_t mb_s_int = static_cast<uint64_t>(mb_s + 0.5);
         sched_.update_job(job_id, JobStatus::Running,
                           "downloading:" + std::to_string(total_on_disk) + ":" +
-                          std::to_string(estimated_bytes) + ":" + std::to_string(mb_s_int));
+                          std::to_string(target_total.load()) + ":" + std::to_string(mb_s_int));
       }
     });
-    const int rc = run_process_direct(hf_exe, {"download", repo, "--local-dir", dest_str});
+
+    std::string hf_token;
+    if (const char* t = std::getenv("HF_TOKEN"); t && *t) {
+      hf_token = t;
+    } else if (const char* t2 = std::getenv("HUGGING_FACE_HUB_TOKEN"); t2 && *t2) {
+      hf_token = t2;
+    }
+
+    int rc = -1;
+    std::string fail_reason;
+
+    // 1. Native HTTPS download via system curl (zero Python / zero hf CLI required)
+    struct CurlAuthConfigGuard {
+      std::filesystem::path path;
+      ~CurlAuthConfigGuard() {
+        if (!path.empty()) {
+          std::error_code ec;
+          std::filesystem::remove(path, ec);
+        }
+      }
+    } auth_cfg;
+    if (!hf_token.empty()) {
+      std::string sanitized;
+      sanitized.reserve(hf_token.size());
+      for (unsigned char c : hf_token) {
+        if (c > 0x1F && c != 0x7F && c != '"' && c != '\\') sanitized.push_back(static_cast<char>(c));
+      }
+      if (!sanitized.empty()) {
+        std::error_code cec;
+        const std::filesystem::path tmp_cfg =
+            std::filesystem::temp_directory_path(cec) /
+            ("felsic_hf_" + std::to_string(job_id) + ".curl");
+        if (!cec) {
+          std::ofstream cf(tmp_cfg, std::ios::trunc);
+          if (cf.is_open()) {
+            cf << "header = \"Authorization: Bearer " << sanitized << "\"\n";
+            cf.close();
+            std::error_code pec;
+            std::filesystem::permissions(
+                tmp_cfg,
+                std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                std::filesystem::perm_options::replace, pec);
+            auth_cfg.path = tmp_cfg;
+          }
+        }
+      }
+    }
+
+    std::vector<std::string> tree_args = {
+        "-sSL", "--connect-timeout", "15", "-w", "\n%{http_code}",
+    };
+    if (!auth_cfg.path.empty()) {
+      tree_args.push_back("--config");
+      tree_args.push_back(auth_cfg.path.string());
+    }
+    tree_args.push_back("https://huggingface.co/api/models/" + repo + "/tree/main?recursive=1");
+
+    std::string tree_out;
+    const int tree_rc = run_process_capture(curl_exe, tree_args, tree_out);
+    if (tree_rc == 0) {
+      int http_code = 0;
+      const size_t nl = tree_out.rfind('\n');
+      std::string json_body = tree_out;
+      if (nl != std::string::npos) {
+        try { http_code = std::stoi(tree_out.substr(nl + 1)); } catch (...) {}
+        json_body = tree_out.substr(0, nl);
+      }
+      if (http_code == 401 || http_code == 403) {
+        rc = 1;
+        fail_reason = "hf_auth_required";
+      } else if (http_code == 200) {
+        const auto all_files = parse_hf_tree_json(json_body);
+        std::vector<RepoFileEntry> wanted;
+        uint64_t sum_bytes = 0;
+        for (const auto& f : all_files) {
+          if (should_download_repo_file(cid, f.path)) {
+            wanted.push_back(f);
+            sum_bytes += f.size;
+          }
+        }
+        if (wanted.empty()) {
+          // Fallback: take all .gguf / .safetensors if filter matched nothing
+          for (const auto& f : all_files) {
+            if (has_model_ext(f.path)) {
+              wanted.push_back(f);
+              sum_bytes += f.size;
+            }
+          }
+        }
+        if (sum_bytes > 0) target_total.store(sum_bytes);
+        if (!wanted.empty()) {
+          rc = 0;
+          for (const auto& f : wanted) {
+            if (!running_.load()) {
+              rc = 1;
+              fail_reason = "download_cancelled";
+              break;
+            }
+            const std::filesystem::path target_path = std::filesystem::path(dest_str) / f.path;
+            std::error_code pec;
+            std::filesystem::create_directories(target_path.parent_path(), pec);
+            if (pec) {
+              rc = 1;
+              fail_reason = "models_dir_create_failed";
+              break;
+            }
+            if (file_exists(target_path.string()) && f.size > 0) {
+              std::error_code sec;
+              const auto existing_sz = std::filesystem::file_size(target_path, sec);
+              if (!sec && static_cast<uint64_t>(existing_sz) == f.size) {
+                continue;
+              }
+            }
+            const std::filesystem::path part_path = target_path.string() + ".part";
+            std::vector<std::string> dl_args = {
+                "-fSL", "--retry", "3", "--retry-delay", "2", "--connect-timeout", "20",
+                "-C", "-", "-o", part_path.string(),
+            };
+            if (!auth_cfg.path.empty()) {
+              dl_args.push_back("--config");
+              dl_args.push_back(auth_cfg.path.string());
+            }
+            dl_args.push_back("https://huggingface.co/" + repo + "/resolve/main/" + url_encode_path(f.path));
+            const int dl_rc = run_process_direct(curl_exe, dl_args);
+            if (dl_rc != 0) {
+              rc = dl_rc;
+              fail_reason = (dl_rc == 22) ? "hf_auth_required" : ("curl_download_failed:" + std::to_string(dl_rc));
+              break;
+            }
+            std::error_code rec;
+            std::filesystem::rename(part_path, target_path, rec);
+            if (rec) {
+              std::filesystem::remove(target_path, rec);
+              std::filesystem::rename(part_path, target_path, rec);
+              if (rec) {
+                rc = 1;
+                fail_reason = "file_rename_failed";
+                break;
+              }
+            }
+          }
+        } else {
+          rc = 1;
+          fail_reason = "no_model_files_in_repo";
+        }
+      } else {
+        rc = 1;
+        fail_reason = "hf_api_http_" + std::to_string(http_code);
+      }
+    } else if (tree_rc == -1) {
+      // 2. Fallback to hf CLI only if system curl was unavailable
+      rc = run_process_direct(hf_exe, {"download", repo, "--local-dir", dest_str});
+      if (rc == -1) fail_reason = "downloader_not_found";
+      else if (rc != 0) fail_reason = "hf_download_failed:" + std::to_string(rc);
+    } else {
+      rc = tree_rc;
+      fail_reason = "network_error";
+    }
+
     done.store(true);
     if (monitor.joinable()) monitor.join();
     const uint64_t elapsed_ms = static_cast<uint64_t>(
@@ -410,12 +918,13 @@ bool MediaEngine::start_model_download(const std::string& catalog_id, uint64_t j
       if (!mf.is_open() || !mf.good()) {
         sched_.update_job(job_id, JobStatus::Failed, "import_marker_write_failed", "", elapsed_ms);
       } else {
+        auto_detect_local_models();
         sched_.update_job(job_id, JobStatus::Completed, "download_completed", "", elapsed_ms);
       }
-    } else if (rc == -1) {
-      sched_.update_job(job_id, JobStatus::Failed, "hf_cli_not_found", "", elapsed_ms);
     } else {
-      sched_.update_job(job_id, JobStatus::Failed, "hf_download_failed:" + std::to_string(rc), "", elapsed_ms);
+      sched_.update_job(job_id, JobStatus::Failed,
+                        fail_reason.empty() ? ("download_failed:" + std::to_string(rc)) : fail_reason,
+                        "", elapsed_ms);
     }
   });
   return true;
@@ -451,6 +960,8 @@ bool MediaEngine::import_local_model(const std::string& catalog_id, const std::s
     error = "import_marker_write_failed";
     return false;
   }
+  mf.close();
+  auto_detect_local_models();
   return true;
 }
 
@@ -497,6 +1008,7 @@ void MediaEngine::worker_loop(GpuWorker* worker) {
 }
 
 void MediaEngine::run_task(const ImageGenTask& task) {
+  const MediaEngineConfig cfg = snapshot_config();
   if (task.use_h3) {
     if (task.is_video) {
       if (!is_h3_video_configured()) {
@@ -510,7 +1022,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       }
       dm_.refresh_memory();
       const LeaseResult lease = dm_.acquire_lease(task.gpu_index, "h3-video-job-" + std::to_string(task.job_id),
-                                                  cfg_.h3_vram_lease_bytes);
+                                                  cfg.h3_vram_lease_bytes);
       if (!lease.ok) {
         sched_.update_job(task.job_id, JobStatus::Failed, "vram_lease_denied:" + lease.error, "", 0);
         return;
@@ -523,7 +1035,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       } lease_guard{dm_, lease.lease_id};
       const std::string out_name = "h3_video_job" + std::to_string(task.job_id) + ".mp4";
       std::error_code ec;
-      const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name, ec);
+      const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg.output_dir) / out_name, ec);
       if (ec) {
         sched_.update_job(task.job_id, JobStatus::Failed, "output_path_error", "", 0);
         return;
@@ -543,7 +1055,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       const double duration_s = static_cast<double>(out_f) / static_cast<double>(fps);
       const uint32_t aud_t = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(duration_s * 12.5)));
       const uint32_t aud_tokens = 2u * aud_t;
-      const bool with_audio = file_exists(cfg_.h3_audio_vae_path);
+      const bool with_audio = file_exists(cfg.h3_audio_vae_path);
 
       auto f16_to_f32_local = [](uint16_t h) noexcept -> float {
         const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
@@ -569,7 +1081,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         return out;
       };
       auto run_ffmpeg = [&](const std::vector<std::string>& args) -> int {
-        const std::string exe = cfg_.ffmpeg_path.empty() ? "ffmpeg" : cfg_.ffmpeg_path;
+        const std::string exe = cfg.ffmpeg_path.empty() ? "ffmpeg" : cfg.ffmpeg_path;
 #ifdef _WIN32
         auto quote = [](const std::string& arg) {
           std::string out = "\"";
@@ -616,7 +1128,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       do {
         sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
         image::Qwen3TextEncoderLoader te_loader;
-        if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
+        if (!te_loader.load_gguf(cfg.h3_te_path, err)) break;
         // MiniMax-H3 Qwen3-VL expects raw prompt tokens (no Klein/chat template wrapper).
         const auto ids = te_loader.encode(task.prompt);
         if (ids.empty()) { err = "empty_prompt_tokens"; break; }
@@ -642,7 +1154,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
           }
         }
         auto h3_shift = [](float s, float sh) -> float { return (sh * s) / (1.0f + (sh - 1.0f) * s); };
-        video::H3DitRunner dit(cfg_.h3_vid_dit_path, dev);
+        video::H3DitRunner dit(cfg.h3_vid_dit_path, dev);
         if (!dit.load_index(err) || !dit.has_audio()) { if (err.empty()) err = "h3_vid_dit_invalid"; break; }
         std::vector<float> vvel, avel;
         bool step_ok = true;
@@ -684,7 +1196,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
           }
         }
         video::H3ImageVaeLoader vvae_loader;
-        if (!vvae_loader.load_index(cfg_.h3_vid_vae_path, err)) break;
+        if (!vvae_loader.load_index(cfg.h3_vid_vae_path, err)) break;
         if (vvae_loader.has_latents_stats()) {
           std::vector<uint16_t> mh, sh;
           if (!vvae_loader.read_tensor_f16(vvae_loader.latents_mean(), mh, err) ||
@@ -829,7 +1341,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         if (with_audio) {
           sched_.update_job(task.job_id, JobStatus::Running, "decoding_audio");
           std::vector<float> wav_l, wav_r;
-          if (!video::decode_h3_audio_vae_f32(cfg_.h3_audio_vae_path, alat.data(), aud_t, wav_l, wav_r, err)) {
+          if (!video::decode_h3_audio_vae_f32(cfg.h3_audio_vae_path, alat.data(), aud_t, wav_l, wav_r, err)) {
             break;
           }
           wav_guard.active = true;
@@ -878,7 +1390,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     }
     dm_.refresh_memory();
     const LeaseResult lease = dm_.acquire_lease(task.gpu_index, "h3-image-job-" + std::to_string(task.job_id),
-                                                cfg_.h3_vram_lease_bytes);
+                                                cfg.h3_vram_lease_bytes);
     if (!lease.ok) {
       sched_.update_job(task.job_id, JobStatus::Failed, "vram_lease_denied:" + lease.error, "", 0);
       return;
@@ -891,7 +1403,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     } lease_guard{dm_, lease.lease_id};
     const std::string out_name = "h3_image_job" + std::to_string(task.job_id) + ".png";
     std::error_code ec;
-    const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name, ec);
+    const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg.output_dir) / out_name, ec);
     if (ec) {
       sched_.update_job(task.job_id, JobStatus::Failed, "output_path_error", "", 0);
       return;
@@ -909,7 +1421,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     do {
       sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
       image::Qwen3TextEncoderLoader te_loader;
-      if (!te_loader.load_gguf(cfg_.h3_te_path, err)) break;
+      if (!te_loader.load_gguf(cfg.h3_te_path, err)) break;
       // MiniMax-H3 Qwen3-VL expects raw prompt tokens (no Klein/chat template wrapper).
       const auto ids = te_loader.encode(task.prompt);
       if (ids.empty()) { err = "empty_prompt_tokens"; break; }
@@ -922,7 +1434,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
       std::vector<float> lat(static_cast<size_t>(vid_tokens) * 96u);
       for (auto& v : lat) v = nd(rng);
 
-      video::H3DitRunner dit(cfg_.h3_img_dit_path, dev);
+      video::H3DitRunner dit(cfg.h3_img_dit_path, dev);
       if (!dit.load_index(err)) break;
       const uint32_t out_dim = dit.video_out_dim();
       static constexpr float kH3ImagePddSigmas[7] = {1.0f, 0.9675f, 0.8875f, 0.75f, 0.5328f, 0.232f, 0.0f};
@@ -986,7 +1498,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
         for (uint32_t c = 0; c < 24u; ++c) p[c] = p[c] * kLatStd[c] + kLatMean[c];
       }
       video::H3ImageVaeLoader vae_loader;
-      if (!vae_loader.load_index(cfg_.h3_img_vae_path, err)) break;
+      if (!vae_loader.load_index(cfg.h3_img_vae_path, err)) break;
       video::H3VaeDecoder vae(vae_loader);
       std::vector<uint8_t> rgb;
       uint32_t ow = img_w, oh = img_h;
@@ -1102,7 +1614,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
 
   dm_.refresh_memory();
   const LeaseResult lease = dm_.acquire_lease(task.gpu_index, "klein-9b-job-" + std::to_string(task.job_id),
-                                              cfg_.klein_vram_lease_bytes);
+                                              cfg.klein_vram_lease_bytes);
   if (!lease.ok) {
     sched_.update_job(task.job_id, JobStatus::Failed, "vram_lease_denied:" + lease.error, "", 0);
     return;
@@ -1110,7 +1622,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
 
   const std::string out_name = "klein9b_job" + std::to_string(task.job_id) + ".png";
   std::error_code ec;
-  const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg_.output_dir) / out_name, ec);
+  const std::filesystem::path out_path = std::filesystem::absolute(std::filesystem::path(cfg.output_dir) / out_name, ec);
   if (ec) {
     dm_.release_lease(lease.lease_id);
     sched_.update_job(task.job_id, JobStatus::Failed, "output_path_error", "", 0);
@@ -1130,7 +1642,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     // 1. Qwen3 prompt conditioning (full 36 layers, Flux.2 Klein 9B chat template)
     sched_.update_job(task.job_id, JobStatus::Running, "encoding_prompt");
     image::Qwen3TextEncoderLoader qwen_loader;
-    if (!qwen_loader.load_gguf(cfg_.klein_te_path, err)) break;
+    if (!qwen_loader.load_gguf(cfg.klein_te_path, err)) break;
     const std::string wrapped =
         "<|im_start|>user\n" + task.prompt + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
     const auto ids = qwen_loader.encode(wrapped);
@@ -1149,7 +1661,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     std::vector<float> patches(static_cast<size_t>(img_len) * 128u);
     for (auto& v : patches) v = nd(rng);
 
-    image::Klein9BDitRunner dit(cfg_.klein_dit_path, dev);
+    image::Klein9BDitRunner dit(cfg.klein_dit_path, dev);
     if (!dit.load(err)) break;
 
     const auto sigmas = build_flux2_sigmas(static_cast<uint32_t>(task.steps), img_len);
@@ -1177,7 +1689,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
 
     // 3. Flux.2 BN denormalization + unpatchify + VAE decode + PNG write
     std::vector<float> bn_mean, bn_std;
-    if (!load_ae_bn_stats(cfg_.klein_vae_path, bn_mean, bn_std, err)) break;
+    if (!load_ae_bn_stats(cfg.klein_vae_path, bn_mean, bn_std, err)) break;
     for (uint32_t i = 0; i < img_len; ++i) {
       float* p = patches.data() + static_cast<size_t>(i) * 128u;
       for (uint32_t ch = 0; ch < 128u; ++ch) {
@@ -1188,7 +1700,7 @@ void MediaEngine::run_task(const ImageGenTask& task) {
     unpatchify_2x2(patches.data(), ph, pw, chw.data());
 
     image::FluxVaeDecoder vae;
-    if (!vae.load_safetensors(cfg_.klein_vae_path, err)) break;
+    if (!vae.load_safetensors(cfg.klein_vae_path, err)) break;
     std::vector<uint8_t> rgb;
     uint32_t out_h = 0, out_w = 0;
 #ifdef FELSIC_KERNELS_CUDA

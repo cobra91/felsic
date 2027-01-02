@@ -5,6 +5,7 @@
 #include "felsic/device_manager.hpp"
 #include "felsic/endpoint_registry.hpp"
 #include "felsic/http_server.hpp"
+#include "felsic/json_utils.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
 #include "felsic/scheduler.hpp"
@@ -18,7 +19,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -246,7 +249,18 @@ int main(int argc, char** argv) {
     if (agnes_model_path.empty()) {
       std::error_code aec;
       const std::filesystem::path agnes_dir = std::filesystem::path(media_cfg.models_dir) / "agnes-3.1-flash";
-      if (std::filesystem::is_directory(agnes_dir, aec) && !aec) {
+      const std::filesystem::path marker = agnes_dir / "imported.json";
+      if (std::filesystem::is_regular_file(marker, aec) && !aec) {
+        std::ifstream mf(marker);
+        if (mf.is_open()) {
+          std::string raw((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+          const std::string p = felsic::json::get_string(raw, "path", "");
+          if (!p.empty() && std::filesystem::is_regular_file(p, aec) && !aec) {
+            agnes_model_path = p;
+          }
+        }
+      }
+      if (agnes_model_path.empty() && std::filesystem::is_directory(agnes_dir, aec) && !aec) {
         std::vector<std::string> ggufs;
         for (const auto& de : std::filesystem::recursive_directory_iterator(
                  agnes_dir, std::filesystem::directory_options::skip_permission_denied, aec)) {

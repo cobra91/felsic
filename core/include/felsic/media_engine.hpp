@@ -63,8 +63,10 @@ public:
   const std::string& output_dir() const noexcept { return cfg_.output_dir; }
   const std::string& models_dir() const noexcept { return cfg_.models_dir; }
   bool is_catalog_id_installed(const std::string& catalog_id) const noexcept;
+  bool is_catalog_id_supported(const std::string& catalog_id) const noexcept;
   bool start_model_download(const std::string& catalog_id, uint64_t job_id, std::string& error);
   bool import_local_model(const std::string& catalog_id, const std::string& local_path, std::string& error);
+  void auto_detect_local_models();
   std::string status_json() const;
   std::string h3_status_json() const;
 
@@ -82,9 +84,11 @@ private:
 
   void worker_loop(GpuWorker* worker);
   void run_task(const ImageGenTask& task);
+  MediaEngineConfig snapshot_config() const;
 
   DeviceManager& dm_;
   Scheduler& sched_;
+  mutable std::mutex cfg_mutex_;
   MediaEngineConfig cfg_;
 
   std::mutex workers_mutex_;
