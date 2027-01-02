@@ -21,7 +21,7 @@ Single source of truth for any AI agent or contributor working on **Felsic** (`c
     // Copyright (c) 2026 cobra91. All rights reserved.
     // Governed strictly by LICENSE-KERNELS (Source-Available — No extraction or reuse outside Felsic).
     ```
-- Never remove, shorten, or hide attribution in `NOTICE`, `THIRD_PARTY_NOTICES.md`, `felsicd --version`, API headers, or desktop UI About/footer.
+- Never remove, shorten, or hide attribution in `NOTICE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `felsicd --version`, or API headers.
 
 ## 2. Submodule & Upstream Sync Discipline (`third_party/strata/`)
 - Submodule points to **`cobra91/Strata-DualGPU`** on branch **`main`** (for v0.1/POC), keeping `Niko1221/Strata` as `upstream` remote.
