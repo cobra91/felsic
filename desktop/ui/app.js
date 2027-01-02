@@ -4107,6 +4107,10 @@ async function refreshModels() {
             if (typeof refreshMonitor === 'function') refreshMonitor();
           } else {
             errMsg = 'HTTP ' + r.status;
+            try {
+              const j = await r.json();
+              if (j && j.error) errMsg += ' · ' + j.error + (j.hint ? ' (' + j.hint + ')' : '');
+            } catch (_) {}
           }
         } catch (e) {
           errMsg = String((e && e.message) || e);
@@ -4120,7 +4124,7 @@ async function refreshModels() {
             errSpan.className = 'unload-msg';
             errSpan.setAttribute('role', 'status');
             errSpan.setAttribute('aria-live', 'polite');
-            errSpan.style.cssText = 'font-size:11px;color:var(--err, #f87171)';
+            errSpan.style.cssText = 'font-size:11px;color:var(--red)';
             btn.parentNode.appendChild(errSpan);
           }
           errSpan.textContent = errMsg;

@@ -59,6 +59,7 @@
   #include <signal.h>
 #ifdef __linux__
   #include <sys/prctl.h>
+  #include <sys/syscall.h>
 #endif
   #include <sys/select.h>
   #include <sys/socket.h>
@@ -734,7 +735,87 @@ HttpServer::~HttpServer() {
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
   }
   stop_omni();
+#ifndef _WIN32
+  {
+    std::lock_guard<std::mutex> lk(spawner_mu_);
+    spawner_stop_ = true;
+  }
+  spawner_cv_.notify_all();
+  if (spawner_thread_.joinable()) spawner_thread_.join();
+#endif
 }
+
+#ifndef _WIN32
+intptr_t HttpServer::spawn_omni_posix(int port, bool multi_gpu) {
+  std::unique_lock<std::mutex> lk(spawner_mu_);
+  if (!spawner_thread_.joinable()) {
+    spawner_thread_ = std::thread([this]() {
+      for (;;) {
+        int target_port = 8080;
+        bool use_multi = false;
+        {
+          std::unique_lock<std::mutex> wlk(spawner_mu_);
+          spawner_cv_.wait(wlk, [this]() { return spawner_stop_ || spawner_req_; });
+          if (spawner_stop_) break;
+          target_port = spawner_port_;
+          use_multi = spawner_multi_gpu_;
+          spawner_req_ = false;
+        }
+        const std::string port_str = std::to_string(target_port);
+        const pid_t parent_pid = ::getpid();
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+#ifdef __linux__
+          ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+          if (::getppid() != parent_pid) ::_exit(0);
+#else
+          (void)parent_pid;
+#endif
+#if defined(__linux__) && defined(SYS_close_range)
+          if (::syscall(SYS_close_range, 3u, ~0u, 0u) != 0) {
+            const long max_fd = ::sysconf(_SC_OPEN_MAX);
+            const int limit = (max_fd > 3 && max_fd < 1048576) ? static_cast<int>(max_fd) : 4096;
+            for (int fd = 3; fd < limit; ++fd) ::close(fd);
+          }
+#else
+          const long max_fd = ::sysconf(_SC_OPEN_MAX);
+          const int limit = (max_fd > 3 && max_fd < 1048576) ? static_cast<int>(max_fd) : 4096;
+          for (int fd = 3; fd < limit; ++fd) ::close(fd);
+#endif
+          if (use_multi) {
+            ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
+                    "-m", cfg_.omni_model_path.c_str(),
+                    "--host", "127.0.0.1", "--port", port_str.c_str(),
+                    "-ngl", "99", "-c", "2048", "-ts", "2,1", "--main-gpu", "0",
+                    static_cast<char*>(nullptr));
+          } else {
+            ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
+                    "-m", cfg_.omni_model_path.c_str(),
+                    "--host", "127.0.0.1", "--port", port_str.c_str(),
+                    "-ngl", "99", "-c", "2048",
+                    static_cast<char*>(nullptr));
+          }
+          ::_exit(127);
+        }
+        {
+          std::lock_guard<std::mutex> dlk(spawner_mu_);
+          spawner_result_pid_ = static_cast<intptr_t>(pid);
+          spawner_done_ = true;
+        }
+        spawner_cv_.notify_all();
+      }
+    });
+  }
+  spawner_port_ = port;
+  spawner_multi_gpu_ = multi_gpu;
+  spawner_done_ = false;
+  spawner_result_pid_ = -1;
+  spawner_req_ = true;
+  spawner_cv_.notify_all();
+  spawner_cv_.wait(lk, [this]() { return spawner_done_ || spawner_stop_; });
+  return spawner_done_ ? spawner_result_pid_ : -1;
+}
+#endif
 
 static bool probe_tcp_loopback(int port, int timeout_ms = 250) {
   if (port <= 0 || port > 65535) return false;
@@ -917,36 +998,12 @@ bool HttpServer::ensure_omni_running(int port, std::string& out_error) {
       CloseHandle(pi.hThread);
       omni_proc_ = reinterpret_cast<intptr_t>(pi.hProcess);
 #else
-      const pid_t parent_pid = ::getpid();
-      const pid_t pid = ::fork();
+      const intptr_t pid = spawn_omni_posix(target_port, multi_gpu);
       if (pid < 0) {
         out_error = "omni_spawn_failed";
         return false;
       }
-      if (pid == 0) {
-#ifdef __linux__
-        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
-        if (::getppid() != parent_pid) ::_exit(0);
-#else
-        (void)parent_pid;
-#endif
-        for (int fd = 3; fd < 1024; ++fd) ::close(fd);
-        if (multi_gpu) {
-          ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
-                  "-m", cfg_.omni_model_path.c_str(),
-                  "--host", "127.0.0.1", "--port", port_str.c_str(),
-                  "-ngl", "99", "-c", "2048", "-ts", "2,1", "--main-gpu", "0",
-                  static_cast<char*>(nullptr));
-        } else {
-          ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
-                  "-m", cfg_.omni_model_path.c_str(),
-                  "--host", "127.0.0.1", "--port", port_str.c_str(),
-                  "-ngl", "99", "-c", "2048",
-                  static_cast<char*>(nullptr));
-        }
-        ::_exit(127);
-      }
-      omni_proc_ = static_cast<intptr_t>(pid);
+      omni_proc_ = pid;
 #endif
     }
   }

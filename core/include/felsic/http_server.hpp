@@ -12,9 +12,11 @@
 #include "felsic/strata_bridge.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace felsic {
 
@@ -97,6 +99,18 @@ private:
   mutable std::mutex omni_mu_;
   intptr_t omni_proc_ = 0; // HANDLE on Windows, pid_t on POSIX
   intptr_t omni_job_ = 0;  // Windows Job Object HANDLE (KILL_ON_JOB_CLOSE)
+#ifndef _WIN32
+  std::mutex spawner_mu_;
+  std::condition_variable spawner_cv_;
+  std::thread spawner_thread_;
+  bool spawner_stop_ = false;
+  bool spawner_req_ = false;
+  bool spawner_done_ = false;
+  bool spawner_multi_gpu_ = false;
+  int spawner_port_ = 8080;
+  intptr_t spawner_result_pid_ = -1;
+  intptr_t spawn_omni_posix(int port, bool multi_gpu);
+#endif
   HttpServerConfig cfg_;
   std::string csrf_token_;
   mutable std::mutex duplex_mu_;
