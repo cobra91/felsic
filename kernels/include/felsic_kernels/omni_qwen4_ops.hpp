@@ -67,6 +67,25 @@ int launch_qwen4_attn_step_dpos_kv(const float* d_q_gate,
                                    void* stream = nullptr,
                                    uint32_t attn_budget = 0u) noexcept;
 
+// Batched causal full-attention prefill for m_tokens contiguous positions (d_pos[0..m_tokens-1]).
+// Replaces m_tokens sequential launch_qwen4_attn_step_dpos_kv calls with 2 parallel grid launches!
+int launch_qwen4_attn_prefill_kv(const float* d_q_gate,
+                                 const float* d_k,
+                                 const float* d_v,
+                                 const float* d_q_norm,
+                                 const float* d_k_norm,
+                                 void* d_k_cache,
+                                 void* d_v_cache,
+                                 float* d_out,
+                                 const uint32_t* d_pos,
+                                 uint32_t m_tokens,
+                                 uint32_t max_seq,
+                                 Qwen4KvType kv_type,
+                                 float rope_freq_base = 10000000.0f,
+                                 float rms_eps = 1e-6f,
+                                 void* stream = nullptr,
+                                 uint32_t attn_budget = 0u) noexcept;
+
 // Per-stream RMSNorm on H[4, D]: N[s, d] = w[s, d] * H[s, d] / sqrt(mean(H[s, :]^2) + eps).
 // NOTE: GGUF weights already encode (1 + w), so multiply directly by w.
 int launch_hc_norm_streams_f32(const float* d_H, const float* d_w, float* d_N,

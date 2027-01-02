@@ -707,15 +707,12 @@ struct Agnes31Runner::Impl {
               dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr, d_v_x + t * 2048u, d_v_kv + m * 512u + t * 512u, 512u, 2048u, st);
             }
           }
-          for (uint32_t t = 0; t < m; ++t) {
-            launch_qwen4_attn_step_dpos_kv(d_v_q_gate + t * 8192u,
-                                           d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
-                                           ly.attn_q_norm, ly.attn_k_norm,
-                                           kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
-                                           d_v_pos + t, kv_alloc_seq, kv_type,
-                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st,
-                                           attn_budget);
-          }
+          launch_qwen4_attn_prefill_kv(d_v_q_gate, d_v_kv, d_v_kv + m * 512u,
+                                       ly.attn_q_norm, ly.attn_k_norm,
+                                       kv_k_caches[l], kv_v_caches[l], d_v_attn_out,
+                                       d_v_pos, m, kv_alloc_seq, kv_type,
+                                       Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st,
+                                       attn_budget);
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
 
@@ -1134,15 +1131,12 @@ struct Agnes31Runner::Impl {
               dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr, d_v_x + t * 2048u, d_v_kv + m * 512u + t * 512u, 512u, 2048u, st);
             }
           }
-          for (uint32_t t = 0; t < m; ++t) {
-            launch_qwen4_attn_step_dpos_kv(d_v_q_gate + t * 8192u,
-                                           d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
-                                           ly.attn_q_norm, ly.attn_k_norm,
-                                           kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
-                                           d_v_pos + t, kv_alloc_seq, kv_type,
-                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st,
-                                           attn_budget);
-          }
+          launch_qwen4_attn_prefill_kv(d_v_q_gate, d_v_kv, d_v_kv + m * 512u,
+                                       ly.attn_q_norm, ly.attn_k_norm,
+                                       kv_k_caches[l], kv_v_caches[l], d_v_attn_out,
+                                       d_v_pos, m, kv_alloc_seq, kv_type,
+                                       Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st,
+                                       attn_budget);
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
 

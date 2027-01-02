@@ -1078,6 +1078,99 @@ __global__ void qwen4_attn_decode_quant_dpos_kernel(const float* __restrict__ q_
   out[qh * kHeadDim + tid] = (acc / fmaxf(l, 1e-12f)) * gate;
 }
 
+template <Qwen4KvType kKvType>
+__global__ void qwen4_kv_prep_quant_batch_kernel(const float* __restrict__ k_in,
+                                                 const float* __restrict__ v_in,
+                                                 const float* __restrict__ k_norm,
+                                                 void* __restrict__ k_cache,
+                                                 void* __restrict__ v_cache,
+                                                 const uint32_t* __restrict__ d_pos,
+                                                 uint32_t max_seq,
+                                                 Qwen4InvFreq32 freq_tab,
+                                                 float rms_eps) {
+  constexpr uint32_t kHeadDim = 256u;
+  constexpr uint32_t kRotaryHalf = 32u;
+  __shared__ float smem[33];
+  __shared__ float s_k[kHeadDim];
+  __shared__ float s_v[kHeadDim];
+
+  const uint32_t kh = blockIdx.x;
+  const uint32_t t = blockIdx.y;
+  const uint32_t pos = d_pos[t];
+  if (pos >= max_seq) return;
+  const uint32_t tid = threadIdx.x;
+  const float kv = k_in[static_cast<size_t>(t) * 512u + kh * kHeadDim + tid];
+  const float inv = rsqrtf(block_sum(kv * kv, smem) / static_cast<float>(kHeadDim) + rms_eps);
+  s_k[tid] = kv * inv * k_norm[tid];
+  __syncthreads();
+
+  float out_k = s_k[tid];
+  if (tid < 2u * kRotaryHalf) {
+    const uint32_t i = (tid < kRotaryHalf) ? tid : (tid - kRotaryHalf);
+    float sn = 0.0f, c = 1.0f;
+    qwen4_reduce_sincos(static_cast<double>(pos) * freq_tab.inv_freq[i], sn, c);
+    if (tid < kRotaryHalf) {
+      out_k = fmaf(s_k[i], c, -s_k[i + kRotaryHalf] * sn);
+    } else {
+      out_k = fmaf(s_k[i], sn, s_k[tid] * c);
+    }
+  }
+  store_kv_head_256<kKvType>(k_cache, pos, kh, tid, out_k);
+  store_kv_head_256<kKvType>(v_cache, pos, kh, tid, v_in[static_cast<size_t>(t) * 512u + kh * kHeadDim + tid]);
+}
+
+template <Qwen4KvType kKvType>
+__global__ void qwen4_attn_prefill_quant_batch_kernel(const float* __restrict__ q_gate,
+                                                      const float* __restrict__ q_norm,
+                                                      const void* __restrict__ k_cache,
+                                                      const void* __restrict__ v_cache,
+                                                      float* __restrict__ out,
+                                                      const uint32_t* __restrict__ d_pos,
+                                                      uint32_t max_seq,
+                                                      uint32_t attn_budget,
+                                                      Qwen4InvFreq32 freq_tab,
+                                                      float rms_eps) {
+  constexpr uint32_t kHeadDim = 256u;
+  constexpr uint32_t kRotaryHalf = 32u;
+  __shared__ float smem[33];
+  __shared__ float s_q[kHeadDim];
+  __shared__ float s_page_scores[512];
+  __shared__ uint32_t s_top_pages[8];
+
+  const uint32_t qh = blockIdx.x;
+  const uint32_t t = blockIdx.y;
+  const uint32_t pos = d_pos[t];
+  if (pos >= max_seq) return;
+  const uint32_t kh = qh / 8u;
+  const uint32_t tid = threadIdx.x;
+
+  const float* head_base = q_gate + static_cast<size_t>(t) * 8192u + static_cast<size_t>(qh) * 512u;
+  const float q_raw = head_base[tid];
+  const float q_inv = rsqrtf(block_sum(q_raw * q_raw, smem) / static_cast<float>(kHeadDim) + rms_eps);
+  s_q[tid] = q_raw * q_inv * q_norm[tid];
+  __syncthreads();
+
+  float q_rot = s_q[tid];
+  if (tid < 2u * kRotaryHalf) {
+    const uint32_t i = (tid < kRotaryHalf) ? tid : (tid - kRotaryHalf);
+    float sn = 0.0f, c = 1.0f;
+    qwen4_reduce_sincos(static_cast<double>(pos) * freq_tab.inv_freq[i], sn, c);
+    if (tid < kRotaryHalf) {
+      q_rot = fmaf(s_q[i], c, -s_q[i + kRotaryHalf] * sn);
+    } else {
+      q_rot = fmaf(s_q[i], sn, s_q[tid] * c);
+    }
+  }
+
+  float m = -1e30f;
+  float l = 0.0f;
+  float acc = 0.0f;
+  attn_sparse_or_full<kKvType>(k_cache, v_cache, pos + 1u, attn_budget, kh, tid, q_rot,
+                               smem, s_page_scores, s_top_pages, m, l, acc);
+  const float gate = sigmoid_f(head_base[kHeadDim + tid]);
+  out[static_cast<size_t>(t) * 4096u + qh * kHeadDim + tid] = (acc / fmaxf(l, 1e-12f)) * gate;
+}
+
 } // namespace
 
 int launch_qwen4_attn_step_kv(const float* d_q_gate,
@@ -1150,6 +1243,50 @@ int launch_qwen4_attn_step_dpos_kv(const float* d_q_gate,
     cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) return static_cast<int>(err);
     qwen4_attn_decode_quant_dpos_kernel<kT><<<16, 256, 0, s>>>(d_q_gate, d_q_norm, d_k_cache, d_v_cache, d_out, d_pos, max_seq, attn_budget, freq_tab, rms_eps);
+    return static_cast<int>(cudaGetLastError());
+  };
+  switch (kv_type) {
+    case Qwen4KvType::FP32: return dispatch(std::integral_constant<Qwen4KvType, Qwen4KvType::FP32>{});
+    case Qwen4KvType::FP16: return dispatch(std::integral_constant<Qwen4KvType, Qwen4KvType::FP16>{});
+    case Qwen4KvType::Q8_0: return dispatch(std::integral_constant<Qwen4KvType, Qwen4KvType::Q8_0>{});
+    case Qwen4KvType::Q5_0: return dispatch(std::integral_constant<Qwen4KvType, Qwen4KvType::Q5_0>{});
+    case Qwen4KvType::Q4_0: return dispatch(std::integral_constant<Qwen4KvType, Qwen4KvType::Q4_0>{});
+    default: return static_cast<int>(cudaErrorInvalidValue);
+  }
+}
+
+int launch_qwen4_attn_prefill_kv(const float* d_q_gate,
+                                 const float* d_k,
+                                 const float* d_v,
+                                 const float* d_q_norm,
+                                 const float* d_k_norm,
+                                 void* d_k_cache,
+                                 void* d_v_cache,
+                                 float* d_out,
+                                 const uint32_t* d_pos,
+                                 uint32_t m_tokens,
+                                 uint32_t max_seq,
+                                 Qwen4KvType kv_type,
+                                 float rope_freq_base,
+                                 float rms_eps,
+                                 void* stream,
+                                 uint32_t attn_budget) noexcept {
+  if (!d_q_gate || !d_k || !d_v || !d_q_norm || !d_k_norm || !d_k_cache || !d_v_cache ||
+      !d_out || !d_pos || m_tokens == 0u ||
+      !std::isfinite(rope_freq_base) || rope_freq_base <= 0.0f ||
+      !std::isfinite(rms_eps) || rms_eps < 0.0f) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const Qwen4InvFreq32 freq_tab = make_qwen4_inv_freq(rope_freq_base);
+  cudaStream_t s = static_cast<cudaStream_t>(stream);
+  auto dispatch = [&](auto tag) -> int {
+    constexpr Qwen4KvType kT = decltype(tag)::value;
+    qwen4_kv_prep_quant_batch_kernel<kT><<<dim3(2u, m_tokens), 256, 0, s>>>(
+        d_k, d_v, d_k_norm, d_k_cache, d_v_cache, d_pos, max_seq, freq_tab, rms_eps);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) return static_cast<int>(err);
+    qwen4_attn_prefill_quant_batch_kernel<kT><<<dim3(16u, m_tokens), 256, 0, s>>>(
+        d_q_gate, d_q_norm, d_k_cache, d_v_cache, d_out, d_pos, max_seq, attn_budget, freq_tab, rms_eps);
     return static_cast<int>(cudaGetLastError());
   };
   switch (kv_type) {

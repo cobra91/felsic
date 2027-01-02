@@ -7,12 +7,17 @@ description: Step-by-step workflow to design, implement, verify against an FP32 
 
 Follow this exact discipline for every new kernel or optimization in `kernels/`.
 
-## 0. Reuse Existing `kernels/` Primitives FIRST (Zero Reinvention)
-Before writing any new CUDA kernel or shipping a fallback loop, audit what already exists in `kernels/include/felsic_kernels/`:
-- **Prefill / Batched GEMM (Tensor Cores)**: `quant_gemm_tc.hpp` (`launch_gemm_split_q8_0_imma`, `launch_gemm_int8_imma_gk`, `launch_gemm_bf16_hmma`, `launch_gemm_split_nvfp4_hmma`).
-- **Hybrid Attention / GDN (Tensor Cores)**: `omni_gdn_tc.hpp`, `attn_tc.hpp`, `omni_qwen4_ops.hpp`.
-- **Decode MoE (`MMVQ` / `__dp4a` / dedup)**: `omni_qwen4_moe.hpp`, `omni_mono_moe.hpp`, `quant_mmvq_k.hpp`, `quant_mmvq_fp4_iq.hpp`.
-- **Rule**: Never ship `M <= 8` MMVQ as a "final" prefill when `M >= 16` can use `IMMA.16832` / `HMMA.16816` Tensor Cores.
+## 0. Audit Reference Architecture & Reuse Existing `kernels/` Primitives FIRST
+Before writing any new CUDA kernel or shipping a fallback loop:
+1. **Audit `third_party/strata/engine/` FIRST** (read-only spec verification, never raw copy-paste into `kernels/`): list every pipeline difference across attention/GDN batching, MoE grouping, Tensor Core paths, `copy_stream` async PCIe overlap, VMM elasticity, and CUDA Graphs **before** writing incremental patches.
+2. **Audit existing `kernels/include/felsic_kernels/` primitives**:
+   - **Prefill / Batched GEMM (Tensor Cores)**: `quant_gemm_tc.hpp` (`launch_gemm_split_q8_0_imma`, `launch_gemm_int8_imma_gk`, `launch_gemm_bf16_hmma`, `launch_gemm_split_nvfp4_hmma`).
+   - **Hybrid Attention / GDN (Tensor Cores)**: `omni_gdn_tc.hpp`, `attn_tc.hpp`, `omni_qwen4_ops.hpp`.
+   - **Decode MoE (`MMVQ` / `__dp4a` / dedup)**: `omni_qwen4_moe.hpp`, `omni_mono_moe.hpp`, `quant_mmvq_k.hpp`, `quant_mmvq_fp4_iq.hpp`.
+3. **Rules**:
+   - Never ship `M <= 8` MMVQ as a "final" prefill when `M >= 16` can use `IMMA.16832` / `HMMA.16816` Tensor Cores.
+   - Never ship per-token `for (t = 0; t < m; ++t)` kernel launch loops in prefill (full attention, PLE, tap copies) when a single batched kernel can saturate all SMs.
+   - Never patch device pointer tables with hundreds of individual 8-byte `cudaMemcpyAsync` calls; batch all updates.
 
 ## 1. Licensing & Location Gate (Mandatory)
 - **All new custom CUDA kernels MUST live inside `kernels/`** (`include/felsic_kernels/` and `src/`).
