@@ -9,6 +9,7 @@
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/config.hpp"
 #include "felsic/omni/gguf_reader.hpp"
+#include "felsic/omni/tinyasr_stt.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/omni_les.hpp"
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -618,6 +620,155 @@ void test_endpoint_registry_and_http_routes() {
   if (bsrv_thr.joinable()) bsrv_thr.join();
 }
 
+void test_tinyasr_audio_and_events() {
+  using namespace felsic::omni;
+
+  // 1. Build valid 48 kHz stereo 16-bit PCM WAV -> verify downmix + linear resample to 16 kHz mono float32
+  auto build_wav = [](uint16_t audio_fmt, uint16_t channels, uint32_t sr, uint16_t bps, const std::vector<uint8_t>& pcm) {
+    std::vector<uint8_t> w;
+    auto put_str = [&](const char* s) { w.insert(w.end(), s, s + 4); };
+    auto put_u16 = [&](uint16_t v) { w.push_back(v & 0xFF); w.push_back((v >> 8) & 0xFF); };
+    auto put_u32 = [&](uint32_t v) {
+      w.push_back(v & 0xFF); w.push_back((v >> 8) & 0xFF);
+      w.push_back((v >> 16) & 0xFF); w.push_back((v >> 24) & 0xFF);
+    };
+    put_str("RIFF");
+    put_u32(static_cast<uint32_t>(36 + pcm.size()));
+    put_str("WAVE");
+    put_str("fmt ");
+    put_u32(16u);
+    put_u16(audio_fmt);
+    put_u16(channels);
+    put_u32(sr);
+    put_u32(sr * channels * (bps / 8u));
+    put_u16(static_cast<uint16_t>(channels * (bps / 8u)));
+    put_u16(bps);
+    put_str("data");
+    put_u32(static_cast<uint32_t>(pcm.size()));
+    w.insert(w.end(), pcm.begin(), pcm.end());
+    return w;
+  };
+
+  // 480 frames @ 48 kHz stereo (10 ms) -> 160 samples @ 16 kHz mono
+  std::vector<uint8_t> stereo_s16;
+  for (int i = 0; i < 480; ++i) {
+    const int16_t l = 16384; // +0.5
+    const int16_t r = 0;     // 0.0 -> avg = +0.25
+    stereo_s16.push_back(static_cast<uint8_t>(l & 0xFF));
+    stereo_s16.push_back(static_cast<uint8_t>((l >> 8) & 0xFF));
+    stereo_s16.push_back(static_cast<uint8_t>(r & 0xFF));
+    stereo_s16.push_back(static_cast<uint8_t>((r >> 8) & 0xFF));
+  }
+  const auto wav48 = build_wav(1u, 2u, 48000u, 16u, stereo_s16);
+  std::vector<float> pcm16;
+  uint32_t orig_sr = 0;
+  std::string err;
+  EXPECT(decode_wav_to_f32_16k(wav48.data(), wav48.size(), pcm16, orig_sr, err));
+  EXPECT(orig_sr == 48000u);
+  EXPECT(pcm16.size() == 160u);
+  EXPECT(pcm16[80] > 0.24f && pcm16[80] < 0.26f);
+
+  // Float32 WAV (16 kHz mono)
+  std::vector<uint8_t> f32_bytes(160 * sizeof(float));
+  for (int i = 0; i < 160; ++i) {
+    const float v = -0.5f;
+    std::memcpy(f32_bytes.data() + i * 4, &v, 4);
+  }
+  const auto wav_f32 = build_wav(3u, 1u, 16000u, 32u, f32_bytes);
+  EXPECT(decode_wav_to_f32_16k(wav_f32.data(), wav_f32.size(), pcm16, orig_sr, err));
+  EXPECT(pcm16.size() == 160u && pcm16[0] < -0.49f && pcm16[0] > -0.51f);
+
+  // Malformed WAV rejected
+  const uint8_t bad_wav[16] = {'N','O','P','E',0,0,0,0,'W','A','V','E',0,0,0,0};
+  EXPECT(!decode_wav_to_f32_16k(bad_wav, sizeof(bad_wav), pcm16, orig_sr, err));
+
+  // 2. Base64 decode & multipart/form-data extractor
+  std::vector<uint8_t> bdec;
+  EXPECT(base64_decode_bytes("SGVsbG8h", bdec));
+  EXPECT(std::string(bdec.begin(), bdec.end()) == "Hello!");
+  EXPECT(!base64_decode_bytes("!!!bad!!!", bdec));
+
+  const std::string ct = "multipart/form-data; boundary=----FelsicBound";
+  const std::string mp =
+      "------FelsicBound\r\n"
+      "Content-Disposition: form-data; name=\"file\"; filename=\"format; name=\\\"spoof\\\"\"\r\n"
+      "Content-Type: audio/wav\r\n\r\n"
+      "RAWDATA\r\n"
+      "------FelsicBound\r\n"
+      "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
+      "fr\r\n"
+      "------FelsicBound--\r\n";
+  std::string field_val, fname;
+  EXPECT(extract_multipart_field(ct, mp, "language", field_val) && field_val == "fr");
+  // filename containing "format" or spoofed `; name="spoof"` must NEVER match!
+  EXPECT(!extract_multipart_field(ct, mp, "format", field_val));
+  EXPECT(!extract_multipart_field(ct, mp, "spoof", field_val));
+  EXPECT(extract_multipart_field(ct, mp, "file", field_val, &fname) && field_val == "RAWDATA" &&
+         fname == "format; name=\"spoof\"");
+
+  // 3. TinyASR JSON word & streaming event parser (commit, partial, replace, eou, join=true + Unicode escapes)
+  EXPECT(parse_tinyasr_words_to_text(
+             R"([{"text":"Bonjour,","start":0.1,"end":0.4},{"text":"caf\u00e9","start":0.5,"end":0.9}])") ==
+         "Bonjour, caf\xC3\xA9");
+
+  std::string committed, delta, partial;
+  bool eou = false;
+  float eou_p = 0.0f;
+  double eou_at = 0.0;
+  apply_tinyasr_stream_events(
+      R"([{"type":"commit","words":[{"text":"Salut"}]},{"type":"partial","open":[{"text":"les"}],"tail":[{"text":"amis..."}]},{"type":"eou","at":1.8,"p":0.92}])",
+      committed, delta, partial, eou, eou_p, eou_at);
+  EXPECT(committed == "Salut");
+  EXPECT(delta == "Salut");
+  EXPECT(partial == "les amis...");
+  EXPECT(eou && eou_p > 0.91f && eou_at > 1.79);
+
+  // Verify join:true is preserved across separate commit events
+  apply_tinyasr_stream_events(
+      R"([{"type":"commit","words":[{"text":"!","join":true}]}])",
+      committed, delta, partial, eou, eou_p, eou_at);
+  EXPECT(committed == "Salut!");
+
+  apply_tinyasr_stream_events(
+      R"([{"type":"replace","words":[{"text":"Salut"},{"text":"\n\n","join":true},{"text":"Monde."}]}])",
+      committed, delta, partial, eou, eou_p, eou_at);
+  EXPECT(committed == "Salut\n\nMonde.");
+  EXPECT(!eou);
+
+  // 4. Unloaded TinyAsrEngine degrades gracefully without crashing
+  TinyAsrEngine engine;
+  EXPECT(!engine.is_loaded());
+  const auto tr = engine.transcribe_audio_bytes(wav_f32.data(), wav_f32.size(), "wav", 16000u, "fr");
+  EXPECT(!tr.ok && tr.error == "tinyasr_not_loaded");
+
+  // 5. HTTP route checks: 503 when TinyASR is unconfigured, 401 when Bearer auth required
+  felsic::DeviceManager dm;
+  felsic::Scheduler sched(dm);
+  felsic::StrataBridge strata;
+  felsic::EndpointRegistry eps;
+  felsic::MediaEngine media(dm, sched, felsic::MediaEngineConfig{});
+  felsic::HttpServerConfig cfg;
+  cfg.host = "127.0.0.1";
+  cfg.port = 0;
+  cfg.api_token = "tinyasr-secret";
+  felsic::HttpServer srv(dm, sched, strata, eps, media, cfg, nullptr, nullptr);
+  std::thread srv_thr([&]() { srv.run(); });
+  uint16_t port = 0;
+  for (int i = 0; i < 100 && port == 0; ++i) {
+    port = srv.bound_port();
+    if (port == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT(port != 0);
+  EXPECT(raw_http_call(port, "POST", "/v1/audio/transcriptions", "{}").find("401 Unauthorized") != std::string::npos);
+  const std::string auth_h = "Authorization: Bearer tinyasr-secret\r\nContent-Type: application/json\r\n";
+  const std::string r503 = raw_http_call(port, "POST", "/v1/audio/transcriptions", "{}", auth_h);
+  EXPECT(r503.find("503 Service Unavailable") != std::string::npos && r503.find("tinyasr_not_configured") != std::string::npos);
+  const std::string rmodels = raw_http_call(port, "GET", "/v1/models", "", "Authorization: Bearer tinyasr-secret\r\n");
+  EXPECT(rmodels.find("\"id\":\"tinyasr-stt\"") != std::string::npos && rmodels.find("\"status\":\"unconfigured\"") != std::string::npos);
+  srv.stop();
+  if (srv_thr.joinable()) srv_thr.join();
+}
+
 } // namespace
 
 int main() {
@@ -627,6 +778,7 @@ int main() {
   test_omni_config_and_les_planner();
   test_gguf_reader_synthetic();
   test_endpoint_registry_and_http_routes();
+  test_tinyasr_audio_and_events();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All Felsic core tests passed.\n";

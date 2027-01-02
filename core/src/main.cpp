@@ -9,6 +9,7 @@
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
 #include "felsic/omni/mmproj_vision.hpp"
+#include "felsic/omni/tinyasr_stt.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/version.hpp"
@@ -71,6 +72,15 @@ void print_help() {
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
       << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
+      << "  --tinyasr-dir <dir>    Directory with libtinyasr, silero_vad.onnx, optional tinylid.bin & *.tzf (native STT)\n"
+      << "  --tinyasr-lib <path>   Explicit path to libtinyasr.so / tinyasr.dll\n"
+      << "  --tinyasr-model <p>    Explicit TinyASR .tzf model path (repeatable)\n"
+      << "  --tinyasr-vad <path>   Explicit path to silero_vad.onnx\n"
+      << "  --tinyasr-lid <path>   Explicit path to tinylid.bin (78-language auto-ID)\n"
+      << "  --tinyasr-para <path>  Optional path to tinypar.tpar paragraphing model\n"
+      << "  --tinyasr-lang <code>  Default TinyASR language (default: fr; use auto with tinylid.bin)\n"
+      << "  --tinyasr-threads <n>  CPU threads for TinyASR (default: 4)\n"
+      << "  --tinyasr-beam <n>     TinyASR full-context beam width (1=greedy fastest, 0=default 4)\n"
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
       << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
@@ -103,6 +113,8 @@ int main(int argc, char** argv) {
   double agnes_cache_gb = 6.0;
   int agnes_device = 0;
   int agnes_device2 = -1;
+  felsic::omni::TinyAsrConfig tinyasr_cfg;
+  bool tinyasr_requested = false;
   bool check_gpus = false;
   bool serve = false;
 
@@ -165,6 +177,30 @@ int main(int argc, char** argv) {
       agnes_device = std::atoi(argv[++i]);
     } else if (arg == "--agnes-device2" && i + 1 < argc) {
       agnes_device2 = std::atoi(argv[++i]);
+    } else if (arg == "--tinyasr-dir" && i + 1 < argc) {
+      tinyasr_cfg.model_dir = argv[++i];
+      tinyasr_requested = true;
+    } else if (arg == "--tinyasr-lib" && i + 1 < argc) {
+      tinyasr_cfg.lib_path = argv[++i];
+      tinyasr_requested = true;
+    } else if (arg == "--tinyasr-model" && i + 1 < argc) {
+      tinyasr_cfg.model_paths.emplace_back(argv[++i]);
+      tinyasr_requested = true;
+    } else if (arg == "--tinyasr-vad" && i + 1 < argc) {
+      tinyasr_cfg.vad_path = argv[++i];
+      tinyasr_requested = true;
+    } else if (arg == "--tinyasr-lid" && i + 1 < argc) {
+      tinyasr_cfg.lid_path = argv[++i];
+      tinyasr_requested = true;
+    } else if (arg == "--tinyasr-para" && i + 1 < argc) {
+      tinyasr_cfg.para_path = argv[++i];
+      tinyasr_requested = true;
+    } else if (arg == "--tinyasr-lang" && i + 1 < argc) {
+      tinyasr_cfg.default_lang = argv[++i];
+    } else if (arg == "--tinyasr-threads" && i + 1 < argc) {
+      tinyasr_cfg.threads = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 16));
+    } else if (arg == "--tinyasr-beam" && i + 1 < argc) {
+      tinyasr_cfg.beam = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 16));
     } else if (arg == "--sd-cli" && i + 1 < argc) {
       // Deprecated no-op kept for backward CLI compatibility (Klein 9B is now native).
       media_cfg.sd_cli_path = argv[++i];
@@ -346,9 +382,30 @@ int main(int argc, char** argv) {
       probe_thread = std::thread([&endpoints]() { endpoints.probe_all(); });
     }
 
+    felsic::omni::TinyAsrEngine tinyasr;
+    if (tinyasr_requested) {
+      std::string terr;
+      if (tinyasr.load(tinyasr_cfg, terr)) {
+        std::cout << "Native TinyASR    : ready (v" << tinyasr.api_version()
+                  << ", chunk=" << tinyasr.chunk_ms() << "ms, threads=" << tinyasr_cfg.threads
+                  << ", tinylid=" << (tinyasr.has_lid() ? "yes" : "no")
+                  << ", langs=";
+        const auto tl = tinyasr.supported_languages();
+        for (size_t idx = 0; idx < tl.size(); ++idx) {
+          if (idx > 0) std::cout << ",";
+          std::cout << tl[idx];
+        }
+        std::cout << ")\n";
+      } else {
+        std::cerr << "Warning: failed to load native TinyASR engine: " << terr << "\n";
+      }
+    }
+
     felsic::MediaEngine media(dm, sched, media_cfg);
     media.start();
-    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg, agnes.is_loaded() ? &agnes : nullptr);
+    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg,
+                              agnes.is_loaded() ? &agnes : nullptr,
+                              tinyasr.is_loaded() ? &tinyasr : nullptr);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);

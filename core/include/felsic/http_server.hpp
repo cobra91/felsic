@@ -8,6 +8,7 @@
 #include "felsic/endpoint_registry.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
+#include "felsic/omni/tinyasr_stt.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 
@@ -36,7 +37,8 @@ public:
              EndpointRegistry& endpoints,
              MediaEngine& media,
              HttpServerConfig cfg,
-             omni::Agnes31Runner* agnes = nullptr);
+             omni::Agnes31Runner* agnes = nullptr,
+             omni::TinyAsrEngine* tinyasr = nullptr);
   ~HttpServer();
 
   // Blocks until stop() is called or a fatal listen error occurs.
@@ -62,7 +64,9 @@ private:
                               const std::string& body,
                               const std::string& auth_header,
                               bool csrf_ok,
-                              bool forwarded_hop);
+                              bool forwarded_hop,
+                              const std::string& content_type = "",
+                              const std::string& full_path = "");
 
   bool try_stream_agnes_chat(intptr_t client_sock,
                              const std::string& body,
@@ -76,6 +80,7 @@ private:
   MediaEngine& media_;
   omni::Agnes31Runner* agnes_ = nullptr;
   std::mutex agnes_mu_;
+  omni::TinyAsrEngine* tinyasr_ = nullptr;
   HttpServerConfig cfg_;
   std::string csrf_token_;
   mutable std::mutex duplex_mu_;

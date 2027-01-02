@@ -9,6 +9,7 @@ add_library(felsic_omni STATIC
   src/agnes31_runner.cpp
   src/dflash2_runner.cpp
   src/mmproj_vision.cpp
+  src/tinyasr_stt.cpp
 )
 
 target_include_directories(felsic_omni PUBLIC
@@ -17,6 +18,8 @@ target_include_directories(felsic_omni PUBLIC
 
 target_link_libraries(felsic_omni PUBLIC
   felsic_kernels
+  Threads::Threads
+  ${CMAKE_DL_LIBS}
 )
 
 add_executable(felsic_omni_inspect
@@ -32,5 +35,13 @@ add_executable(felsic_agnes_chat
 )
 
 target_link_libraries(felsic_agnes_chat PRIVATE
+  felsic_omni
+)
+
+add_executable(felsic_tinyasr_cli
+  src/tinyasr_cli_main.cpp
+)
+
+target_link_libraries(felsic_tinyasr_cli PRIVATE
   felsic_omni
 )

@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -49,7 +51,6 @@
   }
 #else
   #include <arpa/inet.h>
-  #include <cerrno>
   #include <fcntl.h>
   #include <netdb.h>
   #include <netinet/in.h>
@@ -711,13 +712,15 @@ HttpServer::HttpServer(DeviceManager& dm,
                        EndpointRegistry& endpoints,
                        MediaEngine& media,
                        HttpServerConfig cfg,
-                       omni::Agnes31Runner* agnes)
+                       omni::Agnes31Runner* agnes,
+                       omni::TinyAsrEngine* tinyasr)
     : dm_(dm),
       sched_(sched),
       strata_(strata),
       endpoints_(endpoints),
       media_(media),
       agnes_(agnes),
+      tinyasr_(tinyasr),
       cfg_(std::move(cfg)),
       csrf_token_(generate_boot_token()),
       duplex_ws_url_(cfg_.duplex_ws_url) {}
@@ -862,7 +865,9 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
                                                     const std::string& body,
                                                     const std::string& auth_header,
                                                     bool csrf_ok,
-                                                    bool forwarded_hop) {
+                                                    bool forwarded_hop,
+                                                    const std::string& content_type,
+                                                    const std::string& full_path) {
   if (method == "OPTIONS") {
     return {204, "No Content", "text/plain", ""};
   }
@@ -1104,11 +1109,29 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   if (method == "GET" && path == "/v1/models") {
     const auto eps = endpoints_.list();
     const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
+    const bool tinyasr_ready = (tinyasr_ != nullptr && tinyasr_->is_loaded());
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
        << "{\"id\":\"agnes-3.1-flash\",\"kind\":\"chat\",\"status\":\""
        << (agnes_ready ? "ready" : "unconfigured")
        << "\",\"backend\":\"felsic-omni-native\"},"
+       << "{\"id\":\"tinyasr-stt\",\"kind\":\"stt\",\"status\":\""
+       << (tinyasr_ready ? "ready" : "unconfigured")
+       << "\",\"backend\":\"felsic-tinyasr-native\"";
+    if (tinyasr_ready) {
+      os << ",\"api_version\":" << tinyasr_->api_version()
+         << ",\"chunk_ms\":" << tinyasr_->chunk_ms()
+         << ",\"tinylid\":" << (tinyasr_->has_lid() ? "true" : "false")
+         << ",\"default_lang\":\"" << json::escape(tinyasr_->default_lang()) << "\""
+         << ",\"languages\":[";
+      const auto langs = tinyasr_->supported_languages();
+      for (size_t i = 0; i < langs.size(); ++i) {
+        if (i > 0) os << ",";
+        os << "\"" << json::escape(langs[i]) << "\"";
+      }
+      os << "]";
+    }
+    os << "},"
        << "{\"id\":\"strata-llm\",\"kind\":\"chat\",\"status\":\""
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
@@ -1124,6 +1147,274 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
          << "\",\"endpoint\":" << EndpointRegistry::spec_to_json(ep) << "}";
     }
     os << "]}";
+    return {200, "OK", "application/json", os.str()};
+  }
+
+  // Native TinyASR (Apache-2.0, zero-Python) STT & Streaming EOU endpoints
+  auto parse_strict_i64 = [](const std::string& raw, int64_t& out) -> bool {
+    if (raw.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    const long long v = std::strtoll(raw.c_str(), &end, 10);
+    if (errno == ERANGE || !end || end == raw.c_str() || *end != '\0') return false;
+    out = static_cast<int64_t>(v);
+    return true;
+  };
+
+  if (method == "POST" && path == "/v1/audio/transcriptions") {
+    if (tinyasr_ == nullptr || !tinyasr_->is_loaded()) {
+      return {503, "Service Unavailable", "application/json",
+              "{\"error\":\"tinyasr_not_configured\",\"hint\":\"Start felsicd with --tinyasr-dir models/tinyasr\"}"};
+    }
+    const std::string ct_low = to_lower(content_type);
+    const std::string qpath = full_path.empty() ? path : full_path;
+    std::string lang = parse_query_param(qpath, "language");
+    std::string format = parse_query_param(qpath, "format");
+    uint32_t sample_rate = 16000u;
+    const std::string sr_q = parse_query_param(qpath, "sample_rate");
+    if (!sr_q.empty()) {
+      int64_t srv = 0;
+      if (!parse_strict_i64(sr_q, srv) || srv < 8000 || srv > 192000) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_sample_rate\"}"};
+      }
+      sample_rate = static_cast<uint32_t>(srv);
+    }
+    uint32_t beam = 0u;
+    const std::string beam_q = parse_query_param(qpath, "beam");
+    if (!beam_q.empty()) {
+      int64_t bv = 0;
+      if (!parse_strict_i64(beam_q, bv) || bv < 0 || bv > 16) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_beam\"}"};
+      }
+      beam = static_cast<uint32_t>(bv);
+    }
+
+    std::vector<uint8_t> audio_bytes;
+    if (ct_low.find("multipart/form-data") != std::string::npos) {
+      std::string file_part;
+      if (!omni::extract_multipart_field(content_type, body, "file", file_part) || file_part.empty()) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"multipart_file_required\"}"};
+      }
+      if (file_part.size() > 16u * 1024u * 1024u) {
+        return {413, "Payload Too Large", "application/json", "{\"error\":\"audio_body_too_large\"}"};
+      }
+      audio_bytes.assign(file_part.begin(), file_part.end());
+      std::string mp_lang;
+      if (lang.empty() && omni::extract_multipart_field(content_type, body, "language", mp_lang)) {
+        lang = mp_lang;
+      }
+      std::string mp_fmt;
+      if (format.empty() && omni::extract_multipart_field(content_type, body, "format", mp_fmt)) {
+        format = mp_fmt;
+      }
+      std::string mp_sr;
+      if (sr_q.empty() && omni::extract_multipart_field(content_type, body, "sample_rate", mp_sr) && !mp_sr.empty()) {
+        int64_t srv = 0;
+        if (!parse_strict_i64(mp_sr, srv) || srv < 8000 || srv > 192000) {
+          return {400, "Bad Request", "application/json", "{\"error\":\"invalid_sample_rate\"}"};
+        }
+        sample_rate = static_cast<uint32_t>(srv);
+      }
+      std::string mp_beam;
+      if (beam_q.empty() && omni::extract_multipart_field(content_type, body, "beam", mp_beam) && !mp_beam.empty()) {
+        int64_t bv = 0;
+        if (!parse_strict_i64(mp_beam, bv) || bv < 0 || bv > 16) {
+          return {400, "Bad Request", "application/json", "{\"error\":\"invalid_beam\"}"};
+        }
+        beam = static_cast<uint32_t>(bv);
+      }
+      if (format.empty()) format = "wav";
+    } else if (ct_low.find("application/json") != std::string::npos ||
+               (ct_low.empty() && !body.empty() && body.front() == '{')) {
+      const std::string b64 = json::get_string(body, "audio_b64");
+      if (b64.empty() || !omni::base64_decode_bytes(b64, audio_bytes, 16u * 1024u * 1024u)) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_or_missing_audio_b64\"}"};
+      }
+      if (lang.empty()) lang = json::get_string(body, "language");
+      if (format.empty()) format = json::get_string(body, "format", "auto");
+      const int64_t jsr = json::get_int(body, "sample_rate", static_cast<int64_t>(sample_rate));
+      if (jsr < 8000 || jsr > 192000) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_sample_rate\"}"};
+      }
+      sample_rate = static_cast<uint32_t>(jsr);
+      const int64_t jbeam = json::get_int(body, "beam", static_cast<int64_t>(beam));
+      if (jbeam < 0 || jbeam > 16) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_beam\"}"};
+      }
+      beam = static_cast<uint32_t>(jbeam);
+    } else {
+      if (body.empty()) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"empty_audio_body\"}"};
+      }
+      if (body.size() > 16u * 1024u * 1024u) {
+        return {413, "Payload Too Large", "application/json", "{\"error\":\"audio_body_too_large\"}"};
+      }
+      audio_bytes.assign(body.begin(), body.end());
+      if (format.empty()) {
+        format = (ct_low.find("wav") != std::string::npos) ? "wav" : "auto";
+      }
+    }
+
+    const auto tres = tinyasr_->transcribe_audio_bytes(
+        audio_bytes.data(), audio_bytes.size(), format, sample_rate, lang, beam);
+    if (!tres.ok) {
+      if (tres.error == "tinyasr_not_loaded") {
+        return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_loaded\"}"};
+      }
+      const bool client_err = (tres.error.rfind("wav_", 0) == 0 ||
+                               tres.error.rfind("invalid_", 0) == 0 ||
+                               tres.error.rfind("empty_", 0) == 0 ||
+                               tres.error.rfind("unsupported_", 0) == 0);
+      return {client_err ? 400 : 500,
+              client_err ? "Bad Request" : "Internal Server Error",
+              "application/json",
+              "{\"error\":\"" + json::escape(tres.error) + "\"}"};
+    }
+
+    std::ostringstream os;
+    os << "{\"text\":\"" << json::escape(tres.text)
+       << "\",\"language\":\"" << json::escape(tres.language)
+       << "\",\"language_prob\":" << tres.language_prob
+       << ",\"duration\":" << tres.audio_sec
+       << ",\"elapsed_ms\":" << tres.elapsed_ms
+       << ",\"rtf\":" << tres.rtf
+       << ",\"words\":" << tres.words_json << "}";
+    return {200, "OK", "application/json", os.str()};
+  }
+
+  if (method == "POST" && path == "/v1/audio/stream/start") {
+    if (tinyasr_ == nullptr || !tinyasr_->is_loaded()) {
+      return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_configured\"}"};
+    }
+    const std::string lang = json::get_string(body, "language");
+    const int64_t jbeam = json::get_int(body, "beam", 0);
+    if (jbeam < 0 || jbeam > 16) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"invalid_beam\"}"};
+    }
+    const uint32_t beam = static_cast<uint32_t>(jbeam);
+    const bool low_cpu = json::get_bool(body, "low_cpu", false);
+    std::string sid, rlang, err;
+    if (!tinyasr_->create_stream_session(lang, beam, low_cpu, sid, rlang, err)) {
+      if (err == "tinyasr_not_loaded") {
+        return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_loaded\"}"};
+      }
+      if (err == "tinyasr_too_many_active_sessions") {
+        return {429, "Too Many Requests", "application/json", "{\"error\":\"" + json::escape(err) + "\"}"};
+      }
+      const bool srv_err = (err.rfind("tinyasr_session_new_failed:", 0) == 0);
+      return {srv_err ? 500 : 400,
+              srv_err ? "Internal Server Error" : "Bad Request",
+              "application/json",
+              "{\"error\":\"" + json::escape(err) + "\"}"};
+    }
+    std::ostringstream os;
+    os << "{\"session_id\":\"" << json::escape(sid)
+       << "\",\"language\":\"" << json::escape(rlang)
+       << "\",\"chunk_ms\":" << tinyasr_->chunk_ms() << "}";
+    return {200, "OK", "application/json", os.str()};
+  }
+
+  if (method == "POST" && path == "/v1/audio/stream/push") {
+    if (tinyasr_ == nullptr || !tinyasr_->is_loaded()) {
+      return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_configured\"}"};
+    }
+    const std::string ct_low = to_lower(content_type);
+    const std::string qpath = full_path.empty() ? path : full_path;
+    std::string sid = parse_query_param(qpath, "session_id");
+    std::string format = parse_query_param(qpath, "format");
+    uint32_t sample_rate = 16000u;
+    const std::string sr_q = parse_query_param(qpath, "sample_rate");
+    if (!sr_q.empty()) {
+      int64_t srv = 0;
+      if (!parse_strict_i64(sr_q, srv) || srv < 8000 || srv > 192000) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_sample_rate\"}"};
+      }
+      sample_rate = static_cast<uint32_t>(srv);
+    }
+
+    std::vector<uint8_t> raw_audio;
+    if (ct_low.find("application/json") != std::string::npos ||
+        (ct_low.empty() && !body.empty() && body.front() == '{')) {
+      if (sid.empty()) sid = json::get_string(body, "session_id");
+      if (format.empty()) format = json::get_string(body, "format", "pcm_f32");
+      const int64_t jsr = json::get_int(body, "sample_rate", static_cast<int64_t>(sample_rate));
+      if (jsr < 8000 || jsr > 192000) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_sample_rate\"}"};
+      }
+      sample_rate = static_cast<uint32_t>(jsr);
+      const std::string b64 = json::get_string(body, "audio_b64");
+      if (!omni::base64_decode_bytes(b64, raw_audio, 4u * 1024u * 1024u)) {
+        return {400, "Bad Request", "application/json", "{\"error\":\"invalid_audio_b64\"}"};
+      }
+    } else {
+      if (format.empty()) format = "pcm_f32";
+      if (body.size() > 4u * 1024u * 1024u) {
+        return {413, "Payload Too Large", "application/json", "{\"error\":\"stream_chunk_too_large\"}"};
+      }
+      raw_audio.assign(body.begin(), body.end());
+    }
+    if (sid.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"session_id_required\"}"};
+    }
+
+    std::vector<float> pcm;
+    std::string dec_err;
+    if (!raw_audio.empty() && !omni::decode_pcm_to_f32_16k(raw_audio.data(), raw_audio.size(), format, sample_rate, pcm, dec_err)) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"" + json::escape(dec_err) + "\"}"};
+    }
+    const auto upd = tinyasr_->push_stream_pcm_f32_16k(sid, pcm.data(), pcm.size());
+    if (!upd.ok) {
+      if (upd.error == "tinyasr_not_loaded") {
+        return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_loaded\"}"};
+      }
+      const bool missing = (upd.error == "tinyasr_session_not_found");
+      return {missing ? 404 : 400, missing ? "Not Found" : "Bad Request", "application/json",
+              "{\"error\":\"" + json::escape(upd.error) + "\"}"};
+    }
+    std::ostringstream os;
+    os << "{\"session_id\":\"" << json::escape(upd.session_id)
+       << "\",\"language\":\"" << json::escape(upd.language)
+       << "\",\"committed_text\":\"" << json::escape(upd.committed_text)
+       << "\",\"committed_delta\":\"" << json::escape(upd.committed_delta)
+       << "\",\"partial_text\":\"" << json::escape(upd.partial_text)
+       << "\",\"eou\":" << (upd.eou_detected ? "true" : "false")
+       << ",\"eou_prob\":" << upd.eou_prob
+       << ",\"eou_at\":" << upd.eou_at_sec
+       << ",\"elapsed_ms\":" << upd.elapsed_ms
+       << ",\"events\":" << upd.events_json << "}";
+    return {200, "OK", "application/json", os.str()};
+  }
+
+  if (method == "POST" && path == "/v1/audio/stream/finish") {
+    if (tinyasr_ == nullptr || !tinyasr_->is_loaded()) {
+      return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_configured\"}"};
+    }
+    const std::string qpath = full_path.empty() ? path : full_path;
+    std::string sid = parse_query_param(qpath, "session_id");
+    if (sid.empty()) sid = json::get_string(body, "session_id");
+    if (sid.empty()) {
+      return {400, "Bad Request", "application/json", "{\"error\":\"session_id_required\"}"};
+    }
+    const auto upd = tinyasr_->finish_stream_session(sid);
+    if (!upd.ok) {
+      if (upd.error == "tinyasr_not_loaded") {
+        return {503, "Service Unavailable", "application/json", "{\"error\":\"tinyasr_not_loaded\"}"};
+      }
+      const bool missing = (upd.error == "tinyasr_session_not_found");
+      return {missing ? 404 : 400, missing ? "Not Found" : "Bad Request", "application/json",
+              "{\"error\":\"" + json::escape(upd.error) + "\"}"};
+    }
+    std::ostringstream os;
+    os << "{\"session_id\":\"" << json::escape(upd.session_id)
+       << "\",\"language\":\"" << json::escape(upd.language)
+       << "\",\"committed_text\":\"" << json::escape(upd.committed_text)
+       << "\",\"committed_delta\":\"" << json::escape(upd.committed_delta)
+       << "\",\"partial_text\":\"" << json::escape(upd.partial_text)
+       << "\",\"eou\":" << (upd.eou_detected ? "true" : "false")
+       << ",\"eou_prob\":" << upd.eou_prob
+       << ",\"eou_at\":" << upd.eou_at_sec
+       << ",\"elapsed_ms\":" << upd.elapsed_ms
+       << ",\"events\":" << upd.events_json << "}";
     return {200, "OK", "application/json", os.str()};
   }
 
@@ -1583,6 +1874,7 @@ bool HttpServer::run() {
             const std::string req_origin = parse_header_value(header_block, "origin");
             const std::string auth_header = parse_header_value(header_block, "authorization");
             const std::string csrf_header = parse_header_value(header_block, "x-felsic-token");
+            const std::string content_type_hdr = parse_header_value(header_block, "content-type");
             const std::string upgrade_hdr = parse_header_value(header_block, "upgrade");
             std::string upgrade_low = upgrade_hdr;
             std::transform(upgrade_low.begin(), upgrade_low.end(), upgrade_low.begin(),
@@ -1660,7 +1952,8 @@ bool HttpServer::run() {
                          try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, allowed_origin)) {
                 // Streamed SSE directly on client socket.
               } else {
-                const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
+                const HttpResponse resp = handle_request(
+                    method, path, body, auth_header, csrf_ok, forwarded_hop, content_type_hdr, full_path);
                 const std::string wire = build_http_response(
                     resp.status, resp.status_text, resp.content_type, resp.body, allowed_origin);
                 send_all(cs, wire);
@@ -1670,7 +1963,8 @@ bool HttpServer::run() {
                   try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, "*")) {
                 // Streamed SSE directly on client socket.
               } else {
-                const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
+                const HttpResponse resp = handle_request(
+                    method, path, body, auth_header, csrf_ok, forwarded_hop, content_type_hdr, full_path);
                 const std::string wire = build_http_response(
                     resp.status, resp.status_text, resp.content_type, resp.body, "*");
                 send_all(cs, wire);

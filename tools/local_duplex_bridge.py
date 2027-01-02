@@ -19,18 +19,20 @@ import argparse
 import asyncio
 import base64
 import binascii
+import ctypes
 import ipaddress
 import json
 import os
 import re
 import socket
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import websockets
@@ -40,7 +42,7 @@ try:
 except ImportError:
     from piper.voice import PiperVoice  # type: ignore
 
-from faster_whisper import WhisperModel
+# faster_whisper is imported lazily inside VoiceEngine only when --stt-backend=whisper.
 
 
 MAX_AUDIO_CHUNK_B64 = 1_600_000
@@ -204,6 +206,28 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 
+def _join_tinyasr_words(words: List[Tuple[str, bool]]) -> str:
+    out: List[str] = []
+    for text, join in words:
+        if not text:
+            continue
+        if out and not join:
+            out.append(" ")
+        out.append(text)
+    return "".join(out).strip()
+
+
+def _extract_tinyasr_word_pairs(raw_words: Any) -> List[Tuple[str, bool]]:
+    pairs: List[Tuple[str, bool]] = []
+    for w in raw_words or []:
+        if not isinstance(w, dict):
+            continue
+        t = str(w.get("text") or "").strip()
+        if t:
+            pairs.append((t, bool(w.get("join"))))
+    return pairs
+
+
 def _clean_for_tts(text: str) -> str:
     t = re.sub(r"[`*_#>\[\]]+", " ", text or "")
     t = re.sub(r"https?://\S+", "le lien", t)
@@ -272,14 +296,194 @@ def _call_openai_chat(
     return str(msg.get("content") or "").strip()
 
 
+class TinyAsrNativeBackend:
+    """Zero-Python-ML native C-ABI wrapper around libtinyasr (TelegramMessenger/TinyASR, Apache-2.0).
+
+    Provides incremental 16 kHz float32 streaming transcription with built-in Silero VAD + End-of-Turn (EOU),
+    eliminating the 650 ms RMS silence timeout and batch Whisper lag.
+    """
+
+    def __init__(self, model_dir: str, lib_path: str = "", threads: int = 4, beam: int = 1):
+        base = Path(model_dir)
+        if not lib_path:
+            if sys.platform.startswith("win"):
+                lib_path = str(base / "tinyasr.dll")
+            elif sys.platform == "darwin":
+                lib_path = str(base / "libtinyasr.dylib")
+            else:
+                lib_path = str(base / "libtinyasr.so")
+        vad_path = str(base / "silero_vad.onnx")
+        tzfs = sorted(str(p) for p in base.glob("*.tzf") if p.is_file())
+        if not Path(lib_path).is_file():
+            raise FileNotFoundError(f"TinyASR shared library not found: {lib_path}")
+        if not Path(vad_path).is_file():
+            raise FileNotFoundError(f"TinyASR silero_vad.onnx not found: {vad_path}")
+        if not tzfs:
+            raise FileNotFoundError(f"No .tzf TinyASR models found in: {base}")
+
+        self.lib = ctypes.CDLL(lib_path)
+        self.lib.tinyasr_version.restype = ctypes.c_uint32
+        self.lib.tinyasr_load_file.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        self.lib.tinyasr_load_file.restype = ctypes.c_void_p
+        self.lib.tinyasr_free.argtypes = [ctypes.c_void_p]
+        self.lib.tinyasr_free.restype = None
+        self.lib.tinyasr_lang_count.argtypes = [ctypes.c_void_p]
+        self.lib.tinyasr_lang_count.restype = ctypes.c_uint32
+        self.lib.tinyasr_lang.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        self.lib.tinyasr_lang.restype = ctypes.c_char_p
+        self.lib.tinyasr_set_threads.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        self.lib.tinyasr_set_threads.restype = None
+        self.lib.tinyasr_session_new.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+        ]
+        self.lib.tinyasr_session_new.restype = ctypes.c_void_p
+        self.lib.tinyasr_session_push.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
+        self.lib.tinyasr_session_push.restype = ctypes.c_char_p
+        self.lib.tinyasr_session_finish.argtypes = [ctypes.c_void_p]
+        self.lib.tinyasr_session_finish.restype = ctypes.c_char_p
+        self.lib.tinyasr_session_free.argtypes = [ctypes.c_void_p]
+        self.lib.tinyasr_session_free.restype = None
+
+        self.beam = max(0, int(beam))
+        self.models: List[Tuple[int, List[str]]] = []
+        err = ctypes.create_string_buffer(512)
+        try:
+            for mp in tzfs:
+                mh = self.lib.tinyasr_load_file(mp.encode("utf-8"), vad_path.encode("utf-8"), err, len(err))
+                if not mh:
+                    raise RuntimeError(f"tinyasr_load_file failed for {mp}: {err.value.decode('utf-8', 'replace')}")
+                self.lib.tinyasr_set_threads(mh, max(1, int(threads)))
+                cnt = int(self.lib.tinyasr_lang_count(mh))
+                langs: List[str] = []
+                for i in range(cnt):
+                    raw_lang = self.lib.tinyasr_lang(mh, i)
+                    if raw_lang:
+                        code = raw_lang.decode("utf-8", "replace").strip()
+                        if code:
+                            langs.append(code)
+                if not langs:
+                    self.lib.tinyasr_free(mh)
+                    raise RuntimeError(f"TinyASR model exposes zero languages: {mp}")
+                self.models.append((mh, langs))
+        except Exception:
+            self.close()
+            raise
+        if not self.models:
+            raise RuntimeError(f"No usable TinyASR models loaded from: {base}")
+        self.api_version = int(self.lib.tinyasr_version())
+
+    def close(self) -> None:
+        models = getattr(self, "models", None)
+        lib = getattr(self, "lib", None)
+        if models and lib:
+            for mh, _ in models:
+                if mh:
+                    try:
+                        lib.tinyasr_free(mh)
+                    except Exception:
+                        pass
+            models.clear()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def resolve_model(self, language: str) -> Tuple[int, str]:
+        req = (language or "").strip().lower()
+        for mh, langs in self.models:
+            for l in langs:
+                if l.lower() == req:
+                    return mh, l
+        if req:
+            for mh, langs in self.models:
+                for l in langs:
+                    if l.lower().startswith(req + "-"):
+                        return mh, l
+            base = req.split("-", 1)[0]
+            for mh, langs in self.models:
+                for l in langs:
+                    if l.lower() == base:
+                        return mh, l
+        return self.models[0][0], self.models[0][1][0]
+
+    def new_session(self, language: str) -> Tuple[int, str]:
+        mh, exact_lang = self.resolve_model(language)
+        err = ctypes.create_string_buffer(512)
+        sess = self.lib.tinyasr_session_new(mh, exact_lang.encode("utf-8"), None, self.beam, 0, err, len(err))
+        if not sess:
+            raise RuntimeError(f"tinyasr_session_new failed ({exact_lang}): {err.value.decode('utf-8', 'replace')}")
+        return int(sess), exact_lang
+
+    def push_session(self, sess: int, pcm: np.ndarray) -> List[Dict[str, Any]]:
+        if not sess or pcm.size == 0:
+            return []
+        clean = np.nan_to_num(pcm, nan=0.0, posinf=1.0, neginf=-1.0)
+        arr = np.ascontiguousarray(np.clip(clean, -1.0, 1.0), dtype=np.float32)
+        ptr = arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        raw = self.lib.tinyasr_session_push(sess, ptr, arr.size)
+        if not raw:
+            return []
+        try:
+            ev = json.loads(raw.decode("utf-8", "replace"))
+            return ev if isinstance(ev, list) else []
+        except Exception:
+            return []
+
+    def finish_session(self, sess: int) -> List[Dict[str, Any]]:
+        if not sess:
+            return []
+        raw = self.lib.tinyasr_session_finish(sess)
+        if not raw:
+            return []
+        try:
+            ev = json.loads(raw.decode("utf-8", "replace"))
+            return ev if isinstance(ev, list) else []
+        except Exception:
+            return []
+
+    def free_session(self, sess: int) -> None:
+        if sess:
+            self.lib.tinyasr_session_free(sess)
+
+
 class VoiceEngine:
-    def __init__(self, whisper_model: str, piper_onnx: str, device: str, compute_type: str):
+    def __init__(
+        self,
+        whisper_model: str,
+        piper_onnx: str,
+        device: str,
+        compute_type: str,
+        stt_backend: str = "whisper",
+        tinyasr_dir: str = "",
+        tinyasr_lib: str = "",
+        tinyasr_threads: int = 4,
+    ):
         self.stt_lock = threading.Lock()
         self.tts_lock = threading.Lock()
+        self.stt_backend = (stt_backend or "whisper").strip().lower()
+        self.stt: Any = None
+        self.tinyasr: Optional[TinyAsrNativeBackend] = None
+
         t0 = time.perf_counter()
-        print(f"[felsic-voice] Loading faster-whisper '{whisper_model}' ({device}/{compute_type})...", flush=True)
-        self.stt = WhisperModel(whisper_model, device=device, compute_type=compute_type)
-        print(f"[felsic-voice] Whisper ready in {(time.perf_counter() - t0):.2f}s", flush=True)
+        if self.stt_backend == "tinyasr":
+            print(f"[felsic-voice] Loading native TinyASR from '{tinyasr_dir}' (threads={tinyasr_threads})...", flush=True)
+            self.tinyasr = TinyAsrNativeBackend(tinyasr_dir, tinyasr_lib, threads=tinyasr_threads, beam=1)
+            langs = [l for _, ls in self.tinyasr.models for l in ls]
+            print(
+                f"[felsic-voice] TinyASR v{self.tinyasr.api_version} ready in {(time.perf_counter() - t0):.2f}s (langs={langs})",
+                flush=True,
+            )
+        else:
+            from faster_whisper import WhisperModel
+
+            print(f"[felsic-voice] Loading faster-whisper '{whisper_model}' ({device}/{compute_type})...", flush=True)
+            self.stt = WhisperModel(whisper_model, device=device, compute_type=compute_type)
+            print(f"[felsic-voice] Whisper ready in {(time.perf_counter() - t0):.2f}s", flush=True)
 
         t1 = time.perf_counter()
         self.tts: Optional[PiperVoice] = None
@@ -293,7 +497,22 @@ class VoiceEngine:
     def transcribe(self, audio_f32_16k: np.ndarray, language: Optional[str] = "fr") -> str:
         if audio_f32_16k.size < 3200:
             return ""
-        arr = np.ascontiguousarray(np.clip(audio_f32_16k, -1.0, 1.0), dtype=np.float32)
+        clean = np.nan_to_num(audio_f32_16k, nan=0.0, posinf=1.0, neginf=-1.0)
+        arr = np.ascontiguousarray(np.clip(clean, -1.0, 1.0), dtype=np.float32)
+        if self.tinyasr is not None:
+            sess, _ = self.tinyasr.new_session(language or "fr")
+            try:
+                evs = self.tinyasr.push_session(sess, arr) + self.tinyasr.finish_session(sess)
+            finally:
+                self.tinyasr.free_session(sess)
+            words: List[Tuple[str, bool]] = []
+            for ev in evs:
+                if ev.get("type") in ("commit", "replace"):
+                    if ev.get("type") == "replace":
+                        words.clear()
+                    words.extend(_extract_tinyasr_word_pairs(ev.get("words")))
+            return _join_tinyasr_words(words)
+
         lang_arg = None if (not language or language == "auto") else language
         with self.stt_lock:
             segs, _ = self.stt.transcribe(
@@ -374,6 +593,101 @@ class DuplexSession:
         self.cancel_event = asyncio.Event()
         self.ai_speaking = False
         self.send_lock = asyncio.Lock()
+
+        # Optional native TinyASR streaming session state
+        self.tinyasr_sess: int = 0
+        self.tinyasr_lang: str = ""
+        self.tinyasr_req_lang: str = ""
+        self.tinyasr_turn_words: List[Tuple[str, bool]] = []
+        self.tinyasr_partial_words: List[Tuple[str, bool]] = []
+        self.tinyasr_has_speech: bool = False
+        self.tinyasr_silence_ms: float = 0.0
+        self.tinyasr_lock = threading.Lock()
+
+    def _close_tinyasr_session(self) -> None:
+        if self.engine.tinyasr is None:
+            return
+        with self.tinyasr_lock:
+            if self.tinyasr_sess:
+                self.engine.tinyasr.free_session(self.tinyasr_sess)
+                self.tinyasr_sess = 0
+                self.tinyasr_lang = ""
+                self.tinyasr_req_lang = ""
+                self.tinyasr_turn_words.clear()
+                self.tinyasr_partial_words.clear()
+                self.tinyasr_has_speech = False
+                self.tinyasr_silence_ms = 0.0
+
+    def _push_tinyasr_chunk(self, pcm: np.ndarray, is_speech_rms: bool, chunk_ms: float) -> Tuple[str, str, bool]:
+        assert self.engine.tinyasr is not None
+        with self.tinyasr_lock:
+            req_lang = (self.language or "fr").strip().lower()
+            if not self.tinyasr_sess or req_lang != self.tinyasr_req_lang:
+                if self.tinyasr_sess:
+                    self.engine.tinyasr.free_session(self.tinyasr_sess)
+                    self.tinyasr_sess = 0
+                self.tinyasr_sess, self.tinyasr_lang = self.engine.tinyasr.new_session(req_lang)
+                self.tinyasr_req_lang = req_lang
+                self.tinyasr_turn_words.clear()
+                self.tinyasr_partial_words.clear()
+                self.tinyasr_has_speech = False
+                self.tinyasr_silence_ms = 0.0
+
+            def _apply_evs(evs: List[Dict[str, Any]]) -> bool:
+                fired_eou = False
+                for ev in evs:
+                    et = ev.get("type")
+                    if et == "commit":
+                        self.tinyasr_turn_words.extend(_extract_tinyasr_word_pairs(ev.get("words")))
+                        self.tinyasr_partial_words.clear()
+                    elif et == "replace":
+                        self.tinyasr_turn_words = _extract_tinyasr_word_pairs(ev.get("words"))
+                        self.tinyasr_partial_words.clear()
+                    elif et == "partial":
+                        pw: List[Tuple[str, bool]] = []
+                        for grp in ("open", "tail"):
+                            pw.extend(_extract_tinyasr_word_pairs(ev.get(grp)))
+                        self.tinyasr_partial_words = pw
+                    elif et == "eou":
+                        if float(ev.get("p") or 0.0) > 0.5:
+                            fired_eou = True
+                return fired_eou
+
+            eou = _apply_evs(self.engine.tinyasr.push_session(self.tinyasr_sess, pcm))
+            has_text = bool(self.tinyasr_turn_words or self.tinyasr_partial_words)
+            if is_speech_rms:
+                self.tinyasr_has_speech = True
+                self.tinyasr_silence_ms = 0.0
+            else:
+                if has_text:
+                    self.tinyasr_has_speech = True
+                if self.tinyasr_has_speech:
+                    self.tinyasr_silence_ms += chunk_ms
+
+            # Reset brief non-speech RMS spikes so adaptive noise_floor tracking never freezes
+            if not eou and self.tinyasr_has_speech and not has_text and self.tinyasr_silence_ms >= 650.0:
+                self.tinyasr_has_speech = False
+                self.tinyasr_silence_ms = 0.0
+
+            # Flush and reset native session on EOU (or 650 ms pause fallback) so no tail words bleed into next turn
+            should_flush = (eou and has_text) or (
+                not eou and self.tinyasr_has_speech and has_text and self.tinyasr_silence_ms >= 650.0
+            )
+            if should_flush:
+                _apply_evs(self.engine.tinyasr.finish_session(self.tinyasr_sess))
+                self.engine.tinyasr.free_session(self.tinyasr_sess)
+                self.tinyasr_sess = 0
+                eou = True
+
+            partial_text = _join_tinyasr_words(self.tinyasr_turn_words + self.tinyasr_partial_words)
+            final_text = ""
+            if eou:
+                final_text = partial_text
+                self.tinyasr_turn_words.clear()
+                self.tinyasr_partial_words.clear()
+                self.tinyasr_has_speech = False
+                self.tinyasr_silence_ms = 0.0
+            return partial_text, final_text, eou
 
     async def send_json(self, obj: Dict[str, Any]) -> None:
         async with self.send_lock:
@@ -711,11 +1025,12 @@ class DuplexSession:
             pcm = _resample_linear(pcm, sr, 16000)
 
         if pcm.size > 0:
+            pcm = np.nan_to_num(pcm, nan=0.0, posinf=1.0, neginf=-1.0).astype(np.float32, copy=False)
             rms = float(np.sqrt(np.mean(pcm * pcm)))
             chunk_ms = (pcm.size / 16000.0) * 1000.0
 
             # Adaptive noise floor tracking when idle
-            if not self.in_speech and not self.ai_speaking:
+            if not self.in_speech and not self.tinyasr_has_speech and not self.ai_speaking:
                 self.noise_floor = 0.92 * self.noise_floor + 0.08 * min(rms, 0.03)
             speech_thresh = max(0.016, self.noise_floor * 2.6)
 
@@ -723,40 +1038,52 @@ class DuplexSession:
             if self.ai_speaking and rms > max(0.042, speech_thresh * 1.8):
                 await self.interrupt_active_turn("listen")
 
-            if rms >= speech_thresh:
-                if not self.in_speech:
-                    self.in_speech = True
-                    self.speech_chunks = list(self.pre_roll)
-                    self.speech_samples = sum(c.size for c in self.speech_chunks)
-                    self.silence_ms = 0.0
-                self.speech_chunks.append(pcm)
-                self.speech_samples += pcm.size
-                self.silence_ms = 0.0
+            if self.engine.tinyasr is not None:
+                # Native streaming TinyASR: live partial + instant EOU dispatch (with 650 ms pause fallback)!
+                loop = asyncio.get_running_loop()
+                partial_text, final_text, eou = await loop.run_in_executor(
+                    None, self._push_tinyasr_chunk, pcm, rms >= speech_thresh, chunk_ms
+                )
+                if partial_text and not eou:
+                    await self.send_json({"type": "response.user.partial", "text": partial_text})
+                if eou and final_text:
+                    await self.interrupt_active_turn("new_turn", cancel_stt=False)
+                    self.turn_task = asyncio.create_task(self.process_user_utterance(final_text))
             else:
-                if self.in_speech:
+                if rms >= speech_thresh:
+                    if not self.in_speech:
+                        self.in_speech = True
+                        self.speech_chunks = list(self.pre_roll)
+                        self.speech_samples = sum(c.size for c in self.speech_chunks)
+                        self.silence_ms = 0.0
                     self.speech_chunks.append(pcm)
                     self.speech_samples += pcm.size
-                    self.silence_ms += chunk_ms
+                    self.silence_ms = 0.0
                 else:
-                    self.pre_roll.append(pcm)
-                    if len(self.pre_roll) > 2:
-                        self.pre_roll.pop(0)
+                    if self.in_speech:
+                        self.speech_chunks.append(pcm)
+                        self.speech_samples += pcm.size
+                        self.silence_ms += chunk_ms
+                    else:
+                        self.pre_roll.append(pcm)
+                        if len(self.pre_roll) > 2:
+                            self.pre_roll.pop(0)
 
-            # End-of-utterance detection (~650ms pause or >12s continuous speech)
-            if self.in_speech and (self.silence_ms >= 650.0 or self.speech_samples >= 16000 * 12):
-                utterance = np.concatenate(self.speech_chunks) if self.speech_chunks else np.zeros(0, dtype=np.float32)
-                self.in_speech = False
-                self.speech_chunks = []
-                self.speech_samples = 0
-                self.silence_ms = 0.0
+                # End-of-utterance detection (~650ms pause or >12s continuous speech)
+                if self.in_speech and (self.silence_ms >= 650.0 or self.speech_samples >= 16000 * 12):
+                    utterance = np.concatenate(self.speech_chunks) if self.speech_chunks else np.zeros(0, dtype=np.float32)
+                    self.in_speech = False
+                    self.speech_chunks = []
+                    self.speech_samples = 0
+                    self.silence_ms = 0.0
 
-                if utterance.size >= 4000:
-                    # Cancel any superseded STT task and guard dispatch with a monotonic seq
-                    if self.stt_task and not self.stt_task.done():
-                        self.stt_task.cancel()
-                    self.stt_seq += 1
-                    seq = self.stt_seq
-                    self.stt_task = asyncio.create_task(self._transcribe_and_dispatch(utterance, seq))
+                    if utterance.size >= 4000:
+                        # Cancel any superseded STT task and guard dispatch with a monotonic seq
+                        if self.stt_task and not self.stt_task.done():
+                            self.stt_task.cancel()
+                        self.stt_seq += 1
+                        seq = self.stt_seq
+                        self.stt_task = asyncio.create_task(self._transcribe_and_dispatch(utterance, seq))
 
         dt_ms = int((time.perf_counter() - t0) * 1000)
         committed: Dict[str, Any] = {
@@ -862,11 +1189,26 @@ async def run_server(args: argparse.Namespace) -> None:
             if h:
                 cli_allowed_hosts.add(h)
 
+    stt_backend = args.stt_backend
+    if stt_backend == "auto":
+        tdir = Path(args.tinyasr_dir) if args.tinyasr_dir else None
+        lib_name = "tinyasr.dll" if sys.platform.startswith("win") else ("libtinyasr.dylib" if sys.platform == "darwin" else "libtinyasr.so")
+        lib_cand = Path(args.tinyasr_lib) if args.tinyasr_lib else (tdir / lib_name if tdir else None)
+        tinyasr_complete = bool(
+            tdir and tdir.is_dir() and lib_cand and lib_cand.is_file()
+            and (tdir / "silero_vad.onnx").is_file() and any(tdir.glob("*.tzf"))
+        )
+        stt_backend = "tinyasr" if tinyasr_complete else "whisper"
+
     engine = VoiceEngine(
         whisper_model=args.whisper_model,
         piper_onnx=args.piper_model,
         device=args.whisper_device,
         compute_type=args.whisper_compute,
+        stt_backend=stt_backend,
+        tinyasr_dir=args.tinyasr_dir,
+        tinyasr_lib=args.tinyasr_lib,
+        tinyasr_threads=args.tinyasr_threads,
     )
     defaults = {
         "fast_url": args.fast_url,
@@ -898,6 +1240,7 @@ async def run_server(args: argparse.Namespace) -> None:
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
+            sess._close_tinyasr_session()
             await sess.interrupt_active_turn("disconnect")
 
     print(
@@ -920,6 +1263,10 @@ def main() -> None:
     ap.add_argument("--heavy-url", default="")
     ap.add_argument("--heavy-model", default="")
     ap.add_argument("--language", default="fr")
+    ap.add_argument("--stt-backend", choices=["whisper", "tinyasr", "auto"], default="whisper")
+    ap.add_argument("--tinyasr-dir", default="")
+    ap.add_argument("--tinyasr-lib", default="")
+    ap.add_argument("--tinyasr-threads", type=int, default=4)
     ap.add_argument("--whisper-model", default="small")
     ap.add_argument("--whisper-device", default="cpu")
     ap.add_argument("--whisper-compute", default="int8")
