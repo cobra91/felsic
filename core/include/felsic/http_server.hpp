@@ -8,6 +8,7 @@
 #include "felsic/endpoint_registry.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
+#include "felsic/omni/minicpm_runner.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 
@@ -26,6 +27,8 @@ struct HttpServerConfig {
   std::string duplex_ws_url;
   uint32_t agnes_dflash2_drafts = 5;
   uint32_t agnes_max_seq_len = 4096;
+  uint32_t minicpm_max_seq_len = 4096;
+  bool minicpm_thinking = false;
 };
 
 class HttpServer {
@@ -36,7 +39,8 @@ public:
              EndpointRegistry& endpoints,
              MediaEngine& media,
              HttpServerConfig cfg,
-             omni::Agnes31Runner* agnes = nullptr);
+             omni::Agnes31Runner* agnes = nullptr,
+             omni::MiniCpmRunner* minicpm = nullptr);
   ~HttpServer();
 
   // Blocks until stop() is called or a fatal listen error occurs.
@@ -69,6 +73,11 @@ private:
                              const std::string& auth_header,
                              const std::string& allowed_origin);
 
+  bool try_stream_minicpm_chat(intptr_t client_sock,
+                               const std::string& body,
+                               const std::string& auth_header,
+                               const std::string& allowed_origin);
+
   DeviceManager& dm_;
   Scheduler& sched_;
   StrataBridge& strata_;
@@ -76,6 +85,8 @@ private:
   MediaEngine& media_;
   omni::Agnes31Runner* agnes_ = nullptr;
   std::mutex agnes_mu_;
+  omni::MiniCpmRunner* minicpm_ = nullptr;
+  std::mutex minicpm_mu_;
   HttpServerConfig cfg_;
   std::string csrf_token_;
   mutable std::mutex duplex_mu_;
