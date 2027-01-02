@@ -77,6 +77,9 @@ void print_help() {
       << "  --minicpm-kv-type <t>  KV cache format for MiniCPM-o 5.5: fp32|fp16|q8_0|q5_0|q4_0 (default: fp32)\n"
       << "  --minicpm-cache-gb <G> VRAM expert cache cap in GiB for MiniCPM-o 5.5 (0 = auto / 100% resident)\n"
       << "  --minicpm-device <idx> CUDA device index for native MiniCPM-o 5.5 runner (default: 0)\n"
+      << "  --minicpm-device2 <idx> Optional 2nd GPU for MiniCPM-o 5.5 Dual-GPU Split (32 GiB full VRAM)\n"
+      << "  --minicpm-split-layer <L> Optional manual split layer for Dual-GPU Split (0 = auto LES 2.0)\n"
+      << "  --minicpm-no-les-lru   Disable LES 2.0 dynamic LRU expert cache (use static baseline)\n"
       << "  --minicpm-thinking     Enable <think> reasoning mode by default for MiniCPM-o 5.5\n"
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
@@ -115,6 +118,9 @@ int main(int argc, char** argv) {
   felsic::omni::Agnes31KvType minicpm_kv_type = felsic::omni::Agnes31KvType::FP32;
   double minicpm_cache_gb = 0.0;
   int minicpm_device = 0;
+  int minicpm_device2 = -1;
+  uint32_t minicpm_split_layer = 0;
+  bool minicpm_les_lru = true;
   bool minicpm_thinking = false;
   bool check_gpus = false;
   bool serve = false;
@@ -192,6 +198,13 @@ int main(int argc, char** argv) {
       minicpm_cache_gb = std::strtod(argv[++i], nullptr);
     } else if (arg == "--minicpm-device" && i + 1 < argc) {
       minicpm_device = std::atoi(argv[++i]);
+    } else if (arg == "--minicpm-device2" && i + 1 < argc) {
+      minicpm_device2 = std::atoi(argv[++i]);
+    } else if (arg == "--minicpm-split-layer" && i + 1 < argc) {
+      const int v = std::atoi(argv[++i]);
+      minicpm_split_layer = static_cast<uint32_t>(std::max(0, v));
+    } else if (arg == "--minicpm-no-les-lru") {
+      minicpm_les_lru = false;
     } else if (arg == "--minicpm-thinking") {
       minicpm_thinking = true;
     } else if (arg == "--sd-cli" && i + 1 < argc) {
@@ -354,11 +367,25 @@ int main(int argc, char** argv) {
           : 0.0;
       const uint64_t mcache_bytes =
           static_cast<uint64_t>(safe_mgb * 1024.0 * 1024.0 * 1024.0);
-      if (minicpm.load(minicpm_model_path, minicpm_device, mcache_bytes, minicpm_ctx, merr, minicpm_kv_type)) {
-        std::cout << "Native MiniCPM5.5 : ready on GPU " << minicpm_device
-                  << " (40L Zero-GGML, trunk=" << (minicpm.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
+      felsic::omni::MiniCpmLoadOptions mopts;
+      mopts.device_index = minicpm_device;
+      mopts.secondary_device_index = minicpm_device2;
+      mopts.split_layer = minicpm_split_layer;
+      mopts.expert_cache_bytes = mcache_bytes;
+      mopts.max_seq_len = minicpm_ctx;
+      mopts.kv_type = minicpm_kv_type;
+      mopts.enable_les_lru = minicpm_les_lru;
+      if (minicpm.load(minicpm_model_path, mopts, merr)) {
+        std::cout << "Native MiniCPM5.5 : ready on GPU " << minicpm_device;
+        if (minicpm.is_split_mode()) {
+          std::cout << "+" << minicpm.secondary_device_index()
+                    << " (Split L=" << minicpm.split_layer()
+                    << ", P2P=" << (minicpm.p2p_enabled() ? "yes" : "relay") << ")";
+        }
+        std::cout << " (40L Zero-GGML, trunk=" << (minicpm.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
                   << " GiB, experts=" << (minicpm.expert_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
                   << " GiB, resident=" << (minicpm.all_experts_resident() ? "100%" : "partial")
+                  << ", les_lru=" << (minicpm.les_lru_enabled() ? "on" : "off")
                   << ", ctx=" << minicpm_ctx
                   << ", kv=" << felsic::omni::agnes31_kv_type_name(minicpm_kv_type) << ")\n";
       } else {
