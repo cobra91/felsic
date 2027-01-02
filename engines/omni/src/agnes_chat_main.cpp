@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] [--prompt-file path] "
                  "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--attn-budget N] "
                  "[--mmproj path] [--cache-gb G] "
-                 "[--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
+                 "[--device D] [--device2 D2] [--peer-gpu P] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
     return 1;
   }
   std::string shard1 = argv[1];
@@ -36,6 +36,7 @@ int main(int argc, char** argv) {
   double cache_gb = 6.0;
   int device = 0;
   int device2 = -1;
+  int peer_gpu = -1;
   uint32_t split_layer = 32;
   bool enable_mtp = false;
 
@@ -65,6 +66,7 @@ int main(int argc, char** argv) {
     else if (a == "--cache-gb" && i + 1 < argc) cache_gb = std::strtod(argv[++i], nullptr);
     else if (a == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (a == "--device2" && i + 1 < argc) device2 = std::atoi(argv[++i]);
+    else if (a == "--peer-gpu" && i + 1 < argc) peer_gpu = std::atoi(argv[++i]);
     else if (a == "--split-layer" && i + 1 < argc) split_layer = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     else if (a == "--mtp") enable_mtp = true;
     else if (a == "--dflash2" && i + 1 < argc) dflash2_path = argv[++i];
@@ -77,7 +79,7 @@ int main(int argc, char** argv) {
   const auto tl0 = std::chrono::steady_clock::now();
   const double safe_gb = (std::isfinite(cache_gb) && cache_gb > 0.0) ? std::min(cache_gb, 1024.0) : 0.0;
   const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
-  if (!runner.load(shard1, shard2, device, cache_bytes, max_ctx, err, device2, split_layer, enable_mtp, dflash2_path, kv_type)) {
+  if (!runner.load(shard1, shard2, device, cache_bytes, max_ctx, err, device2, split_layer, enable_mtp, dflash2_path, kv_type, peer_gpu)) {
     std::cerr << "[FAIL] load: " << err << "\n";
     return 1;
   }

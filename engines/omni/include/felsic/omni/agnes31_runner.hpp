@@ -107,7 +107,8 @@ public:
             uint32_t split_layer = 32,
             bool load_mtp = false,
             const std::string& dflash2_path = "",
-            Agnes31KvType kv_type = Agnes31KvType::FP32);
+            Agnes31KvType kv_type = Agnes31KvType::FP32,
+            int peer_device_index = -1);
 
   void unload() noexcept;
   bool is_loaded() const noexcept { return loaded_.load(std::memory_order_acquire); }

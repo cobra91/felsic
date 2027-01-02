@@ -486,6 +486,44 @@ bool DFlash2Runner::push_context_taps(const float* d_taps_concat,
   return true;
 }
 
+bool DFlash2Runner::push_context_taps_batch(const float* d_taps_concat,
+                                            uint32_t m_tokens,
+                                            uint32_t start_pos,
+                                            void* stream) noexcept {
+  if (!loaded_ || !impl_ || !d_taps_concat || m_tokens == 0u) return false;
+  cudaSetDevice(impl_->device_index);
+  auto& im = *impl_;
+  const uint32_t H = cfg_.hidden_size;
+  const uint32_t B = cfg_.block_size; // 8
+  for (uint32_t off = 0u; off < m_tokens; off += B) {
+    const uint32_t c = std::min(B, m_tokens - off);
+    const float* chunk_taps = d_taps_concat + static_cast<size_t>(off) * 5u * H;
+    // Note: d_q8_ctx holds 1 row (320 blocks), so quantize/fc into d_h in chunks or loop fc/norm in batches.
+    // Reuse d_q[0..B*H-1] as dummy Q slot and d_x[0..B*H-1] for batched ctx_h.
+    for (uint32_t t = 0u; t < c; ++t) {
+      if (felsic::kernels::launch_quantize_f32_to_q8_1(chunk_taps + static_cast<size_t>(t) * 5u * H,
+                                                       im.d_q8_ctx, 1u, 5u * H, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(im.d_fc_w), im.d_q8_ctx,
+              im.d_x + static_cast<size_t>(t) * H, H, 5u * H, 1u, stream) != 0) return false;
+    }
+    if (felsic::kernels::launch_fused_rmsnorm_q8_1_f32(
+            im.d_x, nullptr, im.d_enc_norm, nullptr, im.d_x, im.d_q8_h, c, H, cfg_.rms_eps, stream) != 0) return false;
+    for (uint32_t l = 0u; l < cfg_.block_count; ++l) {
+      auto& b = im.blocks[l];
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_k), im.d_q8_h, im.d_k, 256u, H, c, stream) != 0) return false;
+      if (felsic::kernels::launch_mmvq_iq4_nl_q8_1(
+              reinterpret_cast<const BlockIQ4NL*>(b.attn_v), im.d_q8_h, im.d_v, 256u, H, c, stream) != 0) return false;
+      if (felsic::kernels::launch_dflash2_qk_norm_rope_f32(
+              im.d_q, im.d_k, im.d_v, b.attn_q_norm, b.attn_k_norm,
+              b.k_ring_f16, b.v_ring_f16, start_pos + off, c, cfg_.ring_size,
+              cfg_.rope_freq_base, cfg_.rms_eps, true, stream) != 0) return false;
+    }
+  }
+  return true;
+}
+
 bool DFlash2Runner::draft(const float* d_block_embd,
                           const uint8_t* d_output_w,
                           uint32_t output_w_type,
