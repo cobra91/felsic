@@ -688,7 +688,7 @@ struct Agnes31Runner::Impl {
 
         if (ly.linear) {
           q8_gemm(ly.attn_qkv_gate, d_v_x, d_v_qkv_gate);
-          if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u) {
+          if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u && m < 16u) {
             launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.ssm_beta_alpha.d_ptr), d_v_q8, d_v_beta_alpha, 64u, 2048u, m, st);
           } else {
             q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
@@ -703,9 +703,12 @@ struct Agnes31Runner::Impl {
           q8_gemm(ly.ssm_out, d_v_attn_out, d_v_y);
         } else {
           q8_gemm(ly.attn_q, d_v_x, d_v_q_gate);
-          if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u) {
+          if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u && m < 16u) {
             launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_k.d_ptr), d_v_q8, d_v_kv, 512u, 2048u, m, st);
             launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_v.d_ptr), d_v_q8, d_v_kv + m * 512u, 512u, 2048u, m, st);
+          } else if (m >= 16u) {
+            q8_gemm(ly.attn_k, d_v_x, d_v_kv);
+            q8_gemm(ly.attn_v, d_v_x, d_v_kv + m * 512u);
           } else {
             for (uint32_t t = 0; t < m; ++t) {
               dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr, d_v_x + t * 2048u, d_v_kv + t * 512u, 512u, 2048u, st);
@@ -728,8 +731,10 @@ struct Agnes31Runner::Impl {
         launch_hc_mix_batch_f32(d_v_up_out, d_v_N, d_v_x, m, 4u, 2048u, st);
 
         q8_gemm(ly.shexp_gate, d_v_x, d_v_ffn_gate);
-        if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
+        if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u && m < 16u) {
           launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.shexp_up.d_ptr), d_v_q8, d_v_ffn_up, 512u, 2048u, m, st);
+        } else if (m >= 16u) {
+          q8_gemm(ly.shexp_up, d_v_x, d_v_ffn_up);
         } else {
           for (uint32_t t = 0; t < m; ++t) {
             dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, d_v_x + t * 2048u, d_v_ffn_up + t * 512u, 512u, 2048u, st);
@@ -981,6 +986,8 @@ struct Agnes31Runner::Impl {
         ensure_sq8(ly.ssm_out, st);
       } else {
         ensure_sq8(ly.attn_q, st);
+        ensure_sq8(ly.attn_k, st);
+        ensure_sq8(ly.attn_v, st);
         ensure_sq8(ly.attn_output, st);
       }
       ensure_sq8(ly.shexp_gate, st);
@@ -1142,7 +1149,7 @@ struct Agnes31Runner::Impl {
         stamp(1);
         if (ly.linear) {
           q8_gemm(ly.attn_qkv_gate, d_v_x, d_v_qkv_gate);
-          if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u) {
+          if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u && m < 16u) {
             launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.ssm_beta_alpha.d_ptr), d_v_q8, d_v_beta_alpha, 64u, 2048u, m, st);
           } else {
             q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
@@ -1155,9 +1162,12 @@ struct Agnes31Runner::Impl {
           q8_gemm(ly.ssm_out, d_v_attn_out, d_v_y);
         } else {
           q8_gemm(ly.attn_q, d_v_x, d_v_q_gate);
-          if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u) {
+          if (ly.attn_q.type == 8u && ly.attn_k.type == 8u && ly.attn_v.type == 8u && m < 16u) {
             launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_k.d_ptr), d_v_q8, d_v_kv, 512u, 2048u, m, st);
             launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.attn_v.d_ptr), d_v_q8, d_v_kv + m * 512u, 512u, 2048u, m, st);
+          } else if (m >= 16u) {
+            q8_gemm(ly.attn_k, d_v_x, d_v_kv);
+            q8_gemm(ly.attn_v, d_v_x, d_v_kv + m * 512u);
           } else {
             for (uint32_t t = 0; t < m; ++t) {
               dispatch_gemv(ly.attn_k.type, ly.attn_k.d_ptr, d_v_x + t * 2048u, d_v_kv + t * 512u, 512u, 2048u, st);
@@ -1182,8 +1192,10 @@ struct Agnes31Runner::Impl {
 
         stamp(3);
         q8_gemm(ly.shexp_gate, d_v_x, d_v_ffn_gate);
-        if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
+        if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u && m < 16u) {
           launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.shexp_up.d_ptr), d_v_q8, d_v_ffn_up, 512u, 2048u, m, st);
+        } else if (m >= 16u) {
+          q8_gemm(ly.shexp_up, d_v_x, d_v_ffn_up);
         } else {
           for (uint32_t t = 0; t < m; ++t) {
             dispatch_gemv(ly.shexp_up.type, ly.shexp_up.d_ptr, d_v_x + t * 2048u, d_v_ffn_up + t * 512u, 512u, 2048u, st);
