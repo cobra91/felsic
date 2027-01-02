@@ -3688,6 +3688,26 @@ async function runChatTurn(session, turnEl, text) {
             serverTps = j.timings.predicted_per_second;
           }
           const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
+          if (delta && typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            if (!tFirst) tFirst = performance.now();
+            chunkCount += 1;
+            record.reasoning = (record.reasoning || '') + delta.reasoning_content;
+            let box = b.previousElementSibling;
+            if (!box || !box.classList.contains('think-box')) {
+              box = document.createElement('details');
+              box.className = 'think-box';
+              const sum = document.createElement('summary');
+              sum.textContent = i18n('reasoning_label');
+              const bodyDiv = document.createElement('div');
+              bodyDiv.className = 'think-body';
+              box.appendChild(sum);
+              box.appendChild(bodyDiv);
+              if (b.parentNode) b.parentNode.insertBefore(box, b);
+            }
+            const bodyDiv = box.querySelector('.think-body');
+            if (bodyDiv) bodyDiv.textContent += delta.reasoning_content;
+            if (box.open && streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+          }
           if (delta && typeof delta.content === 'string' && delta.content) {
             if (!tFirst) tFirst = performance.now();
             chunkCount += 1;
@@ -3706,6 +3726,8 @@ async function runChatTurn(session, turnEl, text) {
       }
       if (buf.trim()) processSseLine(buf);
       if (streamErr && !fullReply) {
+        const orphan = b.previousElementSibling;
+        if (orphan && orphan.classList.contains('think-box')) orphan.remove();
         cancelBotBubbleRender(b);
         delete b.dataset.rawText;
         record.error = streamErr;
@@ -3953,7 +3975,7 @@ async function refreshModels() {
     const kleinEntry = list.find(m => m && m.id === 'klein-9b');
     const h3ImgEntry = list.find(m => m && m.id === 'h3-image');
     const h3VidEntry = list.find(m => m && m.id === 'h3');
-    modelState.agnes = !!(agnesEntry && agnesEntry.status === 'ready');
+    modelState.agnes = !!(agnesEntry && (agnesEntry.status === 'ready' || agnesEntry.status === 'available'));
     modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
@@ -3990,11 +4012,19 @@ async function refreshModels() {
     const coreList = list.filter(m => m && typeof m.id === 'string' && !m.id.startsWith('endpoint:'));
     const grid = document.getElementById('modelsGrid');
     grid.innerHTML = coreList.map(m => {
-      const ok = (m.status === 'ready' || m.status === 'attached') || (m.id === 'minicpm-o-5.5' && minicpmReady);
+      const isLoaded = !!m.loaded;
+      const isAvail = m.status === 'available';
+      const ok = (m.status === 'ready' || m.status === 'attached' || isAvail) || (m.id === 'minicpm-o-5.5' && minicpmReady);
       const info = labels[m.id] || { title: m.id, desc: m.kind };
-      const pillLabel = ok ? i18n('st_ready') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.id === 'minicpm-o-5.5' ? i18n('st_setup') : i18n('st_not_connected')));
+      const pillLabel = (m.status === 'ready' || m.status === 'attached' || (m.id === 'minicpm-o-5.5' && minicpmReady))
+        ? i18n('st_ready')
+        : (isAvail ? i18n('st_on_demand') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.id === 'minicpm-o-5.5' ? i18n('st_setup') : i18n('st_not_connected'))));
       let actionHtml = '';
-      if (m.id === 'strata-llm' && !modelState.strata) {
+      if (m.id === 'agnes-3.1-flash' && isLoaded) {
+        actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+          <button type="button" class="pill-btn" data-unload-model="agnes-3.1-flash">${escapeHtml(i18n('unload_btn'))}</button>
+        </div>`;
+      } else if (m.id === 'strata-llm' && !modelState.strata) {
         if (strataState === 'binary_ready') {
           actionHtml = `<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
             <button type="button" class="pill-btn active" id="strataConnectBtn">${escapeHtml(i18n('strata_connect_btn'))}</button>
@@ -4014,7 +4044,10 @@ async function refreshModels() {
             <input type="text" class="ep-input" id="minicpmUrlInput" style="flex:1;min-width:170px" value="${escapeHtml(curUrl)}" placeholder="${escapeHtml(i18n('minicpm_url_ph'))}" />
             <button type="button" class="pill-btn active" id="minicpmConnectBtn">${escapeHtml(i18n('minicpm_connect_btn'))}</button>
           </div>
-          ${minicpmReady ? `<div><button type="button" class="pill-btn active" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button></div>` : ''}
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${minicpmReady ? `<button type="button" class="pill-btn active" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button>` : ''}
+            ${isLoaded ? `<button type="button" class="pill-btn" data-unload-model="minicpm-o-5.5">${escapeHtml(i18n('unload_btn'))}</button>` : ''}
+          </div>
           <span id="minicpmActionMsg" class="expert-only" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
         </div>`;
       }
@@ -4042,6 +4075,29 @@ async function refreshModels() {
         useMiniCpmO55InChat();
       });
     }
+    grid.querySelectorAll('[data-unload-model]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const target = btn.getAttribute('data-unload-model');
+        if (!target) return;
+        btn.disabled = true;
+        try {
+          const headers = { 'Content-Type': 'application/json' };
+          if (apiToken) headers['Authorization'] = 'Bearer ' + apiToken;
+          if (FELSIC_TOKEN) headers['X-Felsic-Token'] = FELSIC_TOKEN;
+          const r = await fetch(API_BASE + '/v1/models/unload', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ model: target })
+          });
+          if (r.ok) {
+            refreshModels();
+            if (typeof refreshMonitor === 'function') refreshMonitor();
+          }
+        } catch (e) {} finally {
+          btn.disabled = false;
+        }
+      });
+    });
     refreshStrataProfiles(strataAdapter.active_profile || '');
     refreshCatalog();
   } catch (e) {}

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -55,9 +56,11 @@
   #include <netinet/in.h>
   #include <netinet/tcp.h>
   #include <poll.h>
+  #include <signal.h>
   #include <sys/select.h>
   #include <sys/socket.h>
   #include <sys/time.h>
+  #include <sys/wait.h>
   #include <unistd.h>
   using socket_t = int;
   static constexpr socket_t kInvalidSocket = -1;
@@ -727,6 +730,227 @@ HttpServer::~HttpServer() {
   for (int i = 0; i < 200 && active_handlers_.load() > 0; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
   }
+  stop_omni();
+}
+
+static bool probe_tcp_loopback(int port, int timeout_ms = 250) {
+  if (port <= 0 || port > 65535) return false;
+  socket_t s = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (s == kInvalidSocket) return false;
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+#ifdef _WIN32
+  u_long nonblock = 1;
+  ioctlsocket(s, FIONBIO, &nonblock);
+  ::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  fd_set wfds;
+  FD_ZERO(&wfds);
+  FD_SET(s, &wfds);
+  timeval tv{};
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  const int sel = ::select(0, nullptr, &wfds, nullptr, &tv);
+  int err = 1;
+  int elen = sizeof(err);
+  if (sel > 0) getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &elen);
+  close_socket(s);
+  return (sel > 0 && err == 0);
+#else
+  const int flags = fcntl(s, F_GETFL, 0);
+  if (flags >= 0) fcntl(s, F_SETFL, flags | O_NONBLOCK);
+  const int crc = ::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  if (crc == 0) {
+    close_socket(s);
+    return true;
+  }
+  if (errno != EINPROGRESS) {
+    close_socket(s);
+    return false;
+  }
+  pollfd pfd{};
+  pfd.fd = s;
+  pfd.events = POLLOUT;
+  const int prc = ::poll(&pfd, 1, timeout_ms);
+  int err = 1;
+  socklen_t elen = sizeof(err);
+  if (prc > 0) getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &elen);
+  close_socket(s);
+  return (prc > 0 && err == 0);
+#endif
+}
+
+bool HttpServer::is_omni_managed_running() const {
+  std::lock_guard<std::mutex> lk(omni_mu_);
+  if (!omni_proc_) return false;
+#ifdef _WIN32
+  DWORD code = 0;
+  HANDLE h = reinterpret_cast<HANDLE>(omni_proc_);
+  if (!GetExitCodeProcess(h, &code) || code != STILL_ACTIVE) {
+    CloseHandle(h);
+    const_cast<HttpServer*>(this)->omni_proc_ = 0;
+    return false;
+  }
+  return true;
+#else
+  int status = 0;
+  const pid_t r = ::waitpid(static_cast<pid_t>(omni_proc_), &status, WNOHANG);
+  if (r != 0) {
+    const_cast<HttpServer*>(this)->omni_proc_ = 0;
+    return false;
+  }
+  return true;
+#endif
+}
+
+bool HttpServer::stop_omni() {
+  intptr_t proc = 0;
+  {
+    std::lock_guard<std::mutex> lk(omni_mu_);
+    proc = omni_proc_;
+    omni_proc_ = 0;
+  }
+  if (!proc) return false;
+#ifdef _WIN32
+  HANDLE h = reinterpret_cast<HANDLE>(proc);
+  TerminateProcess(h, 0);
+  WaitForSingleObject(h, 3000);
+  CloseHandle(h);
+#else
+  const pid_t pid = static_cast<pid_t>(proc);
+  ::kill(pid, SIGTERM);
+  bool exited = false;
+  for (int i = 0; i < 30; ++i) {
+    int status = 0;
+    if (::waitpid(pid, &status, WNOHANG) != 0) {
+      exited = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (!exited) {
+    ::kill(pid, SIGKILL);
+    int status = 0;
+    ::waitpid(pid, &status, WNOHANG);
+  }
+#endif
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  dm_.refresh_memory();
+  return true;
+}
+
+bool HttpServer::ensure_omni_running(int port, std::string& out_error) {
+  if (probe_tcp_loopback(port)) return true;
+  if (cfg_.omni_bin_path.empty() || cfg_.omni_model_path.empty()) {
+    out_error = "omni_server_not_configured";
+    return false;
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(cfg_.omni_bin_path, ec) || ec ||
+      !std::filesystem::is_regular_file(cfg_.omni_model_path, ec) || ec) {
+    out_error = "omni_binary_or_model_missing";
+    return false;
+  }
+  // Free Agnes VRAM before launching llama-omni-server.
+  // Lock order note: agnes_mu_ and omni_mu_ are never nested.
+  unload_agnes();
+
+  // Clear any stale exited child handle before spawning.
+  (void)is_omni_managed_running();
+
+  const bool multi_gpu = (dm_.devices().size() >= 2);
+  {
+    std::lock_guard<std::mutex> lk(omni_mu_);
+    if (!omni_proc_) {
+      const int target_port = (port > 0) ? port : cfg_.omni_port;
+      const std::string port_str = std::to_string(target_port);
+#ifdef _WIN32
+      std::string cmd = "\"" + cfg_.omni_bin_path + "\" -m \"" + cfg_.omni_model_path +
+                        "\" --host 127.0.0.1 --port " + port_str +
+                        " -ngl 99 -c 2048" + (multi_gpu ? " -ts 2,1 --main-gpu 0" : "");
+      STARTUPINFOA si{};
+      si.cb = sizeof(si);
+      PROCESS_INFORMATION pi{};
+      std::vector<char> mut_cmd(cmd.begin(), cmd.end());
+      mut_cmd.push_back('\0');
+      if (!CreateProcessA(nullptr, mut_cmd.data(), nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        out_error = "omni_spawn_failed";
+        return false;
+      }
+      CloseHandle(pi.hThread);
+      omni_proc_ = reinterpret_cast<intptr_t>(pi.hProcess);
+#else
+      const pid_t pid = ::fork();
+      if (pid < 0) {
+        out_error = "omni_spawn_failed";
+        return false;
+      }
+      if (pid == 0) {
+        if (multi_gpu) {
+          ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
+                  "-m", cfg_.omni_model_path.c_str(),
+                  "--host", "127.0.0.1", "--port", port_str.c_str(),
+                  "-ngl", "99", "-c", "2048", "-ts", "2,1", "--main-gpu", "0",
+                  static_cast<char*>(nullptr));
+        } else {
+          ::execl(cfg_.omni_bin_path.c_str(), cfg_.omni_bin_path.c_str(),
+                  "-m", cfg_.omni_model_path.c_str(),
+                  "--host", "127.0.0.1", "--port", port_str.c_str(),
+                  "-ngl", "99", "-c", "2048",
+                  static_cast<char*>(nullptr));
+        }
+        ::_exit(127);
+      }
+      omni_proc_ = static_cast<intptr_t>(pid);
+#endif
+    }
+  }
+
+  for (int i = 0; i < 60; ++i) {
+    if (probe_tcp_loopback(port, 200)) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  }
+  stop_omni();
+  out_error = "omni_startup_timeout";
+  return false;
+}
+
+bool HttpServer::unload_agnes() {
+  if (!agnes_) return false;
+  std::lock_guard<std::mutex> lk(agnes_mu_);
+  if (!agnes_->is_loaded()) return false;
+  agnes_->unload();
+  dm_.refresh_memory();
+  return true;
+}
+
+bool HttpServer::ensure_agnes_loaded(std::string& out_error) {
+  if (!agnes_) {
+    out_error = "agnes_runner_unavailable";
+    return false;
+  }
+  if (agnes_->is_loaded()) return true;
+  if (cfg_.agnes_model_path.empty()) {
+    out_error = "agnes_model_not_configured";
+    return false;
+  }
+  // Free managed llama-omni-server VRAM before loading Agnes.
+  stop_omni();
+
+  std::lock_guard<std::mutex> lk(agnes_mu_);
+  if (agnes_->is_loaded()) return true;
+  const double safe_gb = (std::isfinite(cfg_.agnes_cache_gb) && cfg_.agnes_cache_gb > 0.0)
+      ? std::min(cfg_.agnes_cache_gb, 1024.0)
+      : 0.0;
+  const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
+  const bool ok = agnes_->load(cfg_.agnes_model_path, "", cfg_.agnes_device, cache_bytes,
+                               cfg_.agnes_max_seq_len, out_error, cfg_.agnes_device2,
+                               cfg_.agnes_split_layer, false, cfg_.agnes_dflash2_path,
+                               cfg_.agnes_kv_type);
+  dm_.refresh_memory();
+  return ok;
 }
 
 void HttpServer::stop() {
@@ -756,10 +980,24 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
 
   const std::string model = json::get_string(body, "model", "strata-llm");
   const std::string endpoint_id = json::get_string(body, "endpoint_id");
-  const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
+  const bool agnes_available = (agnes_ != nullptr && (agnes_->is_loaded() || !cfg_.agnes_model_path.empty()));
+  const bool use_agnes = agnes_available &&
                          (model == "agnes-3.1-flash" ||
                           (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
   if (!use_agnes) return false;
+
+  if (!agnes_->is_loaded()) {
+    std::string load_err;
+    if (!ensure_agnes_loaded(load_err)) {
+      const socket_t cs_err = static_cast<socket_t>(client_sock);
+      const std::string wire = build_http_response(
+          503, "Service Unavailable", "application/json",
+          "{\"error\":\"agnes_auto_load_failed\",\"detail\":\"" + json::escape(load_err) + "\"}",
+          allowed_origin);
+      send_all(cs_err, wire);
+      return true;
+    }
+  }
 
   const auto msgs = parse_chat_messages(body);
   if (msgs.empty()) return false;
@@ -808,15 +1046,14 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
 
   const std::string cmpl_id = "chatcmpl-agnes-" + std::to_string(rec.id);
   bool client_aborted = false;
-  params.on_token = [&](const std::string& piece) -> bool {
-    if (!running_.load()) {
-      client_aborted = true;
-      return false;
-    }
+  bool in_think = false;
+  std::string pending_tag;
+  auto emit_delta = [&](const char* field, const std::string& text) -> bool {
+    if (text.empty()) return true;
     std::ostringstream ev;
     ev << "data: {\"id\":\"" << cmpl_id << "\",\"object\":\"chat.completion.chunk\","
        << "\"model\":\"agnes-3.1-flash\","
-       << "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" << json::escape(piece)
+       << "\"choices\":[{\"index\":0,\"delta\":{\"" << field << "\":\"" << json::escape(text)
        << "\"},\"finish_reason\":null}]}\n\n";
     if (!send_all(cs, ev.str())) {
       client_aborted = true;
@@ -824,11 +1061,57 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
     }
     return true;
   };
+  auto flush_think_stream = [&](bool eof) -> bool {
+    while (!pending_tag.empty()) {
+      const std::string& tag = in_think ? "</think>" : "<think>";
+      const size_t pos = pending_tag.find(tag);
+      if (pos != std::string::npos) {
+        if (!emit_delta(in_think ? "reasoning_content" : "content", pending_tag.substr(0, pos))) return false;
+        pending_tag.erase(0, pos + tag.size());
+        in_think = !in_think;
+        continue;
+      }
+      // Hold back any suffix that could be a partial prefix of <think> / </think>.
+      size_t keep = 0;
+      if (!eof) {
+        const size_t max_k = std::min(pending_tag.size(), tag.size() - 1);
+        for (size_t k = max_k; k > 0; --k) {
+          if (pending_tag.compare(pending_tag.size() - k, k, tag, 0, k) == 0) {
+            keep = k;
+            break;
+          }
+        }
+      }
+      const size_t emit_len = pending_tag.size() - keep;
+      if (emit_len > 0) {
+        if (!emit_delta(in_think ? "reasoning_content" : "content", pending_tag.substr(0, emit_len))) return false;
+        pending_tag.erase(0, emit_len);
+      }
+      break;
+    }
+    return true;
+  };
+  params.on_token = [&](const std::string& piece) -> bool {
+    if (!running_.load()) {
+      client_aborted = true;
+      return false;
+    }
+    pending_tag += piece;
+    return flush_think_stream(false);
+  };
 
   omni::Agnes31GenerateResult ares;
   {
     std::lock_guard<std::mutex> lock(agnes_mu_);
-    ares = agnes_->generate_chat(msgs, params);
+    if (!agnes_->is_loaded()) {
+      ares.ok = false;
+      ares.error = "agnes_unloaded_during_request";
+    } else {
+      ares = agnes_->generate_chat(msgs, params);
+    }
+  }
+  if (ares.ok && !client_aborted && !pending_tag.empty()) {
+    (void)flush_think_stream(true);
   }
   sched_.update_job(rec.id,
                     (ares.ok && !client_aborted) ? JobStatus::Completed : JobStatus::Failed,
@@ -909,7 +1192,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   // On loopback without --api-token, require per-boot X-Felsic-Token on mutating endpoint/duplex routes.
   const bool is_mutating_network_cfg =
       (method == "POST" || method == "DELETE") &&
-      (path.rfind("/v1/endpoints", 0) == 0 || path == "/v1/duplex/config");
+      (path.rfind("/v1/endpoints", 0) == 0 || path == "/v1/duplex/config" || path == "/v1/models/unload");
   if (cfg_.api_token.empty() && is_mutating_network_cfg && !csrf_ok) {
     return {401, "Unauthorized", "application/json",
             "{\"ok\":false,\"error\":\"unauthorized_missing_felsic_token\"}"};
@@ -1101,19 +1384,42 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
             "{\"status\":\"imported\",\"id\":\"" + json::escape(id) + "\"}"};
   }
 
+  if (method == "POST" && path == "/v1/models/unload") {
+    const std::string target = json::get_string(body, "model", "all");
+    std::vector<std::string> unloaded;
+    if (target == "agnes" || target == "agnes-3.1-flash" || target == "all") {
+      if (unload_agnes()) unloaded.push_back("agnes-3.1-flash");
+    }
+    if (target == "omni" || target == "minicpm-o-5.5" || target == "all") {
+      if (stop_omni()) unloaded.push_back("minicpm-o-5.5");
+    }
+    std::ostringstream os;
+    os << "{\"ok\":true,\"unloaded\":[";
+    for (size_t i = 0; i < unloaded.size(); ++i) {
+      if (i > 0) os << ",";
+      os << "\"" << json::escape(unloaded[i]) << "\"";
+    }
+    os << "]}";
+    return {200, "OK", "application/json", os.str()};
+  }
+
   if (method == "GET" && path == "/v1/models") {
     const auto eps = endpoints_.list();
-    const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
+    const bool agnes_loaded = (agnes_ != nullptr && agnes_->is_loaded());
+    const bool agnes_avail = !cfg_.agnes_model_path.empty();
+    const bool omni_running = is_omni_managed_running();
+    const bool omni_avail = (!cfg_.omni_bin_path.empty() && !cfg_.omni_model_path.empty());
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
-       << "{\"id\":\"agnes-3.1-flash\",\"kind\":\"chat\",\"status\":\""
-       << (agnes_ready ? "ready" : "unconfigured")
+       << "{\"id\":\"agnes-3.1-flash\",\"kind\":\"chat\",\"loaded\":" << (agnes_loaded ? "true" : "false")
+       << ",\"status\":\"" << (agnes_loaded ? "ready" : (agnes_avail ? "available" : "unconfigured"))
        << "\",\"backend\":\"felsic-omni-native\"},"
        << "{\"id\":\"strata-llm\",\"kind\":\"chat\",\"status\":\""
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
        << (media_.is_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.status_json() << "},"
-       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"status\":\"planned_phase2\"},"
+       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"loaded\":" << (omni_running ? "true" : "false")
+       << ",\"status\":\"" << (omni_running ? "ready" : (omni_avail ? "available" : "planned_phase2")) << "\"},"
        << "{\"id\":\"h3-image\",\"kind\":\"image\",\"status\":\""
        << (media_.is_h3_image_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "},"
        << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\""
@@ -1359,8 +1665,16 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
     const std::string model = json::get_string(body, "model", "strata-llm");
     const std::string endpoint_id = json::get_string(body, "endpoint_id");
-    const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
+    const bool agnes_available = (agnes_ != nullptr && (agnes_->is_loaded() || !cfg_.agnes_model_path.empty()));
+    const bool use_agnes = agnes_available &&
                            (model == "agnes-3.1-flash" || (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+    if (use_agnes && !agnes_->is_loaded()) {
+      std::string load_err;
+      if (!ensure_agnes_loaded(load_err)) {
+        return {503, "Service Unavailable", "application/json",
+                "{\"error\":\"agnes_auto_load_failed\",\"detail\":\"" + json::escape(load_err) + "\"}"};
+      }
+    }
     const JobRecord rec = sched_.submit({0, JobKind::Chat, use_agnes ? "agnes-3.1-flash" : model, body});
     if (rec.status == JobStatus::Rejected) {
       return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
@@ -1380,7 +1694,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
       omni::Agnes31GenerateResult ares;
       {
         std::lock_guard<std::mutex> lock(agnes_mu_);
-        ares = agnes_->generate_chat(msgs, params);
+        if (!agnes_->is_loaded()) {
+          ares.ok = false;
+          ares.error = "agnes_unloaded_during_request";
+        } else {
+          ares = agnes_->generate_chat(msgs, params);
+        }
       }
       sched_.update_job(rec.id,
                         ares.ok ? JobStatus::Completed : JobStatus::Failed,
@@ -1389,11 +1708,36 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
         return {500, "Internal Server Error", "application/json",
                 "{\"error\":\"" + json::escape(ares.error) + "\"}"};
       }
+      std::string reasoning_text;
+      std::string content_text;
+      {
+        std::string rem = ares.text;
+        content_text.clear();
+        while (!rem.empty()) {
+          const size_t open_p = rem.find("<think>");
+          if (open_p == std::string::npos) {
+            content_text += rem;
+            break;
+          }
+          content_text += rem.substr(0, open_p);
+          const size_t close_p = rem.find("</think>", open_p + 7);
+          if (close_p == std::string::npos) {
+            reasoning_text += rem.substr(open_p + 7);
+            break;
+          }
+          reasoning_text += rem.substr(open_p + 7, close_p - (open_p + 7));
+          rem.erase(0, close_p + 8);
+        }
+      }
       std::ostringstream os;
       os << "{\"id\":\"chatcmpl-agnes-" << rec.id << "\",\"object\":\"chat.completion\","
          << "\"model\":\"agnes-3.1-flash\","
          << "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
-         << json::escape(ares.text) << "\"},\"finish_reason\":\"stop\"}],"
+         << json::escape(content_text) << "\"";
+      if (!reasoning_text.empty()) {
+        os << ",\"reasoning_content\":\"" << json::escape(reasoning_text) << "\"";
+      }
+      os << "},\"finish_reason\":\"stop\"}],"
          << "\"usage\":{\"prompt_tokens\":" << ares.prompt_tokens
          << ",\"completion_tokens\":" << ares.generated_tokens
          << ",\"total_tokens\":" << (ares.prompt_tokens + ares.generated_tokens) << "},"
@@ -1639,6 +1983,17 @@ bool HttpServer::run() {
                       508, "Loop Detected", "application/json", "{\"error\":\"ws_proxy_self_loop\"}");
                   send_all(cs, wire);
                   up_port = -1;
+                }
+                if (up_port > 0 && !probe_tcp_loopback(up_port) &&
+                    !cfg_.omni_bin_path.empty() && !cfg_.omni_model_path.empty()) {
+                  std::string omni_err;
+                  if (!ensure_omni_running(up_port, omni_err)) {
+                    const std::string wire = build_http_response(
+                        503, "Service Unavailable", "application/json",
+                        "{\"error\":\"omni_auto_start_failed\",\"detail\":\"" + json::escape(omni_err) + "\"}");
+                    send_all(cs, wire);
+                    up_port = -1;
+                  }
                 }
                 if (up_port > 0) {
                   proxy_websocket_connection(cs, header_block, up_host, up_port, up_path, actual_port, running_);
