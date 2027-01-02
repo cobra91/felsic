@@ -1046,21 +1046,58 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
 
   const std::string cmpl_id = "chatcmpl-agnes-" + std::to_string(rec.id);
   bool client_aborted = false;
-  params.on_token = [&](const std::string& piece) -> bool {
-    if (!running_.load()) {
-      client_aborted = true;
-      return false;
-    }
+  bool in_think = false;
+  std::string pending_tag;
+  auto emit_delta = [&](const char* field, const std::string& text) -> bool {
+    if (text.empty()) return true;
     std::ostringstream ev;
     ev << "data: {\"id\":\"" << cmpl_id << "\",\"object\":\"chat.completion.chunk\","
        << "\"model\":\"agnes-3.1-flash\","
-       << "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" << json::escape(piece)
+       << "\"choices\":[{\"index\":0,\"delta\":{\"" << field << "\":\"" << json::escape(text)
        << "\"},\"finish_reason\":null}]}\n\n";
     if (!send_all(cs, ev.str())) {
       client_aborted = true;
       return false;
     }
     return true;
+  };
+  auto flush_think_stream = [&](bool eof) -> bool {
+    while (!pending_tag.empty()) {
+      const std::string& tag = in_think ? "</think>" : "<think>";
+      const size_t pos = pending_tag.find(tag);
+      if (pos != std::string::npos) {
+        if (!emit_delta(in_think ? "reasoning_content" : "content", pending_tag.substr(0, pos))) return false;
+        pending_tag.erase(0, pos + tag.size());
+        in_think = !in_think;
+        continue;
+      }
+      // Hold back any suffix that could be a partial prefix of <think> / </think>.
+      size_t keep = 0;
+      if (!eof) {
+        const size_t max_k = std::min(pending_tag.size(), tag.size() - 1);
+        for (size_t k = max_k; k > 0; --k) {
+          if (pending_tag.compare(pending_tag.size() - k, k, tag, 0, k) == 0) {
+            keep = k;
+            break;
+          }
+        }
+      }
+      const size_t emit_len = pending_tag.size() - keep;
+      if (emit_len > 0) {
+        if (!emit_delta(in_think ? "reasoning_content" : "content", pending_tag.substr(0, emit_len))) return false;
+        pending_tag.erase(0, emit_len);
+      }
+      break;
+    }
+    return true;
+  };
+  params.on_token = [&](const std::string& piece) -> bool {
+    if (!running_.load()) {
+      client_aborted = true;
+      return false;
+    }
+    pending_tag += piece;
+    return flush_think_stream(false);
   };
 
   omni::Agnes31GenerateResult ares;
@@ -1072,6 +1109,9 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
     } else {
       ares = agnes_->generate_chat(msgs, params);
     }
+  }
+  if (ares.ok && !client_aborted && !pending_tag.empty()) {
+    (void)flush_think_stream(true);
   }
   sched_.update_job(rec.id,
                     (ares.ok && !client_aborted) ? JobStatus::Completed : JobStatus::Failed,
@@ -1668,11 +1708,36 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
         return {500, "Internal Server Error", "application/json",
                 "{\"error\":\"" + json::escape(ares.error) + "\"}"};
       }
+      std::string reasoning_text;
+      std::string content_text;
+      {
+        std::string rem = ares.text;
+        content_text.clear();
+        while (!rem.empty()) {
+          const size_t open_p = rem.find("<think>");
+          if (open_p == std::string::npos) {
+            content_text += rem;
+            break;
+          }
+          content_text += rem.substr(0, open_p);
+          const size_t close_p = rem.find("</think>", open_p + 7);
+          if (close_p == std::string::npos) {
+            reasoning_text += rem.substr(open_p + 7);
+            break;
+          }
+          reasoning_text += rem.substr(open_p + 7, close_p - (open_p + 7));
+          rem.erase(0, close_p + 8);
+        }
+      }
       std::ostringstream os;
       os << "{\"id\":\"chatcmpl-agnes-" << rec.id << "\",\"object\":\"chat.completion\","
          << "\"model\":\"agnes-3.1-flash\","
          << "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
-         << json::escape(ares.text) << "\"},\"finish_reason\":\"stop\"}],"
+         << json::escape(content_text) << "\"";
+      if (!reasoning_text.empty()) {
+        os << ",\"reasoning_content\":\"" << json::escape(reasoning_text) << "\"";
+      }
+      os << "},\"finish_reason\":\"stop\"}],"
          << "\"usage\":{\"prompt_tokens\":" << ares.prompt_tokens
          << ",\"completion_tokens\":" << ares.generated_tokens
          << ",\"total_tokens\":" << (ares.prompt_tokens + ares.generated_tokens) << "},"

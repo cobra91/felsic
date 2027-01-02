@@ -1889,11 +1889,7 @@ function renderInlineMarkdown(text) {
 
 function renderMarkdownToHtml(rawText, depth = 0) {
   const MAX_QUOTE_DEPTH = 8;
-  let cleaned = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  if (depth === 0) {
-    cleaned = cleaned.replace(/^\s*<think>[\s\S]*?(?:<\/think>\s*|$)/, '');
-  }
-  const lines = cleaned.split('\n');
+  const lines = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const total = lines.length;
   const blocks = [];
   let i = 0;
@@ -3692,6 +3688,26 @@ async function runChatTurn(session, turnEl, text) {
             serverTps = j.timings.predicted_per_second;
           }
           const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
+          if (delta && typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            if (!tFirst) tFirst = performance.now();
+            chunkCount += 1;
+            record.reasoning = (record.reasoning || '') + delta.reasoning_content;
+            let box = b.previousElementSibling;
+            if (!box || !box.classList.contains('think-box')) {
+              box = document.createElement('details');
+              box.className = 'think-box';
+              const sum = document.createElement('summary');
+              sum.textContent = i18n('reasoning_label');
+              const bodyDiv = document.createElement('div');
+              bodyDiv.className = 'think-body';
+              box.appendChild(sum);
+              box.appendChild(bodyDiv);
+              if (b.parentNode) b.parentNode.insertBefore(box, b);
+            }
+            const bodyDiv = box.querySelector('.think-body');
+            if (bodyDiv) bodyDiv.textContent += delta.reasoning_content;
+            if (box.open && streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+          }
           if (delta && typeof delta.content === 'string' && delta.content) {
             if (!tFirst) tFirst = performance.now();
             chunkCount += 1;
@@ -3710,6 +3726,8 @@ async function runChatTurn(session, turnEl, text) {
       }
       if (buf.trim()) processSseLine(buf);
       if (streamErr && !fullReply) {
+        const orphan = b.previousElementSibling;
+        if (orphan && orphan.classList.contains('think-box')) orphan.remove();
         cancelBotBubbleRender(b);
         delete b.dataset.rawText;
         record.error = streamErr;

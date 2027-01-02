@@ -28,6 +28,7 @@ window.FELSIC_LOCALES.es = {
     st_ready: 'Listo',
     st_on_demand: 'Bajo demanda',
     unload_btn: 'Descargar',
+    reasoning_label: 'Razonamiento',
     st_setup: 'Configuración necesaria',
     st_setup_hint: 'Abrir Modelos para instalar o configurar',
     setup_image_msg: 'Aún no hay ningún modelo de imagen listo. Instala uno en Modelos para empezar.',

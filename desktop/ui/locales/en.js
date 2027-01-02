@@ -28,6 +28,7 @@ window.FELSIC_LOCALES.en = {
     st_ready: 'Ready',
     st_on_demand: 'On demand',
     unload_btn: 'Unload',
+    reasoning_label: 'Reasoning',
     st_setup: 'Setup needed',
     st_setup_hint: 'Open Models to install or configure',
     setup_image_msg: 'No image model is ready yet. Install one from Models to start creating.',

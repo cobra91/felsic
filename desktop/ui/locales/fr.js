@@ -28,6 +28,7 @@ window.FELSIC_LOCALES.fr = {
     st_ready: 'Prêt',
     st_on_demand: 'À la demande',
     unload_btn: 'Décharger',
+    reasoning_label: 'Réflexion',
     st_setup: 'Configuration requise',
     st_setup_hint: 'Ouvrir Modèles pour installer ou configurer',
     setup_image_msg: 'Aucun modèle d’image n’est encore prêt. Installez-en un dans Modèles pour commencer.',
