@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE in the repository root.
 
 #include "felsic/omni/agnes31_runner.hpp"
+#include "felsic/omni/mmproj_vision.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -15,13 +16,15 @@
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
-                 "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--attn-budget N] [--cache-gb G] "
+                 "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--attn-budget N] "
+                 "[--mmproj path] [--cache-gb G] "
                  "[--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
     return 1;
   }
   std::string shard1 = argv[1];
   std::string shard2;
   std::string dflash2_path;
+  std::string mmproj_path;
   uint32_t df2_drafts = 0;
   std::string prompt = "Who are you? Reply in one short sentence.";
   uint32_t max_tokens = 48;
@@ -53,6 +56,7 @@ int main(int argc, char** argv) {
     else if (a == "--split-layer" && i + 1 < argc) split_layer = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     else if (a == "--mtp") enable_mtp = true;
     else if (a == "--dflash2" && i + 1 < argc) dflash2_path = argv[++i];
+    else if (a == "--mmproj" && i + 1 < argc) mmproj_path = argv[++i];
     else if (a == "--df2-drafts" && i + 1 < argc) df2_drafts = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
   }
 
@@ -74,6 +78,23 @@ int main(int argc, char** argv) {
             << "  kv=" << felsic::omni::agnes31_kv_type_name(runner.kv_type())
             << "  expert_cache_cap=" << (runner.expert_cache_bytes() / (1024.0 * 1024.0 * 1024.0)) << " GiB"
             << "  vocab=" << runner.tokenizer().vocab_size() << "\n";
+
+  felsic::omni::MmprojVisionEncoder vision;
+  if (!mmproj_path.empty()) {
+    std::string verr;
+    if (!vision.load(mmproj_path, verr)) {
+      std::cerr << "[FAIL] mmproj load: " << verr << "\n";
+      return 1;
+    }
+    const auto& vc = vision.config();
+    std::cout << "[OK] Loaded mmproj vision encoder (" << vc.projector_type
+              << ", " << vc.num_layers << "L, embed=" << vc.embed_dim
+              << ", proj=" << vc.projection_dim << ", patch=" << vc.patch_size
+              << ", merge=" << vc.spatial_merge_size
+              << ", tensors=" << vision.tensor_count()
+              << ", size=" << std::fixed << std::setprecision(1)
+              << (vision.file_size_bytes() / (1024.0 * 1024.0)) << " MiB)\n";
+  }
 
   felsic::omni::Agnes31GenerateParams params;
   params.max_new_tokens = max_tokens;
