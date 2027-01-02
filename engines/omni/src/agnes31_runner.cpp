@@ -582,17 +582,11 @@ struct Agnes31Runner::Impl {
           }
         }
 
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_norm_streams_f32(d_v_H + t * 8192u, ly.hc_attn_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
-        }
+        launch_hc_norm_streams_batch_f32(d_v_H, ly.hc_attn_norm, d_v_N, m, 4u, 2048u, Agnes31Config::kRmsEps, st);
         q8_gemm(ly.hc_attn_down_inject, d_v_N, d_v_down_out);
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, d_v_inject + t * 4u, 256u, 4u, st);
-        }
+        launch_hc_low_and_inject_batch_f32(d_v_down_out, d_v_low, d_v_inject, m, 256u, 4u, st);
         q8_gemm(ly.hc_attn_up, d_v_low, d_v_up_out);
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
-        }
+        launch_hc_mix_batch_f32(d_v_up_out, d_v_N, d_v_x, m, 4u, 2048u, st);
         if (dflash2.is_loaded() && d_v_taps != nullptr) {
           const auto& tl = dflash2.config().target_layers;
           for (size_t ti = 0; ti < tl.size(); ++ti) {
@@ -608,7 +602,11 @@ struct Agnes31Runner::Impl {
 
         if (ly.linear) {
           q8_gemm(ly.attn_qkv_gate, d_v_x, d_v_qkv_gate);
-          q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
+          if (ly.attn_qkv_gate.type == 8u && ly.ssm_beta_alpha.type == 8u) {
+            launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(ly.ssm_beta_alpha.d_ptr), d_v_q8, d_v_beta_alpha, 64u, 2048u, m, st);
+          } else {
+            q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
+          }
           cudaMemcpyAsync(gdn_qkv_bak[l], d_v_qkv_gate, static_cast<size_t>(m) * 12288u * sizeof(float), cudaMemcpyDeviceToDevice, st);
           cudaMemcpyAsync(gdn_beta_bak[l], d_v_beta_alpha, static_cast<size_t>(m) * 64u * sizeof(float), cudaMemcpyDeviceToDevice, st);
           for (uint32_t t = 0; t < m; ++t) {
@@ -640,18 +638,11 @@ struct Agnes31Runner::Impl {
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
 
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_inject_add_and_norm_f32(d_v_H + t * 8192u, d_v_inject + t * 4u, d_v_y + t * 2048u, nullptr, nullptr,
-                                            ly.hc_ffn_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
-        }
+        launch_hc_inject_add_and_norm_batch_f32(d_v_H, d_v_inject, d_v_y, ly.hc_ffn_norm, d_v_N, m, 4u, 2048u, Agnes31Config::kRmsEps, st);
         q8_gemm(ly.hc_ffn_down_inject, d_v_N, d_v_down_out);
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, d_v_inject + t * 4u, 256u, 4u, st);
-        }
+        launch_hc_low_and_inject_batch_f32(d_v_down_out, d_v_low, d_v_inject, m, 256u, 4u, st);
         q8_gemm(ly.hc_ffn_up, d_v_low, d_v_up_out);
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
-        }
+        launch_hc_mix_batch_f32(d_v_up_out, d_v_N, d_v_x, m, 4u, 2048u, st);
 
         q8_gemm(ly.shexp_gate, d_v_x, d_v_ffn_gate);
         if (ly.shexp_gate.type == 8u && ly.shexp_up.type == 8u) {
@@ -664,11 +655,18 @@ struct Agnes31Runner::Impl {
         launch_swiglu_f32(d_v_ffn_gate, d_v_ffn_up, d_v_ffn_act, static_cast<uint64_t>(m) * 512u, st);
         q8_gemm(ly.shexp_down, d_v_ffn_act, d_v_y);
 
-        for (uint32_t t = 0; t < m; ++t) {
-          const float* xt = d_v_x + t * 2048u;
-          dispatch_gemv(ly.router.type, ly.router.d_ptr, xt, d_v_router_logits + t * 256u, 256u, 2048u, st);
-          dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr, xt, d_v_shexp_gate + t, 1u, 2048u, st);
-          launch_sigmoid_scalar_f32(d_v_shexp_gate + t, st);
+        if (ly.router.type == 0u && ly.shexp_gate_inp.type == 0u) {
+          launch_qwen4_router_shexp_gate_batch_f32(
+              reinterpret_cast<const float*>(ly.router.d_ptr),
+              reinterpret_cast<const float*>(ly.shexp_gate_inp.d_ptr),
+              d_v_x, d_v_router_logits, d_v_shexp_gate, m, 256u, 2048u, st);
+        } else {
+          for (uint32_t t = 0; t < m; ++t) {
+            const float* xt = d_v_x + t * 2048u;
+            dispatch_gemv(ly.router.type, ly.router.d_ptr, xt, d_v_router_logits + t * 256u, 256u, 2048u, st);
+            dispatch_gemv(ly.shexp_gate_inp.type, ly.shexp_gate_inp.d_ptr, xt, d_v_shexp_gate + t, 1u, 2048u, st);
+            launch_sigmoid_scalar_f32(d_v_shexp_gate + t, st);
+          }
         }
         launch_moe_topk_softmax_f32(d_v_router_logits, m, 256u, 8u, d_v_topk_idx, d_v_topk_w, st);
         if (d_v_topk_log) {
@@ -695,24 +693,14 @@ struct Agnes31Runner::Impl {
         launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(
             ly.down_exps.type, d_v_moe_ptrs[2],
             d_v_topk_w, m, 8u, d_v_ffn_act_all, d_v_moe_sum, 2048u, 512u, st);
-        for (uint32_t t = 0; t < m; ++t) {
-          launch_hc_inject_add_f32(d_v_H + t * 8192u, d_v_inject + t * 4u,
-                                   d_v_moe_sum + t * 2048u, d_v_y + t * 2048u, d_v_shexp_gate + t,
-                                   4u, 2048u, st);
-        }
+        launch_hc_inject_add_batch_f32(d_v_H, d_v_inject, d_v_moe_sum, d_v_y, d_v_shexp_gate, m, 4u, 2048u, st);
       }
 
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_norm_streams_f32(d_v_H + t * 8192u, output_hc_norm, d_v_N + t * 8192u, 4u, 2048u, Agnes31Config::kRmsEps, st);
-      }
+      launch_hc_norm_streams_batch_f32(d_v_H, output_hc_norm, d_v_N, m, 4u, 2048u, Agnes31Config::kRmsEps, st);
       q8_gemm(output_hc_down, d_v_N, d_v_down_out);
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_low_and_inject_f32(d_v_down_out + t * 260u, d_v_low + t * 256u, nullptr, 256u, 4u, st);
-      }
+      launch_hc_low_and_inject_batch_f32(d_v_down_out, d_v_low, nullptr, m, 256u, 4u, st);
       q8_gemm(output_hc_up, d_v_low, d_v_up_out);
-      for (uint32_t t = 0; t < m; ++t) {
-        launch_hc_mix_f32(d_v_up_out + t * 8192u, d_v_N + t * 8192u, d_v_x + t * 2048u, 4u, 2048u, st);
-      }
+      launch_hc_mix_batch_f32(d_v_up_out, d_v_N, d_v_x, m, 4u, 2048u, st);
       launch_quantize_f32_to_q8_1(d_v_x, d_v_q8, m, 2048u, st);
       launch_mmvq_q6_k_q8_1(reinterpret_cast<const BlockQ6K*>(output_weight.d_ptr), d_v_q8, d_v_logits,
                              Agnes31Config::kVocabSize, 2048u, m, st);

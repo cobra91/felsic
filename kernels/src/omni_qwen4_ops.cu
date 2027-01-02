@@ -863,4 +863,215 @@ int launch_sigmoid_scalar_f32(float* d_x, void* stream) noexcept {
   return static_cast<int>(cudaGetLastError());
 }
 
+__global__ void hc_norm_streams_batch_kernel(const float* __restrict__ H,
+                                             const float* __restrict__ w,
+                                             float* __restrict__ N,
+                                             uint32_t streams,
+                                             uint32_t dim,
+                                             float eps) {
+  __shared__ float smem[33];
+  const uint32_t s = blockIdx.x;
+  const uint32_t t = blockIdx.y;
+  const size_t w_base = static_cast<size_t>(s) * dim;
+  const size_t base = static_cast<size_t>(t) * streams * dim + w_base;
+  float ss = 0.0f;
+  for (uint32_t d = threadIdx.x; d < dim; d += blockDim.x) {
+    const float v = H[base + d];
+    ss += v * v;
+  }
+  const float inv = rsqrtf(block_sum(ss, smem) / static_cast<float>(dim) + eps);
+  for (uint32_t d = threadIdx.x; d < dim; d += blockDim.x) {
+    N[base + d] = H[base + d] * inv * w[w_base + d];
+  }
+}
+
+__global__ void hc_low_and_inject_batch_kernel(const float* __restrict__ down_out,
+                                               float* __restrict__ low,
+                                               float* __restrict__ inject,
+                                               uint32_t rank,
+                                               uint32_t streams) {
+  const uint32_t t = blockIdx.y;
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  const uint32_t down_stride = rank + streams;
+  if (i < rank) {
+    low[static_cast<size_t>(t) * rank + i] = silu_f(down_out[static_cast<size_t>(t) * down_stride + i] * 0.25f);
+  } else if (inject != nullptr && i < down_stride) {
+    inject[static_cast<size_t>(t) * streams + (i - rank)] =
+        2.0f * sigmoid_f(down_out[static_cast<size_t>(t) * down_stride + i] * 0.25f);
+  }
+}
+
+__global__ void hc_mix_batch_kernel(const float* __restrict__ up_out,
+                                    const float* __restrict__ N,
+                                    float* __restrict__ x,
+                                    uint32_t streams,
+                                    uint32_t dim) {
+  const uint32_t t = blockIdx.y;
+  const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
+  if (d >= dim) return;
+  const size_t t_base = static_cast<size_t>(t) * streams * dim;
+  float acc = 0.0f;
+  for (uint32_t s = 0; s < streams; ++s) {
+    const size_t idx = t_base + static_cast<size_t>(s) * dim + d;
+    acc = fmaf(sigmoid_f(up_out[idx]), N[idx], acc);
+  }
+  x[static_cast<size_t>(t) * dim + d] = acc / static_cast<float>(streams);
+}
+
+__global__ void hc_inject_add_batch_kernel(float* __restrict__ H,
+                                           const float* __restrict__ inject,
+                                           const float* __restrict__ y,
+                                           const float* __restrict__ y2,
+                                           const float* __restrict__ y2_gate,
+                                           uint32_t streams,
+                                           uint32_t dim) {
+  const uint32_t t = blockIdx.y;
+  const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
+  if (d >= dim) return;
+  float val = y[static_cast<size_t>(t) * dim + d];
+  if (y2 != nullptr) {
+    const float g = (y2_gate != nullptr) ? y2_gate[t] : 1.0f;
+    val += g * y2[static_cast<size_t>(t) * dim + d];
+  }
+  const size_t h_base = static_cast<size_t>(t) * streams * dim;
+  const float* inj = inject + static_cast<size_t>(t) * streams;
+  for (uint32_t s = 0; s < streams; ++s) {
+    H[h_base + static_cast<size_t>(s) * dim + d] += inj[s] * val;
+  }
+}
+
+__global__ void hc_inject_add_and_norm_batch_kernel(float* __restrict__ H,
+                                                    const float* __restrict__ inject,
+                                                    const float* __restrict__ y,
+                                                    const float* __restrict__ norm_w,
+                                                    float* __restrict__ N,
+                                                    uint32_t streams,
+                                                    uint32_t dim,
+                                                    float eps) {
+  __shared__ float smem[33];
+  const uint32_t s = blockIdx.x;
+  const uint32_t t = blockIdx.y;
+  const size_t w_base = static_cast<size_t>(s) * dim;
+  const size_t h_base = static_cast<size_t>(t) * streams * dim + w_base;
+  const size_t y_base = static_cast<size_t>(t) * dim;
+  const float inj = inject[static_cast<size_t>(t) * streams + s];
+  float ss = 0.0f;
+  for (uint32_t d = threadIdx.x; d < dim; d += blockDim.x) {
+    const float v = H[h_base + d] + inj * y[y_base + d];
+    H[h_base + d] = v;
+    ss += v * v;
+  }
+  const float inv = rsqrtf(block_sum(ss, smem) / static_cast<float>(dim) + eps);
+  for (uint32_t d = threadIdx.x; d < dim; d += blockDim.x) {
+    N[h_base + d] = H[h_base + d] * inv * norm_w[w_base + d];
+  }
+}
+
+int launch_hc_norm_streams_batch_f32(const float* d_H, const float* d_w, float* d_N,
+                                     uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                                     float eps, void* stream) noexcept {
+  if (!d_H || !d_w || !d_N || m_tokens == 0 || streams == 0 || dim == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  hc_norm_streams_batch_kernel<<<dim3(streams, m_tokens), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_H, d_w, d_N, streams, dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_hc_low_and_inject_batch_f32(const float* d_down_out, float* d_low, float* d_inject,
+                                       uint32_t m_tokens, uint32_t rank, uint32_t streams,
+                                       void* stream) noexcept {
+  if (!d_down_out || !d_low || m_tokens == 0 || rank == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t n = rank + streams;
+  hc_low_and_inject_batch_kernel<<<dim3((n + 255u) / 256u, m_tokens), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_down_out, d_low, d_inject, rank, streams);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_hc_mix_batch_f32(const float* d_up_out, const float* d_N, float* d_x,
+                            uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                            void* stream) noexcept {
+  if (!d_up_out || !d_N || !d_x || m_tokens == 0 || streams == 0 || dim == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  hc_mix_batch_kernel<<<dim3((dim + 255u) / 256u, m_tokens), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_up_out, d_N, d_x, streams, dim);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_hc_inject_add_batch_f32(float* d_H, const float* d_inject,
+                                   const float* d_y, const float* d_y2, const float* d_y2_gate,
+                                   uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                                   void* stream) noexcept {
+  if (!d_H || !d_inject || !d_y || m_tokens == 0 || streams == 0 || dim == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  hc_inject_add_batch_kernel<<<dim3((dim + 255u) / 256u, m_tokens), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_H, d_inject, d_y, d_y2, d_y2_gate, streams, dim);
+  return static_cast<int>(cudaGetLastError());
+}
+
+int launch_hc_inject_add_and_norm_batch_f32(float* d_H, const float* d_inject,
+                                            const float* d_y, const float* d_norm_w, float* d_N,
+                                            uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                                            float eps, void* stream) noexcept {
+  if (!d_H || !d_inject || !d_y || !d_norm_w || !d_N || m_tokens == 0 || streams == 0 || dim == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  hc_inject_add_and_norm_batch_kernel<<<dim3(streams, m_tokens), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_H, d_inject, d_y, d_norm_w, d_N, streams, dim, eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
+__global__ void qwen4_router_shexp_gate_batch_kernel(const float* __restrict__ router,
+                                                     const float* __restrict__ shexp_inp,
+                                                     const float* __restrict__ x,
+                                                     float* __restrict__ router_logits,
+                                                     float* __restrict__ shexp_gate_out,
+                                                     uint32_t num_experts,
+                                                     uint32_t hidden) {
+  const uint32_t t = blockIdx.y;
+  const uint32_t row = blockIdx.x * 8u + (threadIdx.x >> 5);
+  const uint32_t lane = threadIdx.x & 31u;
+  if (row > num_experts) return;
+  const float* xt = x + static_cast<size_t>(t) * hidden;
+  const float* wt = (row < num_experts)
+      ? (router + static_cast<size_t>(row) * hidden)
+      : shexp_inp;
+  float acc = 0.0f;
+  for (uint32_t i = lane; i < hidden; i += 32u) {
+    acc = fmaf(wt[i], xt[i], acc);
+  }
+  acc = warp_sum(acc);
+  if (lane == 0u) {
+    if (row < num_experts) {
+      router_logits[static_cast<size_t>(t) * num_experts + row] = acc;
+    } else {
+      shexp_gate_out[t] = sigmoid_f(acc);
+    }
+  }
+}
+
+int launch_qwen4_router_shexp_gate_batch_f32(const float* d_router_f32,
+                                             const float* d_shexp_gate_inp_f32,
+                                             const float* d_x,
+                                             float* d_router_logits,
+                                             float* d_shexp_gate_out,
+                                             uint32_t m_tokens,
+                                             uint32_t num_experts,
+                                             uint32_t hidden,
+                                             void* stream) noexcept {
+  if (!d_router_f32 || !d_shexp_gate_inp_f32 || !d_x || !d_router_logits || !d_shexp_gate_out ||
+      m_tokens == 0 || num_experts == 0 || hidden == 0) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t total_rows = num_experts + 1u;
+  const dim3 grid((total_rows + 7u) / 8u, m_tokens);
+  qwen4_router_shexp_gate_batch_kernel<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      d_router_f32, d_shexp_gate_inp_f32, d_x, d_router_logits, d_shexp_gate_out, num_experts, hidden);
+  return static_cast<int>(cudaGetLastError());
+}
+
 } // namespace felsic::kernels
