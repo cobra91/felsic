@@ -1229,6 +1229,132 @@ int launch_gdn_qwen4_step_f32(const float* d_qkv_gate,
   return static_cast<int>(cudaGetLastError());
 }
 
+// Chunked parallel GDN prefill:
+//   Step A: conv1d + SiLU for all M tokens in ONE launch (32 blocks x 256 threads).
+//   Step B: recurrence for all M tokens in ONE launch (32 blocks x 128 threads, 1 block per value head).
+__global__ void gdn_conv1d_silu_chunk_kernel(const float* __restrict__ qkv_gate,
+                                             const float* __restrict__ conv_w,
+                                             float* __restrict__ conv_state,
+                                             float* __restrict__ qkv_out,
+                                             uint32_t m_tokens,
+                                             uint32_t conv_dim) {
+  const uint32_t c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= conv_dim) return;
+  float h0 = conv_state[0u * conv_dim + c];
+  float h1 = conv_state[1u * conv_dim + c];
+  float h2 = conv_state[2u * conv_dim + c];
+  float h3 = conv_state[3u * conv_dim + c];
+  const float* w = conv_w + static_cast<size_t>(c) * 4u;
+  const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+  for (uint32_t t = 0u; t < m_tokens; ++t) {
+    h0 = h1;
+    h1 = h2;
+    h2 = h3;
+    h3 = qkv_gate[static_cast<size_t>(t) * 12288u + c];
+    const float v = w0 * h0 + w1 * h1 + w2 * h2 + w3 * h3;
+    qkv_out[static_cast<size_t>(t) * conv_dim + c] = silu_f(v);
+  }
+  conv_state[0u * conv_dim + c] = h0;
+  conv_state[1u * conv_dim + c] = h1;
+  conv_state[2u * conv_dim + c] = h2;
+  conv_state[3u * conv_dim + c] = h3;
+}
+
+__global__ void gdn_qwen4_recurrence_chunk_kernel(const float* __restrict__ qkv_m,
+                                                  const float* __restrict__ qkv_gate_m,
+                                                  const float* __restrict__ beta_alpha_m,
+                                                  const float* __restrict__ ssm_a,
+                                                  const float* __restrict__ ssm_dt,
+                                                  const float* __restrict__ ssm_norm,
+                                                  float* __restrict__ state,
+                                                  float* __restrict__ out_m,
+                                                  uint32_t m_tokens,
+                                                  float rms_eps) {
+  constexpr uint32_t kDim = 128u;
+  constexpr float kQScale = 0.08838834764831845f; // 1 / sqrt(128)
+  __shared__ float smem[33];
+  __shared__ float s_q[kDim];
+  __shared__ float s_k[kDim];
+  __shared__ float s_v[kDim];
+  __shared__ float s_o[kDim];
+
+  const uint32_t vh = blockIdx.x;
+  const uint32_t kh = vh & 15u;
+  const uint32_t tid = threadIdx.x;
+  const float a_val = ssm_a[vh];
+  const float dt_val = ssm_dt[vh];
+  const float nw = ssm_norm[tid];
+  float* st_vh = state + static_cast<size_t>(vh) * kDim * kDim;
+
+  for (uint32_t t = 0u; t < m_tokens; ++t) {
+    const float* qkv = qkv_m + static_cast<size_t>(t) * 8192u;
+    const float* ba = beta_alpha_m + static_cast<size_t>(t) * 64u;
+    const float q_raw = qkv[kh * kDim + tid];
+    const float k_raw = qkv[2048u + kh * kDim + tid];
+    const float q_inv = rsqrtf(block_sum(q_raw * q_raw, smem) + 1e-6f);
+    const float k_inv = rsqrtf(block_sum(k_raw * k_raw, smem) + 1e-6f);
+    s_q[tid] = (q_raw * q_inv) * kQScale;
+    s_k[tid] = k_raw * k_inv;
+    s_v[tid] = qkv[4096u + vh * kDim + tid];
+    __syncthreads();
+
+    const float beta = sigmoid_f(ba[vh]);
+    const float alpha_in = ba[32u + vh] + dt_val;
+    const float sp = (alpha_in > 20.0f) ? alpha_in : log1pf(__expf(alpha_in));
+    const float g = __expf(a_val * sp);
+
+    const uint32_t row = tid;
+    float* row_p = st_vh + static_cast<size_t>(row) * kDim;
+    float sk = 0.0f;
+    for (uint32_t c = 0u; c < kDim; ++c) {
+      const float sv = row_p[c] * g;
+      row_p[c] = sv;
+      sk = fmaf(sv, s_k[c], sk);
+    }
+    const float delta = (s_v[row] - sk) * beta;
+    float o = 0.0f;
+    for (uint32_t c = 0u; c < kDim; ++c) {
+      const float sv = fmaf(delta, s_k[c], row_p[c]);
+      row_p[c] = sv;
+      o = fmaf(sv, s_q[c], o);
+    }
+    s_o[row] = o;
+    __syncthreads();
+
+    const float o_inv = rsqrtf(block_sum(o * o, smem) / static_cast<float>(kDim) + rms_eps);
+    const float z = qkv_gate_m[static_cast<size_t>(t) * 12288u + 8192u + vh * kDim + tid];
+    out_m[static_cast<size_t>(t) * 4096u + vh * kDim + tid] = (s_o[tid] * o_inv * nw) * sigmoid_f(z);
+    __syncthreads();
+  }
+}
+
+int launch_gdn_qwen4_prefill_chunked_f32(const float* d_qkv_gate,
+                                         const float* d_beta_alpha,
+                                         const float* d_conv_w,
+                                         const float* d_ssm_a,
+                                         const float* d_ssm_dt,
+                                         const float* d_ssm_norm,
+                                         float* d_conv_state,
+                                         float* d_state,
+                                         float* d_qkv_scratch_m,
+                                         float* d_out,
+                                         uint32_t m_tokens,
+                                         float rms_eps,
+                                         void* stream) noexcept {
+  if (!d_qkv_gate || !d_beta_alpha || !d_conv_w || !d_ssm_a || !d_ssm_dt ||
+      !d_ssm_norm || !d_conv_state || !d_state || !d_qkv_scratch_m || !d_out ||
+      m_tokens == 0u) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  cudaStream_t s = static_cast<cudaStream_t>(stream);
+  gdn_conv1d_silu_chunk_kernel<<<32, 256, 0, s>>>(
+      d_qkv_gate, d_conv_w, d_conv_state, d_qkv_scratch_m, m_tokens, 8192u);
+  gdn_qwen4_recurrence_chunk_kernel<<<32, 128, 0, s>>>(
+      d_qkv_scratch_m, d_qkv_gate, d_beta_alpha, d_ssm_a, d_ssm_dt, d_ssm_norm,
+      d_state, d_out, m_tokens, rms_eps);
+  return static_cast<int>(cudaGetLastError());
+}
+
 int launch_qwen4_attn_step_f32(const float* d_q_gate,
                                const float* d_k,
                                const float* d_v,

@@ -111,6 +111,22 @@ int launch_gdn_qwen4_step_f32(const float* d_qkv_gate,
                               float rms_eps = 1e-6f,
                               void* stream = nullptr) noexcept;
 
+// Chunked parallel GDN prefill (1 launch conv1d+SiLU for all M tokens + 1 persistent recurrence launch
+// keeping the [128x128] state hot in GPU L2/SMEM with zero per-token launch overhead).
+int launch_gdn_qwen4_prefill_chunked_f32(const float* d_qkv_gate,
+                                         const float* d_beta_alpha,
+                                         const float* d_conv_w,
+                                         const float* d_ssm_a,
+                                         const float* d_ssm_dt,
+                                         const float* d_ssm_norm,
+                                         float* d_conv_state,
+                                         float* d_state,
+                                         float* d_qkv_scratch_m,
+                                         float* d_out,
+                                         uint32_t m_tokens,
+                                         float rms_eps = 1e-6f,
+                                         void* stream = nullptr) noexcept;
+
 // Exact single-token Qwen4 / Agnes 3.1 Flash Full Attention (GQA 16:2, head_dim=256, NEOX partial RoPE 64/256).
 //   q_gate [8192]: per head h (0..15): q[h*512 .. h*512+255], gate[h*512+256 .. h*512+511]
 //   k [512], v [512]: 2 KV heads x 256

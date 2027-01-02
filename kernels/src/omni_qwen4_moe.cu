@@ -1481,6 +1481,76 @@ int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
   return static_cast<int>(cudaGetLastError());
 }
 
+__global__ void qwen4_moe_count_kernel(const int32_t* __restrict__ topk_idx,
+                                       uint32_t total_picks,
+                                       uint32_t num_experts,
+                                       uint32_t* __restrict__ counts) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= total_picks) return;
+  const int32_t eid = topk_idx[i];
+  if (eid >= 0 && static_cast<uint32_t>(eid) < num_experts) {
+    atomicAdd(&counts[eid], 1u);
+  }
+}
+
+__global__ void qwen4_moe_prefix_sum_kernel(const uint32_t* __restrict__ counts,
+                                            uint32_t num_experts,
+                                            uint32_t* __restrict__ offsets,
+                                            uint32_t* __restrict__ cursors) {
+  if (blockIdx.x != 0u || threadIdx.x != 0u) return;
+  uint32_t acc = 0u;
+  for (uint32_t e = 0u; e < num_experts; ++e) {
+    offsets[e] = acc;
+    cursors[e] = acc;
+    acc += counts[e];
+  }
+  offsets[num_experts] = acc;
+}
+
+__global__ void qwen4_moe_scatter_kernel(const int32_t* __restrict__ topk_idx,
+                                         const float* __restrict__ topk_w,
+                                         uint32_t total_picks,
+                                         uint32_t num_experts,
+                                         uint32_t top_k,
+                                         uint32_t* __restrict__ cursors,
+                                         uint32_t* __restrict__ out_tokens,
+                                         float* __restrict__ out_weights) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= total_picks) return;
+  const int32_t eid = topk_idx[i];
+  if (eid >= 0 && static_cast<uint32_t>(eid) < num_experts) {
+    const uint32_t dst = atomicAdd(&cursors[eid], 1u);
+    out_tokens[dst] = i / top_k;
+    out_weights[dst] = topk_w[i];
+  }
+}
+
+int launch_qwen4_moe_block_list_build(const int32_t* d_topk_idx,
+                                      const float* d_topk_w,
+                                      uint32_t num_experts,
+                                      uint32_t m_tokens,
+                                      uint32_t top_k,
+                                      uint32_t* d_counts,
+                                      uint32_t* d_offsets,
+                                      uint32_t* d_cursors,
+                                      uint32_t* d_tokens,
+                                      float* d_weights,
+                                      void* stream) noexcept {
+  if (!d_topk_idx || !d_topk_w || !d_counts || !d_offsets || !d_cursors ||
+      !d_tokens || !d_weights || num_experts == 0u || m_tokens == 0u || top_k == 0u) {
+    return static_cast<int>(cudaErrorInvalidValue);
+  }
+  const uint32_t total_picks = m_tokens * top_k;
+  cudaStream_t cs = static_cast<cudaStream_t>(stream);
+  cudaMemsetAsync(d_counts, 0, static_cast<size_t>(num_experts) * sizeof(uint32_t), cs);
+  const uint32_t blocks = (total_picks + 255u) / 256u;
+  qwen4_moe_count_kernel<<<blocks, 256u, 0, cs>>>(d_topk_idx, total_picks, num_experts, d_counts);
+  qwen4_moe_prefix_sum_kernel<<<1u, 1u, 0, cs>>>(d_counts, num_experts, d_offsets, d_cursors);
+  qwen4_moe_scatter_kernel<<<blocks, 256u, 0, cs>>>(
+      d_topk_idx, d_topk_w, total_picks, num_experts, top_k, d_cursors, d_tokens, d_weights);
+  return static_cast<int>(cudaGetLastError());
+}
+
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               const float* d_x,
                               float* d_y,

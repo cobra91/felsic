@@ -101,6 +101,22 @@ int launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(uint32_t down_type,
                                                          uint32_t inter,
                                                          void* stream = nullptr) noexcept;
 
+// Builds a CSR expert block list on GPU for up to 512+ tokens:
+//   d_offsets[0..num_experts]: start/end index per expert
+//   d_tokens[0..m_tokens*top_k-1]: token index for each grouped entry
+//   d_weights[0..m_tokens*top_k-1]: routing weight for each grouped entry
+int launch_qwen4_moe_block_list_build(const int32_t* d_topk_idx,
+                                      const float* d_topk_w,
+                                      uint32_t num_experts,
+                                      uint32_t m_tokens,
+                                      uint32_t top_k,
+                                      uint32_t* d_counts,
+                                      uint32_t* d_offsets,
+                                      uint32_t* d_cursors,
+                                      uint32_t* d_tokens,
+                                      float* d_weights,
+                                      void* stream = nullptr) noexcept;
+
 // Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               const float* d_x,
