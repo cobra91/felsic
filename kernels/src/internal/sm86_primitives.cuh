@@ -386,7 +386,7 @@ __device__ __forceinline__ void prefetch_l2(const void* ptr) {
 __device__ __forceinline__ void cp_async16(void* smem_dst, const void* gmem_src) {
 #if __CUDA_ARCH__ >= 800
   const uint32_t dst = smem_u32_addr(smem_dst);
-  asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(dst), "l"(gmem_src));
+  asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(dst), "l"(gmem_src) : "memory");
 #else
   *reinterpret_cast<uint4*>(smem_dst) = *reinterpret_cast<const uint4*>(gmem_src);
 #endif
@@ -397,7 +397,7 @@ __device__ __forceinline__ void cp_async16z(void* smem_dst, const void* gmem_src
   const uint32_t dst = smem_u32_addr(smem_dst);
   const int src_bytes = pred ? 16 : 0;
   asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
-               :: "r"(dst), "l"(gmem_src), "r"(src_bytes));
+               :: "r"(dst), "l"(gmem_src), "r"(src_bytes) : "memory");
 #else
   if (pred) *reinterpret_cast<uint4*>(smem_dst) = *reinterpret_cast<const uint4*>(gmem_src);
   else *reinterpret_cast<uint4*>(smem_dst) = make_uint4(0u, 0u, 0u, 0u);
@@ -409,7 +409,7 @@ __device__ __forceinline__ void cp_async4z(void* smem_dst, const void* gmem_src,
   const uint32_t dst = smem_u32_addr(smem_dst);
   const int src_bytes = pred ? 4 : 0;
   asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;\n"
-               :: "r"(dst), "l"(gmem_src), "r"(src_bytes));
+               :: "r"(dst), "l"(gmem_src), "r"(src_bytes) : "memory");
 #else
   if (pred) *reinterpret_cast<uint32_t*>(smem_dst) = *reinterpret_cast<const uint32_t*>(gmem_src);
   else *reinterpret_cast<uint32_t*>(smem_dst) = 0u;
@@ -418,14 +418,14 @@ __device__ __forceinline__ void cp_async4z(void* smem_dst, const void* gmem_src,
 
 __device__ __forceinline__ void cp_async_commit() {
 #if __CUDA_ARCH__ >= 800
-  asm volatile("cp.async.commit_group;\n" ::);
+  asm volatile("cp.async.commit_group;\n" ::: "memory");
 #endif
 }
 
 template <int N>
 __device__ __forceinline__ void cp_async_wait() {
 #if __CUDA_ARCH__ >= 800
-  asm volatile("cp.async.wait_group %0;\n" :: "n"(N));
+  asm volatile("cp.async.wait_group %0;\n" :: "n"(N) : "memory");
 #endif
 }
 
@@ -488,25 +488,25 @@ __device__ __forceinline__ void mma_tf32_m16n8k8(
 __device__ __forceinline__ void ldmatrix_x4(uint32_t r[4], const void* smem_ptr) {
   const uint32_t addr = smem_u32_addr(smem_ptr);
   asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
-               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(addr));
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(addr) : "memory");
 }
 
 __device__ __forceinline__ void ldmatrix_x4_trans(uint32_t r[4], const void* smem_ptr) {
   const uint32_t addr = smem_u32_addr(smem_ptr);
   asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
-               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(addr));
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(addr) : "memory");
 }
 
 __device__ __forceinline__ void ldmatrix_x2(uint32_t r[2], const void* smem_ptr) {
   const uint32_t addr = smem_u32_addr(smem_ptr);
   asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];\n"
-               : "=r"(r[0]), "=r"(r[1]) : "r"(addr));
+               : "=r"(r[0]), "=r"(r[1]) : "r"(addr) : "memory");
 }
 
 __device__ __forceinline__ void ldmatrix_x2_trans(uint32_t r[2], const void* smem_ptr) {
   const uint32_t addr = smem_u32_addr(smem_ptr);
   asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0, %1}, [%2];\n"
-               : "=r"(r[0]), "=r"(r[1]) : "r"(addr));
+               : "=r"(r[0]), "=r"(r[1]) : "r"(addr) : "memory");
 }
 
 #endif  // __CUDA_ARCH__ >= 800
