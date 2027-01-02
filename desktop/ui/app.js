@@ -343,6 +343,15 @@ function applyLanguage(lang) {
     sel.value = currentLang;
     sel.setAttribute('aria-label', i18n('lang_label'));
   }
+  const langSeg = document.getElementById('langSeg');
+  if (langSeg) {
+    langSeg.setAttribute('aria-label', i18n('lang_label'));
+    langSeg.querySelectorAll('.lang-seg-btn').forEach(btn => {
+      const act = btn.dataset.lang === currentLang;
+      btn.classList.toggle('active', act);
+      btn.setAttribute('aria-pressed', act ? 'true' : 'false');
+    });
+  }
   setTxt('newSessionBtn', 'new_creation');
   if (typeof activeView !== 'undefined' && activeView === 'models') setTxt('topTitle', 'models');
   else if (typeof activeView !== 'undefined' && activeView === 'tasks') setTxt('topTitle', 'tasks');
@@ -468,7 +477,10 @@ function applyLanguage(lang) {
   setTxt('addEpBtn', 'lan_add_btn');
   setTxt('probeAllEpBtn', 'lan_probe_all');
   const sendBtn = document.getElementById('sendBtn');
-  if (sendBtn) sendBtn.title = i18n('send_title');
+  if (sendBtn) {
+    sendBtn.title = i18n('send_title');
+    sendBtn.setAttribute('aria-label', i18n('send_title'));
+  }
   const ps = document.getElementById('presetSelect');
   if (ps && ps.options.length === 5) {
     ps.options[0].textContent = i18n('preset_fast');
@@ -2552,25 +2564,32 @@ function positionCvPopover() {
   const tRect = trigger.getBoundingClientRect();
   const aRect = anchor.getBoundingClientRect();
   const topbar = document.querySelector('header.topbar');
-  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 48) + 8;
+  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 54) + 8;
   const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement.clientHeight || 820;
 
-  const popW = Math.min(310, Math.max(240, vw - 24));
+  const popW = Math.min(390, Math.max(260, vw - 24));
   const rightPx = Math.max(12, Math.min(vw - popW - 12, Math.round(vw - aRect.right)));
   drawer.style.width = popW + 'px';
   drawer.style.right = rightPx + 'px';
   drawer.style.left = 'auto';
 
-  const availAbove = Math.floor(tRect.top - 8 - topLimit);
-  if (availAbove >= 180) {
+  const availAbove = Math.floor(tRect.top - 10 - topLimit);
+  const availBelow = Math.floor(vh - tRect.bottom - 12);
+  if (availAbove >= 280 || (availAbove >= 200 && availAbove >= availBelow)) {
+    const bottomPx = Math.max(12, Math.round(vh - tRect.top + 10));
     drawer.style.top = 'auto';
-    drawer.style.bottom = Math.max(12, Math.round(vh - tRect.top + 8)) + 'px';
-    drawer.style.maxHeight = Math.min(420, availAbove) + 'px';
+    drawer.style.bottom = bottomPx + 'px';
+    drawer.style.maxHeight = Math.min(540, Math.max(140, Math.floor(vh - bottomPx - topLimit))) + 'px';
+  } else if (availBelow >= 220) {
+    const topPx = Math.max(Math.round(topLimit), Math.round(tRect.bottom + 10));
+    drawer.style.bottom = 'auto';
+    drawer.style.top = topPx + 'px';
+    drawer.style.maxHeight = Math.min(540, Math.max(140, Math.floor(vh - topPx - 12))) + 'px';
   } else {
     drawer.style.bottom = 'auto';
     drawer.style.top = Math.round(topLimit) + 'px';
-    drawer.style.maxHeight = Math.min(420, Math.max(160, Math.floor(vh - topLimit - 16))) + 'px';
+    drawer.style.maxHeight = Math.min(540, Math.max(180, Math.floor(vh - topLimit - 16))) + 'px';
   }
 }
 
@@ -2608,34 +2627,47 @@ function positionQuickPicker() {
   if (!trigger) return;
   const tRect = trigger.getBoundingClientRect();
   const topbar = document.querySelector('header.topbar');
-  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 48) + 8;
+  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 54) + 8;
   const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement.clientHeight || 820;
-  const popW = Math.min(286, Math.max(220, vw - 24));
+  const popW = Math.min(356, Math.max(240, vw - 24));
   const leftPx = Math.max(12, Math.min(vw - popW - 12, Math.round(tRect.right - popW)));
   pop.style.width = popW + 'px';
   pop.style.left = leftPx + 'px';
   pop.style.right = 'auto';
-  const availAbove = Math.floor(tRect.top - 8 - topLimit);
-  if (availAbove >= 140) {
+  const availAbove = Math.floor(tRect.top - 10 - topLimit);
+  const availBelow = Math.floor(vh - tRect.bottom - 12);
+  if (availAbove >= 280 || (availAbove >= 200 && availAbove >= availBelow)) {
+    const bottomPx = Math.max(12, Math.round(vh - tRect.top + 10));
     pop.style.top = 'auto';
-    pop.style.bottom = Math.max(12, Math.round(vh - tRect.top + 8)) + 'px';
-    pop.style.maxHeight = Math.min(320, availAbove) + 'px';
+    pop.style.bottom = bottomPx + 'px';
+    pop.style.maxHeight = Math.min(460, Math.max(140, Math.floor(vh - bottomPx - topLimit))) + 'px';
+  } else if (availBelow >= 220) {
+    const topPx = Math.max(Math.round(topLimit), Math.round(tRect.bottom + 10));
+    pop.style.bottom = 'auto';
+    pop.style.top = topPx + 'px';
+    pop.style.maxHeight = Math.min(460, Math.max(140, Math.floor(vh - topPx - 12))) + 'px';
   } else {
     pop.style.bottom = 'auto';
     pop.style.top = Math.round(topLimit) + 'px';
-    pop.style.maxHeight = Math.min(320, Math.max(140, Math.floor(vh - topLimit - 16))) + 'px';
+    pop.style.maxHeight = Math.min(460, Math.max(180, Math.floor(vh - topLimit - 16))) + 'px';
   }
 }
 
 function renderQuickPicker(restoreFocusKey = '') {
   const body = document.getElementById('cvQuickBody');
+  const footWrap = document.getElementById('cvQuickFoot');
   const titleEl = document.getElementById('cvQuickTitle');
+  const pop = document.getElementById('cvQuickPop');
   if (!body || !cvQuickMode) return;
-  const activeKey = restoreFocusKey || (document.activeElement && body.contains(document.activeElement)
+  const activeKey = restoreFocusKey || (document.activeElement && pop && pop.contains(document.activeElement)
     ? (document.activeElement.dataset.focusKey || '')
     : '');
   body.innerHTML = '';
+  if (footWrap) {
+    footWrap.innerHTML = '';
+    footWrap.classList.add('hidden');
+  }
 
   const devs = Array.isArray(chatVoice.mediaDevices) ? chatVoice.mediaDevices : [];
 
@@ -2694,7 +2726,9 @@ function renderQuickPicker(restoreFocusKey = '') {
         star.type = 'button';
         star.className = 'cv-star-btn' + (isDef ? ' is-def' : '');
         star.dataset.focusKey = 'star:' + id;
-        star.textContent = isDef ? '\u2605' : '\u2606';
+        star.innerHTML = isDef
+          ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>'
+          : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>';
         star.setAttribute('aria-pressed', isDef ? 'true' : 'false');
         star.title = i18n('voice_cam_set_default') + ': ' + label;
         star.setAttribute('aria-label', i18n('voice_cam_set_default') + ': ' + label);
@@ -2820,12 +2854,14 @@ function renderQuickPicker(restoreFocusKey = '') {
     });
   });
 
+  const footTarget = footWrap || body;
+  if (footWrap) footWrap.classList.remove('hidden');
   if (chatVoice.quickStatusMsg) {
     const stEl = document.createElement('div');
     stEl.className = 'cv-quick-status' + (chatVoice.quickStatusErr ? ' err' : '');
     stEl.setAttribute('role', 'status');
     stEl.textContent = chatVoice.quickStatusMsg;
-    body.appendChild(stEl);
+    footTarget.appendChild(stEl);
   }
 
   const foot = document.createElement('div');
@@ -2840,10 +2876,10 @@ function renderQuickPicker(restoreFocusKey = '') {
     testCvHeadset();
   });
   foot.appendChild(testBtn);
-  body.appendChild(foot);
+  footTarget.appendChild(foot);
 
-  if (activeKey) {
-    const el = Array.from(body.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
+  if (activeKey && pop) {
+    const el = Array.from(pop.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
     if (el) el.focus();
   }
 }
@@ -4698,7 +4734,7 @@ async function startWebcam() {
       if (stream) try { stream.getTracks().forEach(t => t.stop()); } catch (err) {}
       return;
     }
-    const msg = 'Webcam error: ' + e.message;
+    const msg = i18n('voice_err_cam') + ' ' + (e && e.message ? e.message : String(e));
     stopWebcam(false);
     if (cvPopoverOpen) showCvPopStatus(msg, true);
     else showCvNotice(msg);
@@ -5160,7 +5196,7 @@ function bindMicTrackEnded(stream, gen) {
     const now = Date.now();
     chatVoice.micAutoSwapTimes = (chatVoice.micAutoSwapTimes || []).filter(t => now - t < 5000);
     if (chatVoice.micAutoSwapTimes.length >= 3) {
-      showCvNotice(i18n('voice_err_mic_switch'));
+      showCvNotice(i18n('voice_err_mic_switch') + ' ' + i18n('voice_err_mic_unstable'));
       return;
     }
     chatVoice.micAutoSwapTimes.push(now);
@@ -5658,10 +5694,10 @@ function buildOverlayStatePayload(forcePreview = false) {
 }
 
 function calcOverlayWindowSize(st) {
-  if (st.collapsed) return { w: 264, h: 52 };
-  if (st.previewOpen) return { w: 640, h: st.caption ? 260 : 224 };
-  if (st.caption) return { w: 640, h: 96 };
-  return { w: 640, h: 54 };
+  if (st.collapsed) return { w: 280, h: 64 };
+  if (st.previewOpen) return { w: 740, h: st.caption ? 308 : 258 };
+  if (st.caption) return { w: 740, h: 112 };
+  return { w: 740, h: 66 };
 }
 
 function renderOverlayDom(st, doc = document) {
@@ -5726,7 +5762,6 @@ function renderOverlayDom(st, doc = document) {
 
   const colBtn = doc.getElementById('ovCollapseBtn');
   if (colBtn) {
-    colBtn.textContent = st.collapsed ? '\u25BE' : '\u25B4';
     colBtn.setAttribute('aria-expanded', st.collapsed ? 'false' : 'true');
     const cLbl = i18n(st.collapsed ? 'voice_overlay_expand' : 'voice_overlay_collapse');
     colBtn.title = cLbl;
@@ -6467,13 +6502,26 @@ function bindEvents() {
   on('cvStopCamBtn', 'click', stopAllActiveVideoSources);
   on('cvCfgBtn', 'click', toggleChatVoiceCfg);
   on('cvAdvDetails', 'toggle', () => { if (cvPopoverOpen) positionCvPopover(); });
+  let lastCompactVp = window.innerWidth <= 900;
   window.addEventListener('resize', () => {
+    const isCompact = window.innerWidth <= 900;
+    if (isCompact !== lastCompactVp) {
+      lastCompactVp = isCompact;
+      const sb = document.getElementById('sidebar');
+      const ob = document.getElementById('openSbBtn');
+      if (sb) {
+        sb.classList.toggle('collapsed', isCompact);
+        if (ob) ob.style.display = isCompact ? 'inline-flex' : 'none';
+      }
+    }
     if (cvPopoverOpen) positionCvPopover();
     if (cvQuickMode) positionQuickPicker();
     clampOverlayPosition();
   });
-  document.addEventListener('keydown', e => {
+  window.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      const authOv = document.getElementById('authOverlay');
+      if (authOv && !authOv.classList.contains('hidden')) return;
       if (cvQuickMode) {
         e.preventDefault();
         setQuickPicker('', true);
@@ -6482,7 +6530,7 @@ function bindEvents() {
         setCvPopoverOpen(false, true);
       }
     }
-  });
+  }, true);
   document.addEventListener('click', e => {
     const t = e.target;
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
@@ -6626,6 +6674,9 @@ function bindEvents() {
   }
   on('sendBtn', 'click', submitPrompt);
   on('langSelect', 'change', e => applyLanguage(e.target.value));
+  document.querySelectorAll('#langSeg .lang-seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => applyLanguage(btn.dataset.lang));
+  });
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
     btn.addEventListener('click', () => showView(btn.dataset.view));
   });
@@ -6682,7 +6733,7 @@ function bindEvents() {
       markCopied();
     }
   });
-  if (window.innerWidth <= 768) {
+  if (window.innerWidth <= 900) {
     const sb = document.getElementById('sidebar');
     const ob = document.getElementById('openSbBtn');
     if (sb && !sb.classList.contains('collapsed')) {
@@ -6691,7 +6742,7 @@ function bindEvents() {
     }
   }
   document.addEventListener('click', (e) => {
-    if (window.innerWidth > 768) return;
+    if (window.innerWidth > 900) return;
     const sb = document.getElementById('sidebar');
     if (!sb || sb.classList.contains('collapsed')) return;
     const ob = document.getElementById('openSbBtn');

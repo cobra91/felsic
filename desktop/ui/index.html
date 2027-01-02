@@ -17,7 +17,9 @@
       <img src="felsic-logo.png" alt="Felsic" data-logo="1" />
       <strong>Felsic</strong>
     </a>
-    <button class="icon-btn" id="closeSbBtn" title="Toggle sidebar">&#9776;</button>
+    <button class="icon-btn" id="closeSbBtn" title="Toggle sidebar" aria-label="Toggle sidebar">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+    </button>
   </div>
 
   <button class="new-btn" id="newSessionBtn">+ New creation</button>
@@ -47,12 +49,19 @@
   <div class="shell">
     <header class="topbar">
       <div class="tb-left">
-        <button class="icon-btn" id="openSbBtn" style="display:none">&#9776;</button>
+        <button class="icon-btn" id="openSbBtn" style="display:none" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+        </button>
         <span class="tb-title" id="topTitle">New creation</span>
       </div>
       <div class="tb-right">
         <button class="pill cross expert-only" id="gpuModePill" title="Parallel: 1 GPU chats, 1 GPU creates images. Combined: 2 GPUs together for 1 large model.">Parallel</button>
-        <select id="langSelect" class="chip" aria-label="Language" style="padding:4px 8px;font-size:12px">
+        <div class="lang-seg" id="langSeg" role="group" aria-label="Language">
+          <button type="button" class="lang-seg-btn" data-lang="en" title="English" aria-label="English">EN</button>
+          <button type="button" class="lang-seg-btn" data-lang="fr" title="Français" aria-label="Français">FR</button>
+          <button type="button" class="lang-seg-btn" data-lang="es" title="Español" aria-label="Español">ES</button>
+        </div>
+        <select id="langSelect" class="sr-only" aria-hidden="true" tabindex="-1">
           <option value="en">EN</option>
           <option value="fr">FR</option>
           <option value="es">ES</option>
@@ -79,7 +88,9 @@
             <div class="cv-popover hidden" id="cvDrawer" role="dialog" aria-label="Audio &amp; Camera">
               <div class="cv-pop-head">
                 <span id="cvPopTitle">Audio &amp; Camera</span>
-                <button type="button" class="cv-icon-btn sm" id="cvPopCloseBtn" title="Close" aria-label="Close">&times;</button>
+                <button type="button" class="cv-icon-btn sm" id="cvPopCloseBtn" title="Close" aria-label="Close">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
               </div>
               <div class="cv-pop-body">
                 <div class="cv-field">
@@ -102,7 +113,7 @@
                 </div>
                 <div class="cv-pop-status hidden" id="cvPopStatus" role="status" aria-live="polite"></div>
                 <details class="cv-adv" id="cvAdvDetails">
-                  <summary id="cvAdvSummary">Advanced</summary>
+                  <summary><span id="cvAdvSummary">Advanced</span><svg class="cv-adv-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></summary>
                   <div class="cv-adv-stack">
                     <div class="cv-field">
                       <label for="cvEngineSel" id="cvEngineLbl">Duplex Engine</label>
@@ -137,18 +148,23 @@
             <div class="cv-quick-pop hidden" id="cvQuickPop" role="dialog" aria-label="Device selector">
               <div class="cv-pop-head">
                 <span id="cvQuickTitle">Camera</span>
-                <button type="button" class="cv-icon-btn sm" id="cvQuickCloseBtn" title="Close" aria-label="Close">&times;</button>
+                <button type="button" class="cv-icon-btn sm" id="cvQuickCloseBtn" title="Close" aria-label="Close">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
               </div>
               <div class="cv-quick-body" id="cvQuickBody"></div>
+              <div class="cv-quick-foot-wrap hidden" id="cvQuickFoot"></div>
             </div>
 
             <!-- 2. Transient Inline Notice -->
             <div class="cv-notice hidden" id="cvNotice" role="alert">
               <span id="cvNoticeText"></span>
-              <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">&times;</button>
+              <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
             </div>
 
-            <!-- 3. Teams-like Floating Live Call Bar (Voice-only default; mounted 8px above .composer when Live is active) -->
+            <!-- 3. Teams-like Floating Live Call Bar (Voice-only default; mounted 10px above .composer when Live is active) -->
             <div class="live-capsule hidden" id="chatVoiceBar" role="region" aria-label="Live Duplex controls">
               <div class="lc-left">
                 <span class="lc-dot" id="cvLiveDot" aria-hidden="true"></span>
@@ -158,30 +174,35 @@
               <div class="lc-right">
                 <div class="cv-split" id="cvMicSplit">
                   <button type="button" class="cv-split-main" id="cvMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
-                    <svg class="ico-mic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
-                    <svg class="ico-mic-off hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                    <svg class="ico-mic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                    <svg class="ico-mic-off hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
                   </button>
-                  <button type="button" class="cv-split-caret" id="cvMicMenuBtn" aria-expanded="false" title="Choose microphone &amp; headset" aria-label="Choose microphone &amp; headset">&#9662;</button>
+                  <button type="button" class="cv-split-caret" id="cvMicMenuBtn" aria-expanded="false" title="Choose microphone &amp; headset" aria-label="Choose microphone &amp; headset">
+                    <svg class="chev-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
                 </div>
                 <div class="cv-split" id="cvCamSplit">
                   <button type="button" class="cv-split-main" id="cvCamBtn" aria-pressed="false" title="Turn camera on" aria-label="Turn camera on">
-                    <svg class="ico-cam hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
-                    <svg class="ico-cam-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l7-4.34v11l-3.4-2.11"></path></svg>
+                    <svg class="ico-cam hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                    <svg class="ico-cam-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l7-4.34v11l-3.4-2.11"></path></svg>
                   </button>
-                  <button type="button" class="cv-split-caret" id="cvCamMenuBtn" aria-expanded="false" title="Choose camera &amp; default" aria-label="Choose camera &amp; default">&#9662;</button>
+                  <button type="button" class="cv-split-caret" id="cvCamMenuBtn" aria-expanded="false" title="Choose camera &amp; default" aria-label="Choose camera &amp; default">
+                    <svg class="chev-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
                 </div>
                 <button type="button" class="cv-icon-btn" id="cvScreenBtn" aria-pressed="false" title="Share screen" aria-label="Share screen">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line><polyline points="9 10 12 7 15 10"></polyline><line x1="12" y1="7" x2="12" y2="14"></line></svg>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line><polyline points="9 10 12 7 15 10"></polyline><line x1="12" y1="7" x2="12" y2="14"></line></svg>
                 </button>
                 <button type="button" class="cv-btn interrupt idle" id="cvInterruptBtn" title="Interrupt model immediately (or just speak)">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"></path><path d="M14 10V4a2 2 0 0 0-4 0v6"></path><path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-2.5-4.3a2 2 0 0 1 3.4-2L8 15"></path></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"></path><path d="M14 10V4a2 2 0 0 0-4 0v6"></path><path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-2.5-4.3a2 2 0 0 1 3.4-2L8 15"></path></svg>
                   <span id="cvInterruptTxt">Interrupt</span>
                 </button>
                 <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Duplex settings" aria-label="Duplex settings">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
                 </button>
+                <span class="lc-divider" aria-hidden="true"></span>
                 <button type="button" class="cv-btn stop" id="cvStartBtn" title="End live call">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)"></path></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)"></path></svg>
                   <span id="cvStartTxt">End</span>
                 </button>
               </div>
@@ -221,7 +242,9 @@
                     <video id="cvVideoPreview" class="cv-video" autoplay muted playsinline></video>
                     <canvas id="cvCanvas" class="hidden"></canvas>
                     <span class="cv-cam-pill" id="cvCamPill"><i class="cv-cam-dot"></i><span id="cvCamStatus">CAM</span></span>
-                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop video source" aria-label="Stop video source">&times;</button>
+                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop video source" aria-label="Stop video source">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
                   </div>
                   <button type="button" class="cv-snap-btn" id="cvSnapBtn">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
@@ -256,18 +279,22 @@
                 <div class="composer-actions">
                   <div class="live-split" id="liveSplitBtn">
                     <button type="button" class="live-main" id="liveLaunchBtn" title="Start Live Voice Duplex (Voice only by default; add screen or camera anytime)">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
                       <span id="liveLaunchTxt">Live</span>
                     </button>
-                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, camera and duplex settings" aria-label="Audio, camera and duplex settings">&#9662;</button>
+                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, camera and duplex settings" aria-label="Audio, camera and duplex settings">
+                      <svg class="chev-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"></line><circle cx="9" cy="7" r="2"></circle><line x1="4" y1="17" x2="20" y2="17"></line><circle cx="15" cy="17" r="2"></circle></svg>
+                    </button>
                   </div>
-                  <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
+                  <button class="send-btn" id="sendBtn" title="Send" aria-label="Send">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
+                  </button>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="hint-line" id="hintLine">100% local on your GPU &middot; Toggle <strong>Expert mode</strong> in the sidebar for VRAM &amp; Dual-GPU controls.</div>
+          <div class="hint-line" id="hintLine">100% local on this computer &middot; Toggle <strong>Expert mode</strong> in the sidebar for advanced controls.</div>
         </div>
       </div>
     </div>
@@ -398,7 +425,9 @@
         <span id="ovEndTxt">End</span>
       </button>
     </div>
-    <button type="button" class="so-icon-btn sm" id="ovCollapseBtn" aria-expanded="true" title="Collapse overlay bar" aria-label="Collapse overlay bar">&#9652;</button>
+    <button type="button" class="so-icon-btn sm" id="ovCollapseBtn" aria-expanded="true" title="Collapse overlay bar" aria-label="Collapse overlay bar">
+      <svg class="so-collapse-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    </button>
   </div>
   <div class="so-caption hidden" id="ovCaption" role="status" aria-live="polite">
     <span class="so-caption-txt" id="ovCaptionTxt"></span>
@@ -406,7 +435,9 @@
   <div class="so-preview hidden" id="ovPreviewWrap">
     <div class="so-preview-head">
       <span id="ovPreviewTitle">Model sees</span>
-      <button type="button" class="cv-icon-btn sm" id="ovPreviewCloseBtn" title="Hide" aria-label="Hide">&times;</button>
+      <button type="button" class="cv-icon-btn sm" id="ovPreviewCloseBtn" title="Hide" aria-label="Hide">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+      </button>
     </div>
     <img id="ovPreviewImg" class="so-preview-img" alt="Live view sent to model" />
   </div>

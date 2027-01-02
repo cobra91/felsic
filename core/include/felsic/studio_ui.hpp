@@ -54,36 +54,37 @@ inline const std::string kStudioHtml =
   body:not(.expert) .expert-only { display: none !important; }
 
   aside.sidebar {
-    width: 248px;
-    min-width: 248px;
+    width: 260px;
+    min-width: 260px;
     background: var(--sidebar);
     border-right: 1px solid #1a1e25;
     display: flex;
     flex-direction: column;
-    padding: 12px 10px;
+    padding: 14px 12px;
     transition: margin-left .2s ease;
   }
-  aside.sidebar.collapsed { margin-left: -248px; }
+  aside.sidebar.collapsed { margin-left: -260px; }
   .sb-top {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 4px 6px 12px;
+    padding: 4px 6px 14px;
   }
-  .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; color: inherit; cursor: pointer; }
-  .brand img { width: 22px; height: 22px; border-radius: 5px; }
-  .brand strong { font-size: 15px; font-weight: 600; letter-spacing: -0.2px; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; cursor: pointer; }
+  .brand img { width: 24px; height: 24px; border-radius: 6px; }
+  .brand strong { font-size: 15.5px; font-weight: 600; letter-spacing: -0.2px; }
   .icon-btn {
-    width: 28px; height: 28px; border-radius: 7px; border: none;
+    width: 34px; height: 34px; border-radius: 9px; border: 1px solid transparent;
     background: transparent; color: var(--muted); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; font-size: 14px;
+    transition: background .15s, color .15s, border-color .15s;
   }
-  .icon-btn:hover { background: var(--surface); color: var(--text); }
+  .icon-btn:hover { background: var(--surface); color: var(--text); border-color: var(--border); }
 
   .new-btn {
     width: 100%; display: flex; align-items: center; gap: 9px;
-    padding: 9px 12px; border-radius: 10px;
+    padding: 10px 14px; border-radius: 11px;
     border: 1px solid var(--border); background: var(--surface);
     color: var(--text); font-size: 13px; font-weight: 500; cursor: pointer;
-    margin-bottom: 14px;
+    margin-bottom: 16px; transition: background .15s, border-color .15s;
   }
   .new-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
 
@@ -160,23 +161,39 @@ inline const std::string kStudioHtml =
 
   /* Main Area */
   .main-wrap {
-    flex: 1; display: flex; flex-direction: column; padding: 8px 8px 8px 0; min-width: 0;
+    flex: 1; display: flex; flex-direction: column; padding: 10px 10px 10px 0; min-width: 0;
   }
   .shell {
     flex: 1; display: flex; flex-direction: column;
-    background: var(--canvas); border: 1px solid #1f242c; border-radius: 14px;
+    background: var(--canvas); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 16px;
     overflow: hidden; min-height: 0;
   }
   header.topbar {
-    height: 48px; min-height: 48px; display: flex; align-items: center;
-    justify-content: space-between; padding: 0 16px; border-bottom: 1px solid #1b2028;
-    gap: 12px;
+    height: 54px; min-height: 54px; display: flex; align-items: center;
+    justify-content: space-between; padding: 0 20px; border-bottom: 1px solid #1b2028;
+    gap: 14px;
   }
   .tb-left, .tb-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .tb-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tb-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lang-seg {
+    display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+    border-radius: 10px; background: #141820; border: 1px solid var(--border); flex-shrink: 0;
+  }
+  .lang-seg-btn {
+    height: 28px; min-width: 32px; padding: 0 9px; border-radius: 7px; border: none;
+    background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
+    letter-spacing: 0.25px; cursor: pointer; transition: background .14s, color .14s;
+  }
+  .lang-seg-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+  .lang-seg-btn.active { background: #232a37; color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); }
+  .lang-seg-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 10px; border-radius: 99px; font-size: 12px;
+    padding: 6px 12px; border-radius: 99px; font-size: 12px;
     border: 1px solid var(--border); background: var(--surface); color: var(--muted);
     cursor: pointer; flex-shrink: 0;
   }
@@ -185,22 +202,17 @@ inline const std::string kStudioHtml =
   .pill.split { color: var(--amber); border-color: #5b4319; }
 
   .view { flex: 1; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
-  @media (max-width: 768px) {
-    .sidebar {
+  @media (max-width: 900px) {
+    .main-wrap { padding: 0; }
+    .shell { border-radius: 0; border: none; }
+    aside.sidebar {
       position: fixed;
       inset: 0 auto 0 0;
-      z-index: 60;
-      box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+      z-index: 70;
+      box-shadow: 0 0 48px rgba(0, 0, 0, 0.68);
     }
-    .topbar { padding: 0 12px; }
-    .center-stage { padding: 14px 12px 16px; }
-    .hero h1 { font-size: 24px; }
-    .composer { border-radius: 14px; }
-    .composer-bot { flex-wrap: wrap; }
-    .mode-pills { flex-wrap: wrap; }
-    .page { padding: 18px 14px 28px; }
-    .card-grid { grid-template-columns: 1fr; }
-    .media-card { max-width: 100%; }
+    aside.sidebar.collapsed { box-shadow: none; }
+    header.topbar { padding: 0 14px; }
   }
 
   .auth-overlay {
@@ -216,14 +228,15 @@ inline const std::string kStudioHtml =
   }
   .auth-card {
     width: 100%;
-    max-width: 380px;
+    max-width: 400px;
     background: var(--surface);
-    border: 1px solid var(--border-strong);
-    border-radius: 14px;
-    padding: 22px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 18px;
+    padding: 28px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.56);
   }
   .auth-card h3 { margin: 0; font-size: 16px; }
   .auth-card p { margin: 0; font-size: 13px; color: var(--muted); }
@@ -255,9 +268,10 @@ inline const std::string kStudioHtml =
     padding: 24px 20px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px;
     scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
   }
-  .stream::-webkit-scrollbar, .cv-popover::-webkit-scrollbar { width: 6px; }
-  .stream::-webkit-scrollbar-track, .cv-popover::-webkit-scrollbar-track { background: transparent; }
-  .stream::-webkit-scrollbar-thumb, .cv-popover::-webkit-scrollbar-thumb { background: #2f3744; border-radius: 99px; }
+  .stream::-webkit-scrollbar, .cv-popover::-webkit-scrollbar, .cv-pop-body::-webkit-scrollbar, .cv-quick-body::-webkit-scrollbar { width: 6px; }
+  .stream::-webkit-scrollbar-track, .cv-popover::-webkit-scrollbar-track, .cv-pop-body::-webkit-scrollbar-track, .cv-quick-body::-webkit-scrollbar-track { background: transparent; }
+  .stream::-webkit-scrollbar-thumb, .cv-popover::-webkit-scrollbar-thumb, .cv-pop-body::-webkit-scrollbar-thumb, .cv-quick-body::-webkit-scrollbar-thumb { background: #2f3744; border-radius: 99px; }
+  .stream::-webkit-scrollbar-button, .cv-pop-body::-webkit-scrollbar-button, .cv-quick-body::-webkit-scrollbar-button { display: none; height: 0; width: 0; }
   .turn { display: flex; flex-direction: column; gap: 8px; }
   .bubble-user {
     align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 14px;
@@ -265,7 +279,8 @@ inline const std::string kStudioHtml =
   }
   .bubble-bot {
     align-self: flex-start; max-width: 88%; font-size: 14px; line-height: 1.6;
-    color: var(--text); white-space: pre-wrap;
+    color: var(--text); white-space)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(: pre-wrap;
   }
   .bubble-err {
     align-self: flex-start; max-width: 88%; padding: 10px 13px; border-radius: 10px;
@@ -294,40 +309,44 @@ inline const std::string kStudioHtml =
     background: #1f242d; overflow: hidden;
   }
   .media-progress-fill {
-    height: 100%; width:)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( 6%; border-radius: 999px;
+    height: 100%; width: 6%; border-radius: 999px;
     background: linear-gradient(90deg, var(--amber), var(--cyan));
     transition: width 0.35s ease;
   }
 
-  .composer-outer { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 16px; position: relative; overflow: visible; flex-shrink: 0; }
-  .center-stage.has-messages .composer-outer { max-width: 780px; padding: 8px 20px 16px; }
+  .composer-outer { width: 100%; max-width: 740px; margin: 0 auto; padding: 0 20px; position: relative; overflow: visible; flex-shrink: 0; }
+  .center-stage.has-messages .composer-outer { max-width: 820px; padding: 10px 24px 18px; }
   .composer-anchor { position: relative; overflow: visible; }
   .composer {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-    overflow: hidden; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+    background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 18px;
+    overflow: hidden; box-shadow: 0 16px 42px rgba(0, 0, 0, 0.34);
+    transition: border-color .18s ease, box-shadow .18s ease;
+  }
+  .composer:focus-within {
+    border-color: rgba(56, 189, 248, 0.32);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(56, 189, 248, 0.14);
   }
   .composer-top {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 9px 14px; border-bottom: 1px solid #202630; gap: 10px;
+    padding: 13px 18px; border-bottom: 1px solid #202630; gap: 12px;
   }
-  .model-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .model-info { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
   .model-meta { min-width: 0; }
   .model-badge {
-    width: 30px; height: 30px; border-radius: 8px;
+    width: 34px; height: 34px; border-radius: 10px;
     background: #10141a; border: 1px solid var(--border);
     display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;
   }
-  .model-title { font-size: 13px; font-weight: 600; }
+  .model-title { font-size: 13.5px; font-weight: 600; }
   .seg-switch {
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 2px;
-    border-radius: 9px;
+    padding: 3px;
+    border-radius: 10px;
     background: #0d1016;
     border: 1px solid var(--border);
-    margin-bottom: 2px;
+    margin-bottom: 3px;
   }
   .seg-btn {
     border: none;
@@ -335,7 +354,7 @@ inline const std::string kStudioHtml =
     color: var(--muted);
     font-size: 12px;
     font-weight: 600;
-    padding: 4px 10px;
+    padding: 5px 11px;
     border-radius: 7px;
     cursor: pointer;
     transition: background-color 0.12s ease, color 0.12s ease;
@@ -347,29 +366,30 @@ inline const std::string kStudioHtml =
     box-shadow: inset 0 0 0 1px #5b4319;
   }
   .seg-btn:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }
-  .model-sub { font-size: 11px; color: var(--muted); }
+  .model-sub { font-size: 11.5px; color: var(--muted); }
   .top-actions { display: flex; align-items: center; gap: 8px; }
   .gear-btn {
-    width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent;
-    background: transparent; color: var(--muted); cursor: pointer; font-size: 14px;
+    width: 34px; height: 34px; border-radius: 9px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 15px;
+    display: inline-flex; align-items: center; justify-content: center;
   }
   .gear-btn:hover, .gear-btn.open { background: var(--surface-hover); color: var(--text); border-color: var(--border); }
   .status-chip {
-    padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    padding: 6px 12px; border-radius: 9px; font-size: 12px; font-weight: 500;
     background: #232934; color: var(--text); border: 1px solid var(--border-strong);
   }
   .status-chip.ready { color: var(--green); border-color: #1f4d3b; background: #12261e; }
   .status-chip.off { color: var(--muted); }
 
   .adv-drawer {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
-    padding: 10px 14px; background: #13171d; border-bottom: 1px solid #202630;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+    padding: 14px 18px; background: #13171d; border-bottom: 1px solid #202630;
   }
   @media (max-width: 640px) { .adv-drawer { grid-template-columns: 1fr 1fr; } }
-  .adv-drawer label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .adv-drawer label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
   .adv-drawer input {
-    width: 100%; background: var(--canvas); color: var(--text);
-    border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font-size: 12px;
+    width: 100%; height: 36px; background: var(--canvas); color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px; padding: 0 10px; font-size: 12.5px;
   }
 
   .composer-body { display: flex; align-items: flex-start; min-width: 0; }
@@ -377,24 +397,22 @@ inline const std::string kStudioHtml =
   .composer textarea {
     width: 100%; border: none; outline: none; resize: none;
     background: transparent; color: var(--text); font-family: inherit;
-    font-size: 14px; line-height: 1.5; padding: 12px 16px 6px; min-height: 58px; max-height: 200px;
+    font-size: 14.5px; line-height: 1.55; padding: 16px 18px 10px; min-height: 64px; max-height: 200px;
   }
   .composer textarea::placeholder { color: var(--subtle); }
   .composer-bot {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 6px 12px 10px; gap: 8px; flex-wrap: nowrap;
+    display: flex; align-items: flex-end; justify-content: space-between;
+    padding: 10px 14px 14px; gap: 10px; flex-wrap: wrap;
   }
-  @media (max-width: 768px) {
-    .composer-bot { flex-wrap: wrap; }
-  }
-  .mode-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; }
-  .composer-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .mode-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1 1 240px; }
+  .composer-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; margin-left: auto; }
   .chip {
-    padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
-    background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px;
+    padding: 0 13px; border-radius: 10px; border: 1px solid var(--border);
+    background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px;
+    transition: background .14s, border-color .14s, color .14s;
   }
-  .chip.icon-chip { width: 32px; padding: 0; }
+  .chip.icon-chip { width: 36px; padding: 0; }
   .chip:hover { color: var(--text); background-color: var(--surface-hover); border-color: var(--border-strong); }
   .chip.img-active { background: #2b2214; color: var(--amber); border-color: #5b4319; }
   .chip.chat-active { background: #142633; color: var(--cyan); border-color: #214a60; }
@@ -403,42 +421,64 @@ inline const std::string kStudioHtml =
     appearance: none;
     -webkit-appearance: none;
     -moz-appearance: none;
-    padding-right: 26px;
-    max-width: 230px;
+    height: 36px;
+    line-height: 34px;
+    padding: 0 32px 0 12px;
+    max-width: min(240px, 100%);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    vertical-align: middle;
     color: var(--text);
-    background-color: #161b22;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+    background-color: #151a22;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
-    background-position: right 8px center;
+    background-position: right 10px center;
   }
+  select::picker-icon { display: none !important; }
+  select::-ms-expand { display: none; }
   select.chip option { background: #14181f; color: var(--text); }
-  .send-btn { flex-shrink: 0;
-    width: 32px; height: 32px; border-radius: 50%; border: none;
-    background: var(--text); color: #0c0e11; font-size: 15px; font-weight: 700;
+  .send-btn {
+    flex-shrink: 0;
+    width: 36px; height: 36px; border-radius: 10px; border: none;
+    background: var(--text); color: #0c0e11;
     cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    transition: opacity .14s, transform .12s;
   }
-  .send-btn:hover { opacity: 0.9; }
-  .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .send-btn:hover { opacity: 0.92; transform: translateY(-1px); }
+  .send-btn:active { transform: translateY(0); }
+  .send-btn:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
 
   .hint-line {
-    text-align: center; margin-top: 10px; font-size: 12px; color: var(--subtle);
+    text-align: center; margin-top: 12px; font-size: 12px; color: var(--subtle);
   }
   .offline-banner {
-    margin: 12px auto 0; max-width: 680px; width: calc(100% - 32px);
-    padding: 10px 14px; border-radius: 10px; font-size: 13px;
+    margin: 14px auto 0; max-width: 740px; width: calc(100% - 32px);
+    padding: 12px 16px; border-radius: 12px; font-size: 13px;
     background: #2b181b; border: 1px solid #59262c; color: #fca5a5; text-align: center;
   }
 
-  .page { max-width: 880px; width: 100%; margin: 0 auto; padding: 28px 24px; }
-  .page h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
-  .page p.desc { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
-  .card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 720px) { .card-grid { grid-template-columns: 1fr; } }
+  .page { max-width: 900px; width: 100%; margin: 0 auto; padding: 32px 28px 40px; }
+  .page h2 { margin: 0 0 8px; font-size: 21px; font-weight: 600; letter-spacing: -0.3px; }
+  .page p.desc { margin: 0 0 22px; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+  .card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 16px; padding: 20px 22px;
+  }
+  @media (max-width: 900px) {
+    .page { padding: 22px 16px 32px; }
+    .card-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 768px) {
+    .center-stage { padding: 16px 14px 20px; }
+    .hero h1 { font-size: 24px; }
+    .stream { padding: 18px 14px 12px; gap: 16px; }
+    .composer-outer { padding: 0 12px; }
+    .center-stage.has-messages .composer-outer { padding: 8px 12px 14px; }
+    .composer { border-radius: 16px; }
+    .composer-bot { flex-wrap: wrap; }
+    .mode-pills { flex-wrap: wrap; }
+    .media-card { max-width: 100%; }
   }
   .card h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
   .vram-bar { height: 6px; background: #262c36; border-radius: 99px; overflow: hidden; margin: 12px 0 8px; }
@@ -501,7 +541,8 @@ inline const std::string kStudioHtml =
   .md-p { margin: 0 0 10px; }
   .md-h1, .md-h2, .md-h3, .md-h4 {
     margin: 14px 0 8px;
-    font-weight: 600;
+    font-)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(weight: 600;
     color: #f4f7fb;
     letter-spacing: -0.2px;
     line-height: 1.3;
@@ -589,8 +630,7 @@ inline const std::string kStudioHtml =
     background: var(--cyan);
     flex-shrink: 0;
   }
-  .code-lang-dot.lang-python { background: #60a5fa;)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( }
+  .code-lang-dot.lang-python { background: #60a5fa; }
   .code-lang-dot.lang-html { background: #f87171; }
   .code-lang-dot.lang-css { background: #38bdf8; }
   .code-lang-dot.lang-js { background: #fbbf24; }
@@ -775,350 +815,422 @@ inline const std::string kStudioHtml =
     margin-bottom: 8px; border: 1px solid var(--border-strong); object-fit: cover; background: #0c0e11;
   }
 
-  /* 1-Click Split Pill ([ ||| Live | v ]) in Composer Bottom Right */
+  /* 1-Click Split Pill ([ ||| Live | sliders ]) in Composer Bottom Right */
   .live-split {
-    display: inline-flex; align-items: center; height: 32px; border-radius: 99px;
-    background: #141820; border: 1px solid var(--border-strong); overflow: hidden;
+    display: inline-flex; align-items: center; height: 36px; border-radius: 10px;
+    background: #141923; border: 1px solid var(--border-strong); overflow: hidden;
     transition: border-color .15s, background .15s;
   }
-  .live-split:hover { border-color: #465161; }
+  .live-split:hover { border-color: #465366; }
   .live-main {
-    display: inline-flex; align-items: center; gap: 6px; height: 100%;
-    padding: 0 10px 0 11px; border: none; background: transparent;
-    color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px; height: 100%;
+    padding: 0 13px; border: none; background: transparent;
+    color: var(--text); font-size: 13px; font-weight: 500; cursor: pointer;
+    transition: background .14s;
   }
   .live-main:hover { background: var(--surface-hover); }
   .live-caret {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 26px; height: 100%; border: none; border-left: 1px solid var(--border);
-    background: transparent; color: var(--muted); font-size: 11px; cursor: pointer;
+    width: 34px; height: 100%; border: none; border-left: 1px solid var(--border);
+    background: transparent; color: var(--muted); cursor: pointer; padding: 0;
+    transition: background .14s, color .14s;
   }
   .live-caret:hover, .live-caret.open { background: var(--surface-hover); color: var(--text); }
 
-  /* Floating Live Capsule (mounted 8px above .composer ONLY when Live is active) */
+  /* Floating Live Capsule (mounted 10px above .composer ONLY when Live is active) */
   @keyframes felsicPulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.4; }
   }
   .live-capsule {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    min-height: 44px; padding: 4px 10px 4px 12px; margin-bottom: 8px; border-radius: 12px;
-    background: #141820; border: 1px solid var(--border-strong);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36); flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px 12px;
+    min-height: 56px; padding: 10px 14px 10px 16px; margin-bottom: 10px; border-radius: 16px;
+    background: linear-gradient(180deg, #181d27 0%, #131720 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42); flex-wrap: wrap;
   }
-  .live-capsule.sharing { border-color: #214e39; }
-  .lc-left { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; flex: 1 1 130px; }
-  .lc-right { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; max-width: 100%; min-width: 0; flex-wrap: wrap; }
+  .live-capsule.sharing { border-color: rgba(52, 211, 153, 0.34); }
+  .lc-left { display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; flex: 1 1 150px; }
+  .lc-right { display: flex; align-items: center; gap: 7px; flex: 0 1 auto; max-width: 100%; min-width: 0; flex-wrap: wrap; }
+  .lc-divider { width: 1px; height: 22px; background: rgba(255, 255, 255, 0.10); margin: 0 2px; flex-shrink: 0; }
   .lc-dot {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0;
+    width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex-shrink: 0;
     animation: felsicPulse 1.8s ease-in-out infinite;
   }
   .live-capsule.speaking .lc-dot, .screen-overlay.speaking .lc-dot { background: var(--cyan); }
   .live-capsule.muted .lc-dot, .screen-overlay.muted .lc-dot { background: var(--amber); animation: none; }
-  .cv-eq { display: inline-flex; align-items: center; gap: 2px; height: 14px; width: 16px; justify-content: center; flex-shrink: 0; }
-  .cv-eq i { display: block; width: 2px; height: 4px; background: var(--text); border-radius: 2px; transition: height .08s ease; }
+  .cv-eq { display: inline-flex; align-items: center; gap: 2.5px; height: 16px; width: 18px; justify-content: center; flex-shrink: 0; }
+  .cv-eq i { display: block; width: 2.5px; height: 4px; background: var(--text); border-radius: 2px; transition: height .08s ease; }
   .live-capsule.speaking .cv-eq i, .screen-overlay.speaking .cv-eq i { background: var(--cyan); }
   .live-capsule.muted .cv-eq i, .screen-overlay.muted .cv-eq i { background: var(--muted); }
-  .cv-state { font-size: 12px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cv-state { font-size: 13px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Teams-style Split Controls ([Mic | v], [Cam | v]) */
   .cv-split {
-    display: inline-flex; align-items: center; height: 28px; border-radius: 8px;
-    background: var(--surface); border: 1px solid var(--border);
+    display: inline-flex; align-items: center; height: 36px; border-radius: 10px;
+    background: #1b212c; border: 1px solid var(--border-strong);
     transition: background .15s, border-color .15s;
   }
-  .cv-split:hover { border-color: var(--border-strong); }
-  .cv-split.cam-on { background: #142633; border-color: #214a60; }
-  .cv-split.muted-on { background: #2b181b; border-color: #59262c; }
+  .cv-split:hover { border-color: #455164; }
+  .cv-split.cam-on { background: #142837; border-color: #255570; }
+  .cv-split.muted-on { background: #301a1e; border-color: #6b2d34; }
   .cv-split-main {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 30px; height: 100%; border: none; border-radius: 7px 0 0 7px; background: transparent;
-    color: var(--text); cursor: pointer; padding: 0;
+    display: inlin)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(e-flex; align-items: center; justify-content: center;
+    width: 38px; height: 100%; border: none; border-radius: 9px 0 0 9px; background: transparent;
+    color: var(--text); cursor: pointer; padding: 0; transition: background .14s;
   }
-  .cv-split-main:hover { background: var(--surface-hover); }
-  .cv-split.cam-on .cv-split-main:hover, .cv-split.cam-on .cv-split-caret:hover { background: rgba(56, 189, 248, 0.14); }
-  .cv-split.muted-on .cv-split-main:hover, .cv-split.muted-on .cv-split-caret:hover { background: rgba(248, 113, 113, 0.14); }
+  .cv-split-main:hover { background: rgba(255, 255, 255, 0.06); }
+  .cv-split.cam-on .cv-split-main:hover, .cv-split.cam-on .cv-split-caret:hover { background: rgba(56, 189, 248, 0.16); }
+  .cv-split.muted-on .cv-split-main:hover, .cv-split.muted-on .cv-split-caret:hover { background: rgba(248, 113, 113, 0.16); }
   .cv-split.cam-on .cv-split-main, .cv-split.cam-on .cv-split-caret { color: var(--cyan); }
   .cv-split.muted-on .cv-split-main, .cv-split.muted-on .cv-split-caret { color: #fca5a5; }
   .cv-split-caret {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 18px; height: 100%; border: none; border-radius: 0 7px 7px 0;
+    width: 28px; height: 100%; border: none; border-radius: 0 9px 9px 0;
     border-left: 1px solid rgba(255, 255, 255, 0.08);
-    background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; padding: 0;
+    background: transparent; color: var(--muted); cursor: pointer; padding: 0;
+    transition: background .14s, color .14s;
   }
-  .cv-split-caret:hover, .cv-split-caret.open { background: var(--surface-hover); color: var(--text); }
+  .cv-split-caret:hover, .cv-split-caret.open { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+  .chev-ico { transition: transform .18s ease; display: block; }
+  .cv-split-caret.open .chev-ico { transform: rotate(180deg); }
   .cv-split-main:focus-visible, .cv-split-caret:focus-visible,
   .cv-icon-btn:focus-visible, .cv-btn:focus-visible,
   .cv-dev-row:focus-visible, .cv-star-btn:focus-visible,
-  .so-icon-btn:focus-visible, .so-btn:focus-visible {
-    outline: 2px solid var(--cyan); outline-offset: 1px;
+  .so-icon-btn:focus-visible, .so-btn:focus-visible,
+  .live-main:focus-visible, .live-caret:focus-visible,
+  .send-btn:focus-visible {
+    outline: 2px solid var(--cyan); outline-offset: 2px;
   }
 
   .cv-icon-btn {
-    width: 30px; height: 28px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--text); cursor: pointer;
+    width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border-strong);
+    background: #1b212c; color: var(--text); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; padding: 0;
     transition: background .15s, border-color .15s, color .15s;
   }
-  .cv-icon-btn:hover, .cv-icon-btn.open { background: var(--surface-hover); border-color: var(--border-strong); }
-  .cv-icon-btn.sm { width: 24px; height: 24px; border: none; background: transparent; color: var(--muted); font-size: 16px; }
-  .cv-icon-btn.sm:hover { background: var(--surface-hover); color: var(--text); }
-  .cv-icon-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
-  .cv-icon-btn.cam-on:hover { background: #193243; border-color: #2c6280; }
-  .cv-icon-btn.screen-on { background: #12261e; color: #4ade80; border-color: #1f4d3b; }
-  .cv-icon-btn.screen-on:hover { background: #173328; border-color: #2b6950; }
-  .cv-icon-btn.muted-on { background: #2b181b; color: #fca5a5; border-color: #59262c; }
-  .cv-icon-btn.muted-on:hover { background: #381e22; border-color: #78333b; }
+  .cv-icon-btn:hover, .cv-icon-btn.open { background: #232b39; border-color: #455164; }
+  .cv-icon-btn.sm { width: 32px; height: 32px; border-radius: 8px; border: none; background: transparent; color: var(--muted); }
+  .cv-icon-btn.sm:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+  .cv-icon-btn.cam-on { background: #142837; color: var(--cyan); border-color: #255570; }
+  .cv-icon-btn.cam-on:hover { background: #1a3548; border-color: #306d8f; }
+  .cv-icon-btn.screen-on { background: #132a21; color: #4ade80; border-color: #215943; }
+  .cv-icon-btn.screen-on:hover { background: #18362a; border-color: #2d7358; }
+  .cv-icon-btn.muted-on { background: #301a1e; color: #fca5a5; border-color: #6b2d34; }
+  .cv-icon-btn.muted-on:hover { background: #3d2126; border-color: #873a43; }
 
   .cv-btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    height: 28px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--text); font-size: 12px; font-weight:)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border-strong);
+    background: #1b212c; color: var(--text); font-size: 13px; font-weight: 500;
     cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, color .15s, opacity .15s;
   }
-  .cv-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
-  .cv-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
-  .cv-btn.interrupt.idle { background: transparent; color: #a3aec0; border-color: var(--border); opacity: 0.92; }
-  .cv-btn.interrupt.idle:hover { opacity: 1; color: var(--text); background: var(--surface-hover); }
-  .cv-btn.interrupt.speaking { background: #2b2113; color: #fbbf24; border-color: #6b4e1d; opacity: 1; }
-  .cv-btn.interrupt.speaking:hover { background: #382b18; border-color: #8c6626; }
-  .cv-btn.stop { background: #2b181b; color: #fca5a5; border-color: #59262c; }
-  .cv-btn.stop:hover { background: #381e22; border-color: #78333b; }
+  .cv-btn:hover { background: #232b39; border-color: #455164; }
+  .cv-btn.cam-on { background: #142837; color: var(--cyan); border-color: #255570; }
+  .cv-btn.interrupt.idle { background: rgba(255, 255, 255, 0.03); color: #b2bdce; border-color: var(--border-strong); }
+  .cv-btn.interrupt.idle:hover { color: var(--text); background: #232b39; border-color: #455164; }
+  .cv-btn.interrupt.speaking { background: #2f2312; color: #fbbf24; border-color: #7c591e; }
+  .cv-btn.interrupt.speaking:hover { background: #3d2e17; border-color: #a37426; }
+  .cv-btn.stop { background: #b92b3a; color: #ffffff; border-color: #d63d4d; font-weight: 600; }
+  .cv-btn.stop:hover { background: #cf3444; border-color: #e65160; }
+
+  @media (max-width: 760px) {
+    .live-capsule { flex-direction: column; align-items: stretch; padding: 12px 14px; gap: 10px; }
+    .lc-left { flex: 0 0 auto; }
+    .lc-right { justify-content: space-between; width: 100%; }
+    .lc-divider { display: none; }
+  }
+  @media (max-width: 520px) {
+    #cvInterruptTxt { display: none; }
+    #cvInterruptBtn { width: 36px; padding: 0; }
+  }
 
   /* Quick Device Picker Popover ([Cam v] & [Mic v]) */
   .cv-quick-pop {
-    position: fixed; right: 16px; bottom: 80px;
-    width: 286px; max-width: calc(100vw - 24px); max-height: 320px;
-    overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
-    background: #141820; border: 1px solid var(--border-strong);
-    border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.54); z-index: 65;
+    position: fixed; right: 16px; bottom: 88px;
+    width: min(356px, calc(100vw - 24px)); max-width: calc(100vw - 24px);
+    max-height: min(460px, calc(100vh - 96px));
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #141922; border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px; box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62); z-index: 65;
   }
-  .cv-quick-body { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .cv-quick-body {
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    overflow-y: auto; flex: 1; min-height: 0;
+    scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
+  }
+  .cv-quick-foot-wrap {
+    padding: 12px 16px; border-top: 1px solid rgba(255, 255, 255, 0.07);
+    background: #11151d; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  }
   .cv-quick-group { display: flex; flex-direction: column; gap: 4px; }
-  .cv-quick-sec { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); padding: 2px 4px 0; }
+  .cv-quick-sec { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); padding: 4px 6px 2px; }
   .cv-quick-status {
-    font-size: 11px; color: var(--green); padding: 4px 7px; border-radius: 7px;
+    font-size: 12px; color: var(--green); padding: 8px 11px; border-radius: 9px;
     background: #12261e; border: 1px solid #1f4d3b;
   }
   .cv-quick-status.err { color: #fca5a5; background: #2b181b; border-color: #59262c; }
   .cv-dev-row {
-    display: flex; align-items: center; gap: 8px; width: 100%;
-    padding: 6px 8px; border-radius: 8px; border: 1px solid transparent;
-    background: transparent; color: var(--text); font-size: 12px; text-align: left;
-    cursor: pointer; transition: background .12s, border-color .12s;
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px;
+    padding: 8px 12px; border-radius: 10px; border: 1px solid transparent;
+    background: transparent; color: var(--text); font-size: 13px; text-align: left;
+    cursor: pointer; transition: background .14s, border-color .14s;
   }
-  .cv-dev-row:hover { background: var(--surface-hover); }
-  .cv-dev-row.selected { background: #142230; border-color: #214a60; color: #f0f6fc; }
+  .cv-dev-row:hover { background: rgba(255, 255, 255, 0.05); }
+  .cv-dev-row.selected { background: #142536; border-color: #255570; color: #f4f8fc; }
   .cv-dev-radio {
-    width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--border-strong);
+    width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--border-strong);
     flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
   }
   .cv-dev-row.selected .cv-dev-radio { border-color: var(--cyan); }
   .cv-dev-row.selected .cv-dev-radio::after {
-    content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--cyan);
+    content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan);
   }
   .cv-dev-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cv-dev-badge {
-    font-size: 10px; padding: 1px 6px; border-radius: 99px;
+    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
     background: rgba(56, 189, 248, 0.14); color: var(--cyan); flex-shrink: 0;
   }
   .cv-star-btn {
-    width: 24px; height: 24px; border-radius: 6px; border: none; background: transparent;
-    color: var(--muted); cursor: pointer; font-size: 13px; flex-shrink: 0;
+    width: 34px; height: 34px; border-radius: 9px; border: 1px solid transparent; background: transparent;
+    color: var(--muted); cursor: pointer; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center;
+    transition: background .14s, color .14s, border-color .14s;
   }
-  .cv-star-btn:hover { background: var(--surface); color: #fbbf24; }
+  .cv-star-btn:hover { background: rgba(255, 255, 255, 0.06); color: #fbbf24; }
   .cv-star-btn.is-def { color: #fbbf24; }
-  .cv-quick-empty { font-size: 12px; color: var(--muted); padding: 6px 4px; }
+  .cv-quick-empty { font-size: 12.5px; color: var(--muted); padding: 8px 10px; line-height: 1.45; }
   .cv-quick-foot {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding-top: 6px; margin-top: 2px; border-top: 1px solid #202630;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
+  .cv-quick-foot .cv-btn { width: 100%; }
 
   /* Docked Side-by-Side Media Frame (Screen + optional Cam PiP) */
   .cv-cam-frame.has-both #cvVideoPreview {
-    position: absolute; right: 4px; bottom: 4px; width: 44px; height: 26px;
-    border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.6); z-index: 2;
+    position: absolute; right: 5px; bottom: 5px; width: 52px; height: 32px;
+    border-radius: 6px; border: 1.5px solid rgba(56, 189, 248, 0.65); z-index: 2;
   }
 
-  /* Pretty Floating Screen-Share Overlay Bar (Tauri always-on-top OR draggable web top bar) */
+  /* Pretty Floating Screen-Share Overlay Bar (Tauri always-on-top OR draggable web bar below topbar) */
   .screen-overlay {
-    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
-    z-index: 58; display: flex; flex-direction: column; align-items: center; gap: 6px;
-    max-width: calc(100vw - 16px); user-select: none;
+    position: fixed; top: 72px; left: 50%; transform: translateX(-50%);
+    z-index: 58; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    max-width: calc(100vw - 24px); user-select: none;
+  }
+  @media (max-width: 900px) {
+    .screen-overlay { top: 62px; }
   }
   .screen-overlay.dragged { transform: none; }
   .so-pill {
-    display: flex; align-items: center; gap: 8px; min-height: 42px; max-width: 100%;
-    padding: 4px 8px 4px 10px; border-radius: 12px; background: rgba(17, 21, 29, 0.95);
-    border: 1px solid #2b3444; border-top: 1.5px solid rgba(56, 189, 248, 0.52);
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56); backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    display: flex; align-items: center; gap: 10px; min-height: 50px; max-width: 100%;
+    padding: 7px 11px 7px 14px; border-radius: 16px; background: rgba(18, 23, 32, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.10); border-top: 1.5px solid rgba(56, 189, 248, 0.56);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56); backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
   }
   .screen-overlay.speaking .so-pill { border-top-color: var(--cyan); }
   .so-left {
-    display: flex; align-items: center; gap: 7px; cursor: grab; padding-right: 4px;
+    display: flex; align-items: center; gap: 8px; cursor: grab; padding-right: 4px;
     min-width: 0; touch-action: none;
   }
   .so-left:active { cursor: grabbing; }
-  .so-grip { color: #596579; display: inline-flex; align-items: center; flex-shrink: 0; }
-  .so-state { font-size: 12px; font-weight: 500; color: #f0f6fc; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
-  .so-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-  @media (max-width: 640px) {
-    .so-pill { flex-wrap: wrap; justify-content: center; row-gap: 5px; padding: 6px 8px; }
-    .so-actions { flex-wrap: wrap; justify-content: center; flex-shrink: 1; }
+  .so-grip { color: #647187; display: inline-flex; align-items: center; flex-shrink: 0; }
+  .so-state { font-size: 13px; font-weight: 500; color: #f0f6fc; white-space: nowrap; max-width: 175px; overflow: hidden; text-overflow: ellipsis; }
+  .so-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  @media (max-width: 780px) {
+    body:not(.overlay-only) .so-pill { flex-wrap: wrap; justify-content: center; row-gap: 8px; padding: 10px 12px; }
+    body:not(.overlay-only) .so-actions { flex-wrap: wrap; justify-content: center; flex-shrink: 1; }
   }
   .screen-overlay.collapsed .so-actions { display: none; }
   .screen-overlay.collapsed .so-caption,
   .screen-overlay.collapsed .so-preview { display: none !important; }
   .so-icon-btn {
-    width: 28px; height: 26px; border-radius: 7px; border: 1px solid #242c39;
-    background: #171c26; color: var(--text); cursor: pointer;
+    width: 34px; height: 34px; border-radius: 10px; border: 1px solid #293242;
+    background: #1a202c; color: var(--text); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; padding: 0;
     transition: background .14s, border-color .14s, color .14s, opacity .14s;
   }
-  .so-icon-btn:hover { background: #212836; border-color: #374256; }
-  .so-icon-btn.sm { width: 22px; height: 24px; border: none; background: transparent; color: var(--muted); font-size: 11px; flex-shrink: 0; }
-  .so-icon-btn.sm:hover { color: var(--text); background: #1e2532; }
-  .so-icon-btn.cam-on { background: #142633; color: var(--cyan); border-color: #214a60; }
-  .so-icon-btn.cam-on:hover { background: #193243; border-color: #2c6280; }
-  .so-icon-btn.muted-on { background: #2b181b; color: #fca5a5; border-color: #59262c; }
-  .so-icon-btn.muted-on:hover { background: #381e22; border-color: #78333b; }
-  .so-icon-btn.interrupt.idle { opacity: 0.9; color: #a3aec0; }
-  .so-icon-btn.interrupt.idle:hover { opacity: 1; color: var(--text); background: #212836; }
-  .so-icon-btn.interrupt.speaking { background: #2b2113; color: #fbbf24; border-color: #6b4e1d; opacity: 1; }
-  .so-icon-btn.interrupt.speaking:hover { background: #382b18; border-color: #8c6626; }
-  .so-icon-btn.preview-on { background: #142633; color: var(--cyan); border-color: #214a60; }
-  .so-icon-btn.preview-on:hover { background: #193243; border-color: #2c6280; }
+  .so-icon-btn:hover { background: #242c3b; border-color: #3d4a60; }
+  .so-icon-btn.sm { width: 32px; height: 32px; border-radius: 9px; border: none; background: transparent; color: var(--muted); flex-shrink: 0; }
+  .so-icon-btn.sm:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); }
+  .so-collapse-ico { transition: transform .18s ease; display: block; }
+  .screen-overlay.collapsed .so-collapse-ico { transform: rotate(180deg); }
+  .so-icon-btn.cam-on { background: #142837; color: var(--cyan); border-color: #255570; }
+  .so-icon-btn.cam-on:hover { background: #1a3548; border-color: #306d8f; }
+  .so-icon-btn.muted-on { background: #301a1e; color: #fca5a5; border-color: #6b2d34; }
+  .so-icon-btn.muted-on:hover { background: #3d2126; border-color: #873a43; }
+  .so-icon-btn.interrupt.idle { color: #b2bdce; }
+  .so-icon-btn.interrupt.idle:hover { color: var(--text); background: #242c3b; }
+  .so-icon-btn.interrupt.speaking { background: #2f2312; color: #fbbf24; border-color: #7c591e; }
+  .so-icon-btn.interrupt.speaking:hover { background: #3d2e17; border-color: #a37426; }
+  .so-icon-btn.preview-on { background: #142837; color: var(--cyan); border-color: #255570; }
+  .so-icon-btn.preview-on:hover { background: #1a3548; border-color: #306d8f; }
   .so-btn {
-    height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid #293242;
-    background: #1a202c; color: var(--text); font-size: 11.5px; font-weight: 500;
-    cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;
+    height: 34px; padding: 0 12px; border-radius: 10px; border: 1px solid #2c3648;
+    background: #1c2330; color: var(--text); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px;
+    transition: background .14s, border-color .14s;
   }
-  .so-btn:hover { background: #232b3a; border-color: #39465c; }
-  .so-btn.stop { background: #2b181b; color: #fca5a5; border-color: #59262c; }
-  .so-btn.stop:hover { background: #381e22; border-color: #78333b; }
+  .so-btn:hover { background: #252e3f; border-color: #404f69; }
+  .so-btn.stop { background: #b92b3a; color: #ffffff; border-color: #d63d4d; font-weight: 600; }
+  .so-btn.stop:hover { background: #cf3444; border-color: #e65160; }
   .so-caption {
-    max-width: min(520px, 100%); padding: 5px 12px; border-radius: 9px;
-    background: rgba(14, 18, 25, 0.90); border: 1px solid #252e3d;
-    color: #d7e1ec; font-size: 12px; line-height: 1.35;
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+    max-width: min(560px, 100%); padding: 8px 14px; border-radius: 12px;
+    background: rgba(15, 19, 27, 0.94); border: 1px solid rgba(255, 255, 255, 0.09);
+    color: #e2e8f0; font-size: 12.5px)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(; line-height: 1.4;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     transition: opacity .25s ease;
   }
   .so-caption.faded { opacity: 0.45; }
   .so-caption:hover { opacity: 1; }
   .so-preview {
-    width: 212px; border-radius: 10px; overflow: hidden;
-    background: #0e1218; border: 1px solid #2b3444;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+    width: 248px; border-radius: 14px; overflow: hidden;
+    background: #0e1218; border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.54);
   }
   .so-preview-head {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 3px 6px 3px 9px; background: #141820; border-bottom: 1px solid #202630;
-    font-size: 10.5px; font-weight: 600; color: var(--muted);
+    padding: 6px 8px 6px 12px; background: #141922; border-bottom: 1px solid #202630;
+    font-size: 11.5px; font-weight: 600; color: var(--muted);
   }
-  .so-preview-img { display: block; width: 100%; height: 118px; object-fit: contain; background: #0c0e11; }
+  .so-preview-img { display: block; width: 100%; height: 138px; object-fit: contain; background: #0c0e11; }
 
   /* Standalone Tauri Overlay Window (?overlay=1) & Document PiP */
   body.overlay-only {
     background: #0c0e11 !important; overflow: auto !important; display: flex !important;
-    align-items: flex-start !important; justify-content: center !important; padding: 4px !important;
+    align-items: flex-start !important; justify-content: center !important; padding: 6px !important;
   }
   body.overlay-only .sidebar,
   body.overlay-only .main-wrap,
   body.overlay-only .auth-overlay { display: none !important; }
   body.overlay-only .screen-overlay {
-    position: static !important; transform: none !important; max-width: 100% !important;
+    position: static !important; top: auto !important; transform: none !important; max-width: 100% !important;
   }
 
   /* Transient Error Notice Pill */
   .cv-notice {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 6px 10px 6px 12px; margin-bottom: 8px; border-radius: 10px;
-    background: #2b181b; border: 1px solid #59262c; color: #fca5a5; font-size: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 10px 10px 14px; margin-bottom: 10px; border-radius: 12px;
+    background: #2b181b; border: 1px solid #59262c; color: #fca5a5; font-size: 12.5px; line-height: 1.4;
   }
   .cv-notice > span { min-width: 0; overflow-wrap: anywhere; }
 
   /* Docked Side-by-Side Webcam inside Composer Body */
   .cv-cam-dock {
-    width: 148px; flex-shrink: 0; padding: 10px 0 6px 12px;
-    display: flex; flex-direction: column; gap: 5px;
+    width: 176px; flex-shrink: 0; padding: 14px 0 10px 14px;
+    display: flex; flex-direction: column; gap: 8px;
   }
   .cv-cam-frame {
-    position: relative; width: 136px; height: 76px; border-radius: 8px;
+    position: relative; width: 162px; height: 92px; border-radius: 10px;
     overflow: hidden; background: #090b0e; border: 1px solid var(--border-strong);
   }
   .cv-video { width: 100%; height: 100%; object-fit: cover; display: block; }
   .cv-cam-pill {
-    position: absolute; top: 5px; left: 5px; max-width: calc(100% - 30px);
-    display: inline-flex; align-items: center; gap: 4px;
-    padding: 2px 5px; border-radius: 99px; font-size: 9px; font-weight: 600;
-    background: rgba(12, 14, 17, 0.82); color: var(--text); letter-spacing: 0.25px;
+    position: absolute; top: 6px; left: 6px; max-width: calc(100% - 36px);
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 7px; border-radius: 99px; font-size: 9.5px; font-weight: 600;
+    background: rgba(12, 14, 17, 0.84); color: var(--text); letter-spacing: 0.3px;
   }
   #cvCamStatus { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cv-cam-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); display: inline-block; flex-shrink: 0; }
   .cv-cam-dock.streaming .cv-cam-dot { background: var(--green); }
   .cv-cam-close {
-    position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 6px;
-    border: none; background: rgba(12, 14, 17, 0.78); color: var(--text);
-    cursor: pointer; font-size: 13px; line-height: 1;
+    position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; border-radius: 8px;
+    border: none; background: rgba(12, 14, 17, 0.82); color: var(--text);
+    cursor: pointer; line-height: 1;
     display: inline-flex; align-items: center; justify-content: center;
+    transition: background .14s, color .14s;
   }
-  .cv-cam-close:hover { background: rgba(43, 24, 27, 0.92); color: #fca5a5; }
+  .cv-cam-close:hover { background: rgba(185, 43, 58, 0.92); color: #ffffff; }
   .cv-snap-btn {
-    width: 136px; height: 24px; border-radius: 7px; border: 1px solid var(--border);
-    background: var(--canvas); color: var(--text); font-size: 11px; font-weight: 500;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    width: 162px; height: 30px; border-radius: 8px; border: 1px solid var(--border-strong);
+    background: var(--canvas); color: var(--text); font-size: 12px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background .14s, border-color .14s;
   }
-  .cv-snap-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .cv-snap-btn:hover { background: var(--surface-hover); border-color: #455164; }
+  @media (max-width: 560px) {
+    .composer-body { flex-direction: column; align-items: stretch; }
+    .cv-cam-dock { width: 100%; padding: 14px 14px 0; flex-direction: row; align-items: center; }
+    .cv-snap-btn { width: auto; padding: 0 12px; height: 34px; }
+  }
 
   /* Floating Audio & Camera Settings Popover (viewport-clamped fixed, 0px layout shift) */
   .cv-popover {
-    position: fixed; right: 16px; bottom: 80px;
-    width: 310px; max-width: calc(100vw - 24px); max-height: 420px;
-    overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
-    background: #141820; border: 1px solid var(--border-strong);
-    border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.52); z-index: 60;
+    position: fixed; right: 16px; bottom: 88px;
+    width: min(390px, calc(100vw - 24px)); max-width: calc(100vw - 24px);
+    max-height: min(540px, calc(100vh - 96px));
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #141922; border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px; box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62); z-index: 60;
   }
   .cv-pop-head {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 9px 10px 8px 12px; border-bottom: 1px solid #202630;
-    font-size: 12px; font-weight: 600; color: var(--text);
+    padding: 15px 14px 14px 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 14px; font-weight: 600; color: var(--text); flex-shrink: 0;
   }
-  .cv-pop-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 9px; }
-  .cv-fiel)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(d label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .cv-pop-body {
+    padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 15px;
+    overflow-y: auto; flex: 1; min-height: 0;
+    scrollbar-width: thin; scrollbar-color: #2f3744 transparent;
+  }
+  .cv-field label { display: block; font-size: 12px; font-weight: 500; color: #9aa5b6; margin-bottom: 6px; }
   .cv-field select, .cv-field input {
-    width: 100%; background: var(--canvas); color: var(--text);
-    border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font-size: 12px;
+    width: 100%; height: 38px; background: var(--canvas); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 12px; font-size: 13px;
+    transition: border-color .14s, box-shadow .14s;
   }
-  .cv-inline-row { display: flex; gap: 6px; align-items: center; }
+  .cv-field select:focus, .cv-field input:focus {
+    outline: none; border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
+  }
+  .cv-field select {
+    appearance: none; -webkit-appearance: none; -moz-appearance: none;
+    padding-right: 34px; line-height: 36px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 11px center;
+  }
+  .cv-field select option { background: #14181f; color: var(--text); }
+  .cv-inline-row { display: flex; gap: 8px; align-items: center; }
   .cv-inline-row select { flex: 1; min-width: 0; }
-  .cv-adv { border-top: 1px solid #202630; padding-top: 8px; }
+  .cv-inline-row .cv-btn { height: 38px; padding: 0 14px; flex-shrink: 0; }
+  .cv-adv { border-top: 1px solid rgba(255, 255, 255, 0.07); padding-top: 12px; }
   .cv-adv summary {
-    font-size: 11px; font-weight: 500; color: var(--muted); cursor: pointer; user-select: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    list-style: none; padding: 4px 0;
+    font-size: 12.5px; font-weight: 500; color: var(--muted); cursor: pointer; user-select: none;
   }
+  .cv-adv summary::-webkit-details-marker { display: none; }
   .cv-adv summary:hover { color: var(--text); }
-  .cv-adv-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .cv-adv-chev { transition: transform .18s ease; flex-shrink: 0; }
+  .cv-adv[open] .cv-adv-chev { transform: rotate(180deg); }
+  .cv-adv-stack { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
   .cv-pop-status {
-    font-size: 11px; color: var(--green); padding: 5px 8px; border-radius: 7px;
+    font-size: 12px; color: var(--green); padding: 8px 11px; border-radius: 9px;
     background: #12261e; border: 1px solid #1f4d3b;
   }
   .cv-pop-status.err { color: #fca5a5; background: #2b181b; border-color: #59262c; }
 
   /* Network Endpoints (Workstation / LAN) in Models View */
-  .ep-form-card { margin-bottom: 14px; }
+  .ep-form-card { margin-bottom: 16px; }
   .ep-form-grid {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px;
   }
-  @media (max-width: 720px) { .ep-form-grid { grid-template-columns: 1fr; } }
-  .ep-form-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  @media (max-width: 760px) { .ep-form-grid { grid-template-columns: 1fr; } }
+  .ep-form-grid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
   .ep-input {
-    width: 100%; background: var(--canvas); color: var(--text);
-    border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; font-size: 12px;
+    width: 100%; height: 38px; background: var(--canvas); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 12px; font-size: 13px;
   }
+  select.ep-input {
+    appearance: none; -webkit-appearance: none; -moz-appearance: none;
+    padding-right: 34px; line-height: 36px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%239aa4b2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 11px center;
+  }
+  select.ep-input option { background: #14181f; color: var(--text); }
   .ep-form-foot {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px;
   }
@@ -1135,7 +1247,9 @@ inline const std::string kStudioHtml =
       <img src="/assets/felsic-logo.png" alt="Felsic" data-logo="1" />
       <strong>Felsic</strong>
     </a>
-    <button class="icon-btn" id="closeSbBtn" title="Toggle sidebar">&#9776;</button>
+    <button class="icon-btn" id="closeSbBtn" title="Toggle sidebar" aria-label="Toggle sidebar">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+    </button>
   </div>
 
   <button class="new-btn" id="newSessionBtn">+ New creation</button>
@@ -1165,12 +1279,19 @@ inline const std::string kStudioHtml =
   <div class="shell">
     <header class="topbar">
       <div class="tb-left">
-        <button class="icon-btn" id="openSbBtn" style="display:none">&#9776;</button>
+        <button class="icon-btn" id="openSbBtn" style="display:none" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+        </button>
         <span class="tb-title" id="topTitle">New creation</span>
       </div>
       <div class="tb-right">
         <button class="pill cross expert-only" id="gpuModePill" title="Parallel: 1 GPU chats, 1 GPU creates images. Combined: 2 GPUs together for 1 large model.">Parallel</button>
-        <select id="langSelect" class="chip" aria-label="Language" style="padding:4px 8px;font-size:12px">
+        <div class="lang-seg" id="langSeg" role="group" aria-label="Language">
+          <button type="button" class="lang-seg-btn" data-lang="en" title="English" aria-label="English">EN</button>
+          <button type="button" class="lang-seg-btn" data-lang="fr" title="Français" aria-label="Français">FR</button>
+          <button type="button" class="lang-seg-btn" data-lang="es" title="Español" aria-label="Español">ES</button>
+        </div>
+        <select id="langSelect" class="sr-only" aria-hidden="true" tabindex="-1">
           <option value="en">EN</option>
           <option value="fr">FR</option>
           <option value="es">ES</option>
@@ -1183,7 +1304,8 @@ inline const std::string kStudioHtml =
       <div class="offline-banner hidden" id="offlineBanner">Local engine (<code>felsicd</code>) is not reachable on <code>127.0.0.1:8090</code>. Restart Felsic Studio to reconnect.</div>
 
       <div class="center-stage" id="centerStage">
-        <div class="hero" id="hero">
+  )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(      <div class="hero" id="hero">
           <img src="/assets/felsic-logo.png" alt="Felsic" data-logo="1" />
           <h1 id="heroTitle">What do you want to create?</h1>
           <p id="heroSub">Describe an image in plain words and press Enter.</p>
@@ -1197,7 +1319,9 @@ inline const std::string kStudioHtml =
             <div class="cv-popover hidden" id="cvDrawer" role="dialog" aria-label="Audio &amp; Camera">
               <div class="cv-pop-head">
                 <span id="cvPopTitle">Audio &amp; Camera</span>
-                <button type="button" class="cv-icon-btn sm" id="cvPopCloseBtn" title="Close" aria-label="Close">&times;</button>
+                <button type="button" class="cv-icon-btn sm" id="cvPopCloseBtn" title="Close" aria-label="Close">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
               </div>
               <div class="cv-pop-body">
                 <div class="cv-field">
@@ -1220,7 +1344,7 @@ inline const std::string kStudioHtml =
                 </div>
                 <div class="cv-pop-status hidden" id="cvPopStatus" role="status" aria-live="polite"></div>
                 <details class="cv-adv" id="cvAdvDetails">
-                  <summary id="cvAdvSummary">Advanced</summary>
+                  <summary><span id="cvAdvSummary">Advanced</span><svg class="cv-adv-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></summary>
                   <div class="cv-adv-stack">
                     <div class="cv-field">
                       <label for="cvEngineSel" id="cvEngineLbl">Duplex Engine</label>
@@ -1255,18 +1379,23 @@ inline const std::string kStudioHtml =
             <div class="cv-quick-pop hidden" id="cvQuickPop" role="dialog" aria-label="Device selector">
               <div class="cv-pop-head">
                 <span id="cvQuickTitle">Camera</span>
-                <button type="button" class="cv-icon-btn sm" id="cvQuickCloseBtn" title="Close" aria-label="Close">&times;</button>
+                <button type="button" class="cv-icon-btn sm" id="cvQuickCloseBtn" title="Close" aria-label="Close">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
               </div>
               <div class="cv-quick-body" id="cvQuickBody"></div>
+              <div class="cv-quick-foot-wrap hidden" id="cvQuickFoot"></div>
             </div>
 
             <!-- 2. Transient Inline Notice -->
             <div class="cv-notice hidden" id="cvNotice" role="alert">
               <span id="cvNoticeText"></span>
-              <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">&times;</button>
+              <button type="button" class="cv-icon-btn sm" id="cvNoticeCloseBtn" title="Close" aria-label="Close">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
             </div>
 
-            <!-- 3. Teams-like Floating Live Call Bar (Voice-only default; mounted 8px above .composer when Live is active) -->
+            <!-- 3. Teams-like Floating Live Call Bar (Voice-only default; mounted 10px above .composer when Live is active) -->
             <div class="live-capsule hidden" id="chatVoiceBar" role="region" aria-label="Live Duplex controls">
               <div class="lc-left">
                 <span class="lc-dot" id="cvLiveDot" aria-hidden="true"></span>
@@ -1276,34 +1405,39 @@ inline const std::string kStudioHtml =
               <div class="lc-right">
                 <div class="cv-split" id="cvMicSplit">
                   <button type="button" class="cv-split-main" id="cvMuteBtn" aria-pressed="false" title="Mute mic" aria-label="Mute mic">
-                    <svg class="ico-mic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
-                    <svg class="ico-mic-off hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                    <svg class="ico-mic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+                    <svg class="ico-mic-off hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path><path d="M5 10a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
                   </button>
-                  <button type="button" class="cv-split-caret" id="cvMicMenuBtn" aria-expanded="false" title="Choose microphone &amp; headset" aria-label="Choose microphone &amp; headset">&#9662;</button>
+                  <button type="button" class="cv-split-caret" id="cvMicMenuBtn" aria-expanded="false" title="Choose microphone &amp; headset" aria-label="Choose microphone &amp; headset">
+                    <svg class="chev-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
                 </div>
                 <div class="cv-split" id="cvCamSplit">
                   <button type="button" class="cv-split-main" id="cvCamBtn" aria-pressed="false" title="Turn camera on" aria-label="Turn camera on">
-                    <svg class="ico-cam hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
-                    <svg class="ico-cam-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l7-4.34v11l-3.4-2.11"></path></svg>
+                    <svg class="ico-cam hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                    <svg class="ico-cam-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l7-4.34v11l-3.4-2.11"></path></svg>
                   </button>
-                  <button type="button" class="cv-split-caret" id="cvCamMenuBtn" aria-expanded="false" title="Choose camera &amp; default" aria-label="Choose camera &amp; default">&#9662;</button>
+                  <button type="button" class="cv-split-caret" id="cvCamMenuBtn" aria-expanded="false" title="Choose camera &amp; default" aria-label="Choose camera &amp; default">
+                    <svg class="chev-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
                 </div>
-                <button type="button" class="cv-icon-btn" id="cvScreenBtn" aria-pressed="false" t)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(itle="Share screen" aria-label="Share screen">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line><polyline points="9 10 12 7 15 10"></polyline><line x1="12" y1="7" x2="12" y2="14"></line></svg>
+                <button type="button" class="cv-icon-btn" id="cvScreenBtn" aria-pressed="false" title="Share screen" aria-label="Share screen">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line><polyline points="9 10 12 7 15 10"></polyline><line x1="12" y1="7" x2="12" y2="14"></line></svg>
                 </button>
                 <button type="button" class="cv-btn interrupt idle" id="cvInterruptBtn" title="Interrupt model immediately (or just speak)">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"></path><path d="M14 10V4a2 2 0 0 0-4 0v6"></path><path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-2.5-4.3a2 2 0 0 1 3.4-2L8 15"></path></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"></path><path d="M14 10V4a2 2 0 0 0-4 0v6"></path><path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-7-4l-2.5-4.3a2 2 0 0 1 3.4-2L8 15"></path></svg>
                   <span id="cvInterruptTxt">Interrupt</span>
                 </button>
                 <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Duplex settings" aria-label="Duplex settings">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
                 </button>
+                <span class="lc-divider" aria-hidden="true"></span>
                 <button type="button" class="cv-btn stop" id="cvStartBtn" title="End live call">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)"></path></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)"></path></svg>
                   <span id="cvStartTxt">End</span>
                 </button>
-              </div>
+       )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(       </div>
             </div>
 
             <!-- 4. Main Composer Card -->
@@ -1340,7 +1474,9 @@ inline const std::string kStudioHtml =
                     <video id="cvVideoPreview" class="cv-video" autoplay muted playsinline></video>
                     <canvas id="cvCanvas" class="hidden"></canvas>
                     <span class="cv-cam-pill" id="cvCamPill"><i class="cv-cam-dot"></i><span id="cvCamStatus">CAM</span></span>
-                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop video source" aria-label="Stop video source">&times;</button>
+                    <button type="button" class="cv-cam-close" id="cvStopCamBtn" title="Stop video source" aria-label="Stop video source">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
                   </div>
                   <button type="button" class="cv-snap-btn" id="cvSnapBtn">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
@@ -1375,18 +1511,22 @@ inline const std::string kStudioHtml =
                 <div class="composer-actions">
                   <div class="live-split" id="liveSplitBtn">
                     <button type="button" class="live-main" id="liveLaunchBtn" title="Start Live Voice Duplex (Voice only by default; add screen or camera anytime)">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="20" y1="8" x2="20" y2="16"></line></svg>
                       <span id="liveLaunchTxt">Live</span>
                     </button>
-                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, camera and duplex settings" aria-label="Audio, camera and duplex settings">&#9662;</button>
+                    <button type="button" class="live-caret" id="liveCfgBtn" aria-expanded="false" title="Audio, camera and duplex settings" aria-label="Audio, camera and duplex settings">
+                      <svg class="chev-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"></line><circle cx="9" cy="7" r="2"></circle><line x1="4" y1="17" x2="20" y2="17"></line><circle cx="15" cy="17" r="2"></circle></svg>
+                    </button>
                   </div>
-                  <button class="send-btn" id="sendBtn" title="Send">&#8593;</button>
+                  <button class="send-btn" id="sendBtn" title="Send" aria-label="Send">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
+                  </button>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="hint-line" id="hintLine">100% local on your GPU &middot; Toggle <strong>Expert mode</strong> in the sidebar for VRAM &amp; Dual-GPU controls.</div>
+          <div class="hint-line" id="hintLine">100% local on this computer &middot; Toggle <strong>Expert mode</strong> in the sidebar for advanced controls.</div>
         </div>
       </div>
     </div>
@@ -1441,8 +1581,7 @@ inline const std::string kStudioHtml =
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px">
           <div>
             <h2 style="margin:0">GPU Monitor</h2>
-            <p class="desc" style="margin:4px 0 0">Live VRAM across installed cards. Switch between parallel <strong>cross</strong> mode and dual-GPU <strong)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(>split</strong> mode.</p>
+            <p class="desc" style="margin:4px 0 0">Live VRAM across installed cards. Switch between parallel <strong>cross</strong> mode and dual-GPU <strong>split</strong> mode.</p>
           </div>
           <button class="pill cross" id="monitorModeBtn" style="padding:8px 16px;font-size:13px">Mode: cross</button>
         </div>
@@ -1476,7 +1615,8 @@ inline const std::string kStudioHtml =
     <h3 id="authTitle">Remote Access</h3>
     <p id="authDesc">Enter your Felsic access token to connect.</p>
     <input type="password" id="authTokenInput" autocomplete="off" placeholder="Access token" />
-    <div class="auth-err hidden" id="authErr" role="alert"></div>
+    <div class="a)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(uth-err hidden" id="authErr" role="alert"></div>
     <button type="button" class="pill-btn active" id="authSubmitBtn">Connect</button>
   </div>
 </div>
@@ -1518,7 +1658,9 @@ inline const std::string kStudioHtml =
         <span id="ovEndTxt">End</span>
       </button>
     </div>
-    <button type="button" class="so-icon-btn sm" id="ovCollapseBtn" aria-expanded="true" title="Collapse overlay bar" aria-label="Collapse overlay bar">&#9652;</button>
+    <button type="button" class="so-icon-btn sm" id="ovCollapseBtn" aria-expanded="true" title="Collapse overlay bar" aria-label="Collapse overlay bar">
+      <svg class="so-collapse-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    </button>
   </div>
   <div class="so-caption hidden" id="ovCaption" role="status" aria-live="polite">
     <span class="so-caption-txt" id="ovCaptionTxt"></span>
@@ -1526,7 +1668,9 @@ inline const std::string kStudioHtml =
   <div class="so-preview hidden" id="ovPreviewWrap">
     <div class="so-preview-head">
       <span id="ovPreviewTitle">Model sees</span>
-      <button type="button" class="cv-icon-btn sm" id="ovPreviewCloseBtn" title="Hide" aria-label="Hide">&times;</button>
+      <button type="button" class="cv-icon-btn sm" id="ovPreviewCloseBtn" title="Hide" aria-label="Hide">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+      </button>
     </div>
     <img id="ovPreviewImg" class="so-preview-img" alt="Live view sent to model" />
   </div>
@@ -1574,7 +1718,7 @@ window.FELSIC_LOCALES.en = {
     role_shared: 'Combined (VRAM)',
     lang_label: 'Language',
     click_switch: 'Click to switch.',
-    hint_line: '100% local on your GPU &middot; Toggle <strong>Expert mode</strong> in the sidebar for VRAM &amp; Dual-GPU controls.',
+    hint_line: '100% local on this computer &middot; Toggle <strong>Expert mode</strong> in the sidebar for advanced controls.',
     split_err: 'Combined mode is active. Switch to Parallel mode in Expert mode to generate images.',
     no_creations: 'No creations yet',
     creating_img: 'Creating your image…',
@@ -1635,8 +1779,7 @@ window.FELSIC_LOCALES.en = {
     prog_decoding_aud: 'Generating stereo audio…',
     prog_muxing: 'Saving MP4…',
     cat_download: 'Download',
-    cat_downloading: 'Download)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ing…',
+    cat_downloading: 'Downloading…',
     cat_download_done: 'Downloaded!',
     cat_download_err: 'Download failed',
     cat_import: 'Import…',
@@ -1657,7 +1800,8 @@ window.FELSIC_LOCALES.en = {
     pop_close: 'Close',
     hero_chat_duplex: 'Speak live in voice-only mode, or share your screen or camera anytime.',
     ph_duplex: 'Type a message or attach a photo while Live is active...',
-    sub_duplex_local: 'Live full-duplex (Local Bridge)',
+    sub_duplex_local: )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW('Live full-duplex (Local Bridge)',
     sub_duplex_ws: 'Live full-duplex (MiniCPM-o 5.5 WS)',
     sub_minicpm_ready: 'Workstation · Chat, Vision & Live Duplex',
     voice_stop: 'End',
@@ -1707,7 +1851,9 @@ window.FELSIC_LOCALES.en = {
     voice_overlay_collapse: 'Collapse overlay bar',
     voice_overlay_expand: 'Expand overlay bar',
     voice_err_screen: 'Screen share error:',
+    voice_err_cam: 'Camera error:',
     voice_err_mic_switch: 'Mic switch error:',
+    voice_err_mic_unstable: 'Microphone disconnected repeatedly. Automatic switching paused; please select a microphone manually.',
     voice_mic: 'Microphone',
     voice_headset: 'Headset',
     voice_camera: 'Camera',
@@ -1780,7 +1926,7 @@ window.FELSIC_LOCALES.fr = {
     role_shared: 'Combiné (VRAM)',
     lang_label: 'Langue',
     click_switch: 'Cliquez pour changer.',
-    hint_line: '100 % local sur votre GPU &middot; Activez le <strong>Mode expert</strong> dans la barre latérale pour les réglages Dual-GPU.',
+    hint_line: '100 % local sur cet ordinateur &middot; Activez le <strong>Mode expert</strong> dans la barre latérale pour les réglages avancés.',
     split_err: 'Le mode Combiné est actif. Passez en mode Parallèle dans le Mode expert pour générer des images.',
     no_creations: 'Aucune création',
     creating_img: 'Création de votre image…',
@@ -1885,8 +2031,7 @@ window.FELSIC_LOCALES.fr = {
     voice_cam_hide: 'Masquer',
     voice_snap: 'Capturer',
     voice_cam_badge: 'CAM',
-    voice_cam_live)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(_badge: 'LIVE',
+    voice_cam_live_badge: 'LIVE',
     voice_screen_badge: 'ÉCRAN',
     voice_screen_cam_badge: 'ÉCRAN + CAM',
     voice_audio: 'Réglages duplex',
@@ -1903,7 +2048,8 @@ window.FELSIC_LOCALES.fr = {
     voice_cam_preview: 'Aperçu caméra actif',
     voice_stop_video_src: 'Arrêter la source vidéo',
     voice_dev_picker: 'Sélecteur de périphérique',
-    voice_audio_picker_title: 'Micro et casque',
+    voice_audio_picker_title: 'Micr)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(o et casque',
     voice_overlay_region: 'Bandeau flottant de partage d’écran',
     voice_overlay_preview_alt: 'Vue en direct envoyée au modèle',
     voice_overlay_open_studio: 'Ouvrir Studio',
@@ -1913,7 +2059,9 @@ window.FELSIC_LOCALES.fr = {
     voice_overlay_collapse: 'Réduire le bandeau',
     voice_overlay_expand: 'Déplier le bandeau',
     voice_err_screen: 'Erreur partage d’écran :',
+    voice_err_cam: 'Erreur caméra :',
     voice_err_mic_switch: 'Erreur changement micro :',
+    voice_err_mic_unstable: 'Le micro s’est déconnecté à plusieurs reprises. Bascule automatique en pause ; choisissez un micro manuellement.',
     voice_mic: 'Microphone',
     voice_headset: 'Casque',
     voice_camera: 'Caméra',
@@ -1986,7 +2134,7 @@ window.FELSIC_LOCALES.es = {
     role_shared: 'Combinado (VRAM)',
     lang_label: 'Idioma',
     click_switch: 'Haz clic para cambiar.',
-    hint_line: '100 % local en tu GPU &middot; Activa el <strong>Modo experto</strong> en la barra lateral para los controles Dual-GPU.',
+    hint_line: '100 % local en este equipo &middot; Activa el <strong>Modo experto</strong> en la barra lateral para los ajustes avanzados.',
     split_err: 'El modo Combinado está activo. Cambia al modo Paralelo en el Modo experto para generar imágenes.',
     no_creations: 'Aún no hay creaciones',
     creating_img: 'Creando tu imagen…',
@@ -2118,7 +2266,9 @@ window.FELSIC_LOCALES.es = {
     voice_overlay_collapse: 'Contraer barra',
     voice_overlay_expand: 'Expandir barra',
     voice_err_screen: 'Error al compartir pantalla:',
+    voice_err_cam: 'Error de cámara:',
     voice_err_mic_switch: 'Error al cambiar micrófono:',
+    voice_err_mic_unstable: 'El micrófono se desconectó varias veces. Cambio automático en pausa; selecciona un micrófono manualmente.',
     voice_mic: 'Micrófono',
     voice_headset: 'Auriculares',
     voice_camera: 'Cámara',
@@ -2135,14 +2285,14 @@ window.FELSIC_LOCALES.es = {
     voice_sys_mic: 'Micrófono predeterminado',
     voice_sys_headset: 'Auriculares predeterminados',
     voice_sys_cam: 'Cámara predeterminada',
-    minicpm_title: 'MiniCPM-o 5.5 (Omni)',)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(
+    minicpm_title: 'MiniCPM-o 5.5 (Omni)',
     minicpm_desc: 'Voz, foto y webcam full-duplex por WS MiniCPM-o 5.5 o endpoint HTTP.',
     minicpm_connect_btn: 'Conectar MiniCPM-o 5.5',
     minicpm_use_btn: 'Usar en el Chat',
     minicpm_url_ph: 'ws://host:8080/backend o http://host:19095',
     lan_endpoints_title: 'Endpoints de red (Workstation / LAN)',
-    lan_endpoints_sub: 'Conecta un servidor Strata o OpenAI remoto para Chat y escalado a modelos grandes.',
+    lan_endpoints_sub: 'Conecta un servidor Strata o OpenAI remoto para Chat y escalado a mode)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(los grandes.',
     lan_add_btn: 'Añadir y probar',
     lan_probe_all: 'Probar todos',
     lan_probe: 'Probar',
@@ -2493,9 +2643,18 @@ function applyLanguage(lang) {
   document.documentElement.lang = currentLang;
   const sel = document.getElementById('langSelect');
   if (sel) {
-    sel)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(.value = currentLang;
+    sel.value = currentLang;
     sel.setAttribute('aria-label', i18n('lang_label'));
+  }
+  const langSeg = document.getElementById('langSeg');
+  if (langSeg) {
+    langSeg.setAttribute('aria-label', i18n('lang_label'));
+    langSeg.querySelectorAll('.lang-seg-btn').forEach(btn => {
+      const act = btn.dataset.lang === currentLang;
+      btn.classList.toggle('active', act);
+      btn.setAttribute('aria-pressed)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(', act ? 'true' : 'false');
+    });
   }
   setTxt('newSessionBtn', 'new_creation');
   if (typeof activeView !== 'undefined' && activeView === 'models') setTxt('topTitle', 'models');
@@ -2622,7 +2781,10 @@ function applyLanguage(lang) {
   setTxt('addEpBtn', 'lan_add_btn');
   setTxt('probeAllEpBtn', 'lan_probe_all');
   const sendBtn = document.getElementById('sendBtn');
-  if (sendBtn) sendBtn.title = i18n('send_title');
+  if (sendBtn) {
+    sendBtn.title = i18n('send_title');
+    sendBtn.setAttribute('aria-label', i18n('send_title'));
+  }
   const ps = document.getElementById('presetSelect');
   if (ps && ps.options.length === 5) {
     ps.options[0].textContent = i18n('preset_fast');
@@ -2796,8 +2958,8 @@ function toggleExpertMode() {
   if (!on) {
     document.getElementById('advDrawer').classList.add('hidden');
     document.getElementById('advBtn').classList.remove('open');
-    if (activeView === 'monitor' || activeView === 'tasks') showView('h)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ome');
+    if (activeView === 'monitor' || activeV)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(iew === 'tasks') showView('home');
   }
   updateModelSub();
 }
@@ -3131,9 +3293,9 @@ function highlightHtmlTag(tagSrc) {
 }
 
 function highlightHtmlCode(src) {
-  const n = src.length;
-  co)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(nst lowerSrc = src.toLowerCase();
+)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(  const n = src.length;
+  const lowerSrc = src.toLowerCase();
   const openComment = '<' + '!--';
   const closeComment = '--' + '>';
   const closeScript = '<' + '/script>';
@@ -3453,9 +3615,9 @@ function renderLatexMathHtml(rawTex, isDisplay) {
       let d = 1;
       while (p < len && d > 0) {
         if (text[p] === '\\' && p + 1 < len) { p += 2; continue; }
-        if (text[p] === o) d++;
-  )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(      else if (text[p] === c) d--;
+      )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(  if (text[p] === o) d++;
+        else if (text[p] === c) d--;
         if (d > 0) p++;
       }
       const res = text.slice(st, p);
@@ -3750,10 +3912,10 @@ function renderLatexMathHtml(rawTex, isDisplay) {
             }
           } else if (p < len) {
             out += escapeHtml(text[p++]);
-          }
+          )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(}
           continue;
-      )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(  }
+        }
 
         if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits' ||
             cmd === 'big' || cmd === 'Big' || cmd === 'bigg' || cmd === 'Bigg' || cmd === 'bigl' || cmd === 'bigr' || cmd === 'Bigl' || cmd === 'Bigr') {
@@ -4104,9 +4266,9 @@ function renderMarkdownToHtml(rawText, depth = 0) {
         mathLines.push(cur);
         i++;
       }
-      blocks.push('<div class="math-block">' + renderLatexMathHtml(mathLines.join('\n'), true) + '</div>');
-      if (traili)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ngAfter) blocks.push('<p class="md-p">' + renderInlineMarkdown(trailingAfter) + '</p>');
+      blocks.push('<div class="math-block">' + renderLatexMathHtml(mathLines.join('\n'), true) +)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( '</div>');
+      if (trailingAfter) blocks.push('<p class="md-p">' + renderInlineMarkdown(trailingAfter) + '</p>');
       continue;
     }
 
@@ -4441,9 +4603,9 @@ function pollMediaJob(session, record, card, isVideo, mdl) {
       if (pollFailures >= maxPollFailures) {
         clearInterval(timer);
         if (activeJobTimers.get(jobId) === timer) activeJobTimers.delete(jobId);
-        record.error = isVideo
-          ? 'Lost co)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(nnection to local engine while rendering video.'
+        record.error = )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(isVideo
+          ? 'Lost connection to local engine while rendering video.'
           : 'Lost connection to local engine while rendering.';
         saveSessions();
         if (card.isConnected) {
@@ -4712,25 +4874,32 @@ function positionCvPopover() {
   const tRect = trigger.getBoundingClientRect();
   const aRect = anchor.getBoundingClientRect();
   const topbar = document.querySelector('header.topbar');
-  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 48) + 8;
+  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 54) + 8;
   const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement.clientHeight || 820;
 
-  const popW = Math.min(310, Math.max(240, vw - 24));
+  const popW = Math.min(390, Math.max(260, vw - 24));
   const rightPx = Math.max(12, Math.min(vw - popW - 12, Math.round(vw - aRect.right)));
   drawer.style.width = popW + 'px';
   drawer.style.right = rightPx + 'px';
   drawer.style.left = 'auto';
 
-  const availAbove = Math.floor(tRect.top - 8 - topLimit);
-  if (availAbove >= 180) {
+  const availAbove = Math.floor(tRect.top - 10 - topLimit);
+  const availBelow = Math.floor(vh - tRect.bottom - 12);
+  if (availAbove >= 280 || (availAbove >= 200 && availAbove >= availBelow)) {
+    const bottomPx = Math.max(12, Math.round(vh - tRect.top + 10));
     drawer.style.top = 'auto';
-    drawer.style.bottom = Math.max(12, Math.round(vh - tRect.top + 8)) + 'px';
-    drawer.style.maxHeight = Math.min(420, availAbove) + 'px';
+    drawer.style.bottom = bottomPx + 'px';
+    drawer.style.maxHeight = Math.min(540, Math.max(140, Math.floor(vh - bottomPx - topLimit))) + 'px';
+  } else if (availBelow >= 220) {
+    const topPx = Math.max(Math.round(topLimit), Math.round(tRect.bottom + 10));
+    drawer.style.bottom = 'auto';
+    drawer.style.top = topPx + 'px';
+    drawer.style.maxHeight = Math.min(540, Math.max(140, Math.floor(vh - topPx - 12))) + 'px';
   } else {
     drawer.style.bottom = 'auto';
     drawer.style.top = Math.round(topLimit) + 'px';
-    drawer.style.maxHeight = Math.min(420, Math.max(160, Math.floor(vh - topLimit - 16))) + 'px';
+    drawer.style.maxHeight = Math.min(540, Math.max(180, Math.floor(vh - topLimit - 16))) + 'px';
   }
 }
 
@@ -4748,7 +4917,8 @@ function setCvPopoverOpen(open, returnFocus = false) {
   });
   if (cvPopoverOpen) {
     positionCvPopover();
-    refreshCvMediaDevices();
+    refreshCvMediaDev)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ices();
     const firstCtrl = drawer ? drawer.querySelector('select, input, button') : null;
     if (firstCtrl) firstCtrl.focus();
   } else {
@@ -4763,40 +4933,52 @@ function setCvPopoverOpen(open, returnFocus = false) {
 function positionQuickPicker() {
   const pop = document.getElementById('cvQuickPop');
   if (!pop || !cvQuickMode) return;
-  const triggerId = cvQuickMode === 'cam)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(' ? 'cvCamMenuBtn' : 'cvMicMenuBtn';
+  const triggerId = cvQuickMode === 'cam' ? 'cvCamMenuBtn' : 'cvMicMenuBtn';
   const trigger = document.getElementById(triggerId);
   if (!trigger) return;
   const tRect = trigger.getBoundingClientRect();
   const topbar = document.querySelector('header.topbar');
-  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 48) + 8;
+  const topLimit = (topbar ? topbar.getBoundingClientRect().bottom : 54) + 8;
   const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement.clientHeight || 820;
-  const popW = Math.min(286, Math.max(220, vw - 24));
+  const popW = Math.min(356, Math.max(240, vw - 24));
   const leftPx = Math.max(12, Math.min(vw - popW - 12, Math.round(tRect.right - popW)));
   pop.style.width = popW + 'px';
   pop.style.left = leftPx + 'px';
   pop.style.right = 'auto';
-  const availAbove = Math.floor(tRect.top - 8 - topLimit);
-  if (availAbove >= 140) {
+  const availAbove = Math.floor(tRect.top - 10 - topLimit);
+  const availBelow = Math.floor(vh - tRect.bottom - 12);
+  if (availAbove >= 280 || (availAbove >= 200 && availAbove >= availBelow)) {
+    const bottomPx = Math.max(12, Math.round(vh - tRect.top + 10));
     pop.style.top = 'auto';
-    pop.style.bottom = Math.max(12, Math.round(vh - tRect.top + 8)) + 'px';
-    pop.style.maxHeight = Math.min(320, availAbove) + 'px';
+    pop.style.bottom = bottomPx + 'px';
+    pop.style.maxHeight = Math.min(460, Math.max(140, Math.floor(vh - bottomPx - topLimit))) + 'px';
+  } else if (availBelow >= 220) {
+    const topPx = Math.max(Math.round(topLimit), Math.round(tRect.bottom + 10));
+    pop.style.bottom = 'auto';
+    pop.style.top = topPx + 'px';
+    pop.style.maxHeight = Math.min(460, Math.max(140, Math.floor(vh - topPx - 12))) + 'px';
   } else {
     pop.style.bottom = 'auto';
     pop.style.top = Math.round(topLimit) + 'px';
-    pop.style.maxHeight = Math.min(320, Math.max(140, Math.floor(vh - topLimit - 16))) + 'px';
+    pop.style.maxHeight = Math.min(460, Math.max(180, Math.floor(vh - topLimit - 16))) + 'px';
   }
 }
 
 function renderQuickPicker(restoreFocusKey = '') {
   const body = document.getElementById('cvQuickBody');
+  const footWrap = document.getElementById('cvQuickFoot');
   const titleEl = document.getElementById('cvQuickTitle');
+  const pop = document.getElementById('cvQuickPop');
   if (!body || !cvQuickMode) return;
-  const activeKey = restoreFocusKey || (document.activeElement && body.contains(document.activeElement)
+  const activeKey = restoreFocusKey || (document.activeElement && pop && pop.contains(document.activeElement)
     ? (document.activeElement.dataset.focusKey || '')
     : '');
   body.innerHTML = '';
+  if (footWrap) {
+    footWrap.innerHTML = '';
+    footWrap.classList.add('hidden');
+  }
 
   const devs = Array.isArray(chatVoice.mediaDevices) ? chatVoice.mediaDevices : [];
 
@@ -4855,7 +5037,9 @@ function renderQuickPicker(restoreFocusKey = '') {
         star.type = 'button';
         star.className = 'cv-star-btn' + (isDef ? ' is-def' : '');
         star.dataset.focusKey = 'star:' + id;
-        star.textContent = isDef ? '\u2605' : '\u2606';
+        star.innerHTML = isDef
+          ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>'
+          : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>';
         star.setAttribute('aria-pressed', isDef ? 'true' : 'false');
         star.title = i18n('voice_cam_set_default') + ': ' + label;
         star.setAttribute('aria-label', i18n('voice_cam_set_default') + ': ' + label);
@@ -4981,12 +5165,14 @@ function renderQuickPicker(restoreFocusKey = '') {
     });
   });
 
+  const footTarget = footWrap || body;
+  if (footWrap) footWrap.classList.remove('hidden');
   if (chatVoice.quickStatusMsg) {
     const stEl = document.createElement('div');
     stEl.className = 'cv-quick-status' + (chatVoice.quickStatusErr ? ' err' : '');
     stEl.setAttribute('role', 'status');
     stEl.textContent = chatVoice.quickStatusMsg;
-    body.appendChild(stEl);
+    footTarget.appendChild(stEl);
   }
 
   const foot = document.createElement('div');
@@ -5001,10 +5187,10 @@ function renderQuickPicker(restoreFocusKey = '') {
     testCvHeadset();
   });
   foot.appendChild(testBtn);
-  body.appendChild(foot);
+  footTarget.appendChild(foot);
 
-  if (activeKey) {
-    const el = Array.from(body.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
+  if (activeKey && pop) {
+    const el = Array.from(pop.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
     if (el) el.focus();
   }
 }
@@ -5026,7 +5212,8 @@ function setQuickPicker(mode, returnFocus = false) {
     micMenu.classList.toggle('open', cvQuickMode === 'audio');
   }
   if (camMenu) {
-    camMenu.setAttribute('aria-expanded', cvQuickMode === 'cam' ? 'true' : 'false');
+    camMenu.setAttribute('ari)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(a-expanded', cvQuickMode === 'cam' ? 'true' : 'false');
     camMenu.classList.toggle('open', cvQuickMode === 'cam');
   }
   if (cvQuickMode) {
@@ -5071,8 +5258,7 @@ function syncLiveChrome(forceOverlay = true) {
   }
   const compTop = document.getElementById('composerTop');
   if (compTop) compTop.classList.toggle('hidden', live);
-  const splitBtn = document.)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(getElementById('liveSplitBtn');
+  const splitBtn = document.getElementById('liveSplitBtn');
   if (splitBtn) splitBtn.classList.toggle('hidden', live);
 
   const intBtn = document.getElementById('cvInterruptBtn');
@@ -5302,7 +5488,8 @@ function onComposerKey(e) {
 
 function fmtGiB(bytes) { return (bytes / (1024 ** 3)).toFixed(1) + ' GiB'; }
 
-async function submitPrompt() {
+async function su)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(bmitPrompt() {
   const input = document.getElementById('promptInput');
   const rawText = input.value.trim();
   const hasImg = taskMode === 'chat' && !!pendingImage;
@@ -5351,8 +5538,7 @@ async function submitPrompt() {
   } else {
     await runChatTurn(s, turnEl, text);
   }
-  )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(renderHistory();
+  renderHistory();
 }
 
 async function runImageTurn(session, turnEl, prompt) {
@@ -5652,7 +5838,8 @@ async function runMiniCpmTurnBasedChat(session, record, b, text, attached, prior
   });
 }
 
-async function runChatTurn(session, turnEl, text) {
+async funct)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ion runChatTurn(session, turnEl, text) {
   const priorTurns = (session.turns || []).slice();
   const record = { kind: 'chat', prompt: text };
   session.turns.push(record);
@@ -5698,8 +5885,7 @@ async function runChatTurn(session, turnEl, text) {
   const payload = { model: modelToSend, stream: false, messages };
   if (ep) payload.endpoint_id = ep.id;
   try {
-    const r = await fetch(API)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(_BASE + '/v1/chat/completions', {
+    const r = await fetch(API_BASE + '/v1/chat/completions', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify(payload)
     });
@@ -5949,7 +6135,8 @@ function rebuildChatModelSelect() {
     cmSel.classList.add('hidden');
   }
 
-  if (taskMode === 'chat') {
+  if (taskMode === 'chat') )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW({
     const titleEl = document.getElementById('modelTitle');
     if (titleEl) {
       const localMdl = localSelectedChatModel();
@@ -5999,8 +6186,7 @@ async function refreshModels() {
     modelState.strata = !!(strataEntry && strataEntry.status === 'attached');
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
-    modelState.h3Video = !!(h3VidEntry && h3VidEntry.status === 'ready)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(');
+    modelState.h3Video = !!(h3VidEntry && h3VidEntry.status === 'ready');
     updateModelSub();
     updateModelChip();
     refreshStrataModels();
@@ -6214,7 +6400,8 @@ async function stopStrataProfile(btn, msg) {
       msg.textContent = i18n('profile_error');
     }
   } catch (e) {
-    if (msg) msg.textContent = i18n('profile_error');
+)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(    if (msg) msg.textContent = i18n('profile_error');
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -6245,8 +6432,7 @@ async function refreshCatalog() {
           <h3>${escapeHtml(m.id)}</h3>
           <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
         </div>
-        <div style="font-s)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ize:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
         ${actions}
       </div>`;
     }).join('');
@@ -6517,7 +6703,8 @@ function appendVoiceBubble(role, text, imageDataUrl = '') {
     stream.appendChild(turnEl);
   }
   const b = document.createElement('div');
-  b.className = 'bubble-bot';
+  b.cl)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(assName = 'bubble-bot';
   b.textContent = text;
   turnEl.appendChild(b);
   if (chatVoice.activeTurnRecord) {
@@ -6575,8 +6762,7 @@ function cvPop16k(target) {
       chatVoice.pcm16kQueue.shift();
     } else {
       out.set(h.subarray(0, need), off);
-      chatVoice.pcm16kQueue[0] = h.subarray()FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(need);
+      chatVoice.pcm16kQueue[0] = h.subarray(need);
       chatVoice.pcm16kLen -= need;
       off += need;
     }
@@ -6861,11 +7047,12 @@ async function startWebcam() {
     updateWebcamUi();
     if (cvPopoverOpen && !chatVoice.active) showCvPopStatus(i18n('voice_cam_preview'));
   } catch (e) {
-    if (gen !== chatVoice.camSessionGen) {
+    if (gen !== c)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(hatVoice.camSessionGen) {
       if (stream) try { stream.getTracks().forEach(t => t.stop()); } catch (err) {}
       return;
     }
-    const msg = 'Webcam error: ' + e.message;
+    const msg = i18n('voice_err_cam') + ' ' + (e && e.message ? e.message : String(e));
     stopWebcam(false);
     if (cvPopoverOpen) showCvPopStatus(msg, true);
     else showCvNotice(msg);
@@ -6919,8 +7106,7 @@ async function startScreenShare() {
     const vTrack = stream.getVideoTracks()[0];
     if (vTrack) {
       vTrack.addEventListener('ended', () => {
-        if (gen === chatVoice.screenSes)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(sionGen) stopScreenShare(false);
+        if (gen === chatVoice.screenSessionGen) stopScreenShare(false);
       });
     }
     const scrVid = document.getElementById('cvScreenPreview');
@@ -7215,7 +7401,8 @@ function interruptChatVoice(source = 'user') {
       // Bridge handles input.interrupt immediately; do not queue a delayed duplicate force_listen
       chatVoice.pendingForceListen = false;
       chatVoice.suppressTargetInputId = '';
-      chatVoice.suppressPendingCommits = Math.max(1, chatVoice.inFlightCount + 1);
+      chatVoice.suppressPendingCommits = Math.max(1, chatVoice.inFlightCount + 1)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW();
       try { chatVoice.ws.send(JSON.stringify({ type: 'input.interrupt', source })); } catch (e) {}
     } else {
       // Official MiniCPM-o 5.5 barge-in: clear output buffer + send immediate force_listen unit bypassing timer gate
@@ -7263,8 +7450,7 @@ function getCvBridgeCfg() {
     fast_model: fastEp ? (fastEp.default_model || localMdl) : localMdl,
     heavy_url: heavyEp ? heavyEp.url : '',
     heavy_model: heavyEp ? (heavyEp.default_model || '') : '',
-    language: (langSel && langSel.value) ? langSel.value)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( : currentLang
+    language: (langSel && langSel.value) ? langSel.value : currentLang
   };
 }
 
@@ -7329,7 +7515,7 @@ function bindMicTrackEnded(stream, gen) {
     const now = Date.now();
     chatVoice.micAutoSwapTimes = (chatVoice.micAutoSwapTimes || []).filter(t => now - t < 5000);
     if (chatVoice.micAutoSwapTimes.length >= 3) {
-      showCvNotice(i18n('voice_err_mic_switch'));
+      showCvNotice(i18n('voice_err_mic_switch') + ' ' + i18n('voice_err_mic_unstable'));
       return;
     }
     chatVoice.micAutoSwapTimes.push(now);
@@ -7530,7 +7716,8 @@ async function startChatVoice() {
   }
 
   let ws;
-  try {
+  try)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( {
     ws = new WebSocket(wsUrl);
   } catch (e) {
     stopChatVoice('ws_err', true);
@@ -7566,8 +7753,7 @@ async function startChatVoice() {
   ws.onmessage = (m) => {
     if (gen !== chatVoice.voiceSessionGen) return;
     let ev = null;
-    try { ev = JSON.parse(m.data); } catch (e) { return)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(; }
+    try { ev = JSON.parse(m.data); } catch (e) { return; }
     const t = ev.type || '';
     if (t === 'session.created') {
       chatVoice.ready = true;
@@ -7798,7 +7984,8 @@ function clampOverlayPosition() {
 
 function buildOverlayStatePayload(forcePreview = false) {
   const now = Date.now();
-  const capAge = chatVoice.overlayCaptionAt > 0 ? (now - chatVoice.overlayCaptionAt) : 0;
+  const capAge = chat)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(Voice.overlayCaptionAt > 0 ? (now - chatVoice.overlayCaptionAt) : 0;
   const showCap = !!(chatVoice.overlayCaption && capAge < 12000);
   const st = {
     active: !!chatVoice.active,
@@ -7828,10 +8015,10 @@ function buildOverlayStatePayload(forcePreview = false) {
 }
 
 function calcOverlayWindowSize(st) {
-  if (st.collapsed) return { w: 264, h: 52 };
-  if (st.previewOpen) return { w: 640, h: st.caption ? 260 : 224 };
-  if (st.caption) return { w: 640, h: 96 };
-  return { w: 640, h: 54 };
+  if (st.collapsed) return { w: 280, h: 64 };
+  if (st.previewOpen) return { w: 740, h: st.caption ? 308 : 258 };
+  if (st.caption) return { w: 740, h: 112 };
+  return { w: 740, h: 66 };
 }
 
 function renderOverlayDom(st, doc = document) {
@@ -7847,8 +8034,7 @@ function renderOverlayDom(st, doc = document) {
 
   const muteBtn = doc.getElementById('ovMuteBtn');
   if (muteBtn) {
-    muteBtn.classList.tog)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(gle('muted-on', !!st.muted);
+    muteBtn.classList.toggle('muted-on', !!st.muted);
     muteBtn.setAttribute('aria-pressed', st.muted ? 'true' : 'false');
     const lbl = i18n(st.muted ? 'voice_unmute' : 'voice_mute');
     muteBtn.title = lbl;
@@ -7897,7 +8083,6 @@ function renderOverlayDom(st, doc = document) {
 
   const colBtn = doc.getElementById('ovCollapseBtn');
   if (colBtn) {
-    colBtn.textContent = st.collapsed ? '\u25BE' : '\u25B4';
     colBtn.setAttribute('aria-expanded', st.collapsed ? 'false' : 'true');
     const cLbl = i18n(st.collapsed ? 'voice_overlay_expand' : 'voice_overlay_collapse');
     colBtn.title = cLbl;
@@ -8133,7 +8318,8 @@ async function openOverlayPip() {
     bar.style.left = '';
     bar.style.top = '';
     pipWin.document.body.appendChild(bar);
-    bar.classList.remove('hidden');
+    bar.classLi)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(st.remove('hidden');
     chatVoice.pipWin = pipWin;
     chatVoice.lastOverlaySizeKey = sz.w + 'x' + sz.h;
     syncScreenOverlay(true, true);
@@ -8187,8 +8373,7 @@ function makeOverlayDraggable() {
     bar.style.top = y + 'px';
   });
 
-  c)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(onst endDrag = (e) => {
+  const endDrag = (e) => {
     if (!dragging) return;
     dragging = false;
     try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
@@ -8485,7 +8670,8 @@ function syncEndpointSelectors() {
   }
   if (cvHeavy) {
     cvHeavy.innerHTML = '';
-    const noneOpt = document.createElement('option');
+    const noneO)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(pt = document.createElement('option');
     noneOpt.value = '';
     noneOpt.textContent = i18n('voice_heavy_none');
     cvHeavy.appendChild(noneOpt);
@@ -8528,8 +8714,7 @@ async function refreshEndpoints() {
           <h3>${escapeHtml(ep.name || ep.id)}</h3>
           <div style="display:flex;gap:6px">
             <span class="badge">${escapeHtml(ep.role || 'chat')}</span>
-            <span class="badge ${ep.online ? 'completed' : 'failed'}">${ep.online ? ('online ' + (ep.last_latency_ms || 0) + 'ms') : )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW('offline'}</span>
+            <span class="badge ${ep.online ? 'completed' : 'failed'}">${ep.online ? ('online ' + (ep.last_latency_ms || 0) + 'ms') : 'offline'}</span>
           </div>
         </div>
         <div style="font-size:12px;color:var(--cyan);margin-top:6px;word-break:break-all">${escapeHtml(ep.url || '')}</div>
@@ -8640,13 +8825,26 @@ function bindEvents() {
   on('cvStopCamBtn', 'click', stopAllActiveVideoSources);
   on('cvCfgBtn', 'click', toggleChatVoiceCfg);
   on('cvAdvDetails', 'toggle', () => { if (cvPopoverOpen) positionCvPopover(); });
+  let lastCompactVp = window.innerWidth <= 900;
   window.addEventListener('resize', () => {
+    const isCompact = window.innerWidth <= 900;
+    if (isCompact !== lastCompactVp) {
+      lastCompactVp = isCompact;
+      const sb = document.getElementById('sidebar');
+      const ob = document.getElementById('openSbBtn');
+      if (sb) {
+        sb.classList.toggle('collapsed', isCompact);
+        if (ob) ob.style.display = isCompact ? 'inline-flex' : 'none';
+      }
+    }
     if (cvPopoverOpen) positionCvPopover();
     if (cvQuickMode) positionQuickPicker();
     clampOverlayPosition();
   });
-  document.addEventListener('keydown', e => {
+  window.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      const authOv = document.getElementById('authOverlay');
+      if (authOv && !authOv.classList.contains('hidden')) return;
       if (cvQuickMode) {
         e.preventDefault();
         setQuickPicker('', true);
@@ -8655,7 +8853,7 @@ function bindEvents() {
         setCvPopoverOpen(false, true);
       }
     }
-  });
+  }, true);
   document.addEventListener('click', e => {
     const t = e.target;
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
@@ -8737,7 +8935,8 @@ function bindEvents() {
   on('attachImgBtn', 'click', () => {
     const input = document.getElementById('imgFileInput');
     if (input) input.click();
-  });
+  })FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW();
   on('imgFileInput', 'change', e => {
     const f = e.target && e.target.files ? e.target.files[0] : null;
     handleAttachFile(f);
@@ -8799,9 +8998,11 @@ function bindEvents() {
   }
   on('sendBtn', 'click', submitPrompt);
   on('langSelect', 'change', e => applyLanguage(e.target.value));
+  document.querySelectorAll('#langSeg .lang-seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => applyLanguage(btn.dataset.lang));
+  });
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
-   )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( btn.addEventListener('click', () => showView(btn.dataset.view));
+    btn.addEventListener('click', () => showView(btn.dataset.view));
   });
   document.querySelectorAll('img[data-logo]').forEach(img => {
     img.addEventListener('error', () => { img.style.display = 'none'; });
@@ -8856,7 +9057,7 @@ function bindEvents() {
       markCopied();
     }
   });
-  if (window.innerWidth <= 768) {
+  if (window.innerWidth <= 900) {
     const sb = document.getElementById('sidebar');
     const ob = document.getElementById('openSbBtn');
     if (sb && !sb.classList.contains('collapsed')) {
@@ -8865,7 +9066,7 @@ function bindEvents() {
     }
   }
   document.addEventListener('click', (e) => {
-    if (window.innerWidth > 768) return;
+    if (window.innerWidth > 900) return;
     const sb = document.getElementById('sidebar');
     if (!sb || sb.classList.contains('collapsed')) return;
     const ob = document.getElementById('openSbBtn');

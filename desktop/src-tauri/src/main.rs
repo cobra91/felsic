@@ -18,8 +18,8 @@ use tauri::{
 
 const DAEMON_ADDR: &str = "127.0.0.1:8090";
 const OVERLAY_LABEL: &str = "duplex-overlay";
-const OVERLAY_DEFAULT_W: f64 = 640.0;
-const OVERLAY_DEFAULT_H: f64 = 96.0;
+const OVERLAY_DEFAULT_W: f64 = 740.0;
+const OVERLAY_DEFAULT_H: f64 = 108.0;
 const OVERLAY_MAX_JSON_BYTES: usize = 262_144;
 
 struct OverlayState {
@@ -83,8 +83,8 @@ fn ensure_overlay_window(
     if let Some(existing) = app.get_webview_window(OVERLAY_LABEL) {
         return Some(existing);
     }
-    let w = clamp_overlay_dim(Some(width), OVERLAY_DEFAULT_W, 180.0, 800.0);
-    let h = clamp_overlay_dim(Some(height), OVERLAY_DEFAULT_H, 44.0, 320.0);
+    let w = clamp_overlay_dim(Some(width), OVERLAY_DEFAULT_W, 200.0, 840.0);
+    let h = clamp_overlay_dim(Some(height), OVERLAY_DEFAULT_H, 52.0, 340.0);
     let win = WebviewWindowBuilder::new(
         app,
         OVERLAY_LABEL,
@@ -120,8 +120,8 @@ async fn duplex_overlay_show(
     if state_json.len() > OVERLAY_MAX_JSON_BYTES {
         return Err("payload_too_large".to_string());
     }
-    let w = clamp_overlay_dim(width, OVERLAY_DEFAULT_W, 180.0, 800.0);
-    let h = clamp_overlay_dim(height, OVERLAY_DEFAULT_H, 44.0, 320.0);
+    let w = clamp_overlay_dim(width, OVERLAY_DEFAULT_W, 200.0, 840.0);
+    let h = clamp_overlay_dim(height, OVERLAY_DEFAULT_H, 52.0, 340.0);
     state.wanted.store(true, Ordering::SeqCst);
     let _guard = state.create_lock.lock().await;
     if !state.wanted.load(Ordering::SeqCst) {
@@ -158,8 +158,8 @@ fn duplex_overlay_sync(
             if rw.is_finite() && rh.is_finite() {
                 resize_overlay_window(
                     &win,
-                    rw.clamp(180.0, 800.0),
-                    rh.clamp(44.0, 320.0),
+                    rw.clamp(200.0, 840.0),
+                    rh.clamp(52.0, 340.0),
                 );
             }
         }
