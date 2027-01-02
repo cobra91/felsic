@@ -16,6 +16,41 @@
 
 namespace felsic::omni {
 
+// Dynamic selectable KV cache precision (matches felsic::kernels::Qwen4KvType).
+enum class Agnes31KvType : uint8_t {
+  FP32 = 0,
+  FP16 = 1,
+  Q8_0 = 2,
+  Q5_0 = 3,
+  Q4_0 = 4,
+};
+
+inline bool parse_agnes31_kv_type(const std::string& raw, Agnes31KvType& out) noexcept {
+  std::string s;
+  s.reserve(raw.size());
+  for (unsigned char c : raw) {
+    if (c >= 'A' && c <= 'Z') s.push_back(static_cast<char>(c - 'A' + 'a'));
+    else s.push_back(static_cast<char>(c));
+  }
+  if (s == "fp32" || s == "f32") { out = Agnes31KvType::FP32; return true; }
+  if (s == "fp16" || s == "f16") { out = Agnes31KvType::FP16; return true; }
+  if (s == "q8" || s == "q8_0")  { out = Agnes31KvType::Q8_0; return true; }
+  if (s == "q5" || s == "q5_0")  { out = Agnes31KvType::Q5_0; return true; }
+  if (s == "q4" || s == "q4_0")  { out = Agnes31KvType::Q4_0; return true; }
+  return false;
+}
+
+inline const char* agnes31_kv_type_name(Agnes31KvType t) noexcept {
+  switch (t) {
+    case Agnes31KvType::FP32: return "fp32";
+    case Agnes31KvType::FP16: return "fp16";
+    case Agnes31KvType::Q8_0: return "q8_0";
+    case Agnes31KvType::Q5_0: return "q5_0";
+    case Agnes31KvType::Q4_0: return "q4_0";
+    default:                  return "fp32";
+  }
+}
+
 struct Agnes31GenerateParams {
   uint32_t max_new_tokens = 128;
   uint32_t max_seq_len = 2048;
@@ -69,7 +104,8 @@ public:
             int second_device_index = -1,
             uint32_t split_layer = 32,
             bool load_mtp = false,
-            const std::string& dflash2_path = "");
+            const std::string& dflash2_path = "",
+            Agnes31KvType kv_type = Agnes31KvType::FP32);
 
   void unload() noexcept;
   bool is_loaded() const noexcept { return loaded_.load(std::memory_order_acquire); }
@@ -77,6 +113,7 @@ public:
   uint64_t trunk_vram_bytes() const noexcept { return trunk_vram_bytes_; }
   uint64_t state_vram_bytes() const noexcept { return state_vram_bytes_; }
   uint64_t expert_cache_bytes() const noexcept { return expert_cache_bytes_; }
+  Agnes31KvType kv_type() const noexcept { return kv_type_; }
 
   const Qwen4Tokenizer& tokenizer() const noexcept { return tokenizer_; }
 
@@ -98,6 +135,7 @@ private:
   uint64_t trunk_vram_bytes_ = 0;
   uint64_t state_vram_bytes_ = 0;
   uint64_t expert_cache_bytes_ = 0;
+  Agnes31KvType kv_type_ = Agnes31KvType::FP32;
   Qwen4Tokenizer tokenizer_;
 };
 

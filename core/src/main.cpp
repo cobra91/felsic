@@ -12,10 +12,12 @@
 #include "felsic_kernels/version.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -60,6 +62,7 @@ void print_help() {
       << "  --agnes-dflash2 <path> Optional DFlash2 drafter GGUF for native speculative decode (100+ tok/s)\n"
       << "  --agnes-drafts <k>     DFlash2 draft tokens per step (0..7, default: 5; 0 disables speculative decode)\n"
       << "  --agnes-ctx <n>        Max context length for native Agnes KV cache (default: 4096)\n"
+      << "  --agnes-kv-type <t>    Dynamic KV cache format: fp32|fp16|q8_0|q5_0|q4_0 (default: q8_0)\n"
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
       << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
@@ -90,6 +93,7 @@ int main(int argc, char** argv) {
   std::string agnes_dflash2_path;
   uint32_t agnes_drafts = 5;
   uint32_t agnes_ctx = 4096;
+  felsic::omni::Agnes31KvType agnes_kv_type = felsic::omni::Agnes31KvType::Q8_0;
   double agnes_cache_gb = 6.0;
   int agnes_device = 0;
   int agnes_device2 = -1;
@@ -142,6 +146,11 @@ int main(int argc, char** argv) {
     } else if (arg == "--agnes-ctx" && i + 1 < argc) {
       const int v = std::atoi(argv[++i]);
       agnes_ctx = static_cast<uint32_t>(std::clamp(v, 512, 32768));
+    } else if (arg == "--agnes-kv-type" && i + 1 < argc) {
+      if (!felsic::omni::parse_agnes31_kv_type(argv[++i], agnes_kv_type)) {
+        std::cerr << "Invalid --agnes-kv-type (expected fp32|fp16|q8_0|q5_0|q4_0)\n";
+        return 1;
+      }
     } else if (arg == "--agnes-cache-gb" && i + 1 < argc) {
       agnes_cache_gb = std::strtod(argv[++i], nullptr);
     } else if (arg == "--agnes-device" && i + 1 < argc) {
@@ -234,6 +243,24 @@ int main(int argc, char** argv) {
     felsic::omni::Agnes31Runner agnes;
     http_cfg.agnes_dflash2_drafts = agnes_dflash2_path.empty() ? 0u : agnes_drafts;
     http_cfg.agnes_max_seq_len = agnes_ctx;
+    if (agnes_model_path.empty()) {
+      std::error_code aec;
+      const std::filesystem::path agnes_dir = std::filesystem::path(media_cfg.models_dir) / "agnes-3.1-flash";
+      if (std::filesystem::is_directory(agnes_dir, aec) && !aec) {
+        std::vector<std::string> ggufs;
+        for (const auto& de : std::filesystem::recursive_directory_iterator(
+                 agnes_dir, std::filesystem::directory_options::skip_permission_denied, aec)) {
+          if (aec) break;
+          std::error_code fec;
+          if (!de.is_regular_file(fec) || fec) continue;
+          std::string ext = de.path().extension().string();
+          for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          if (ext == ".gguf") ggufs.push_back(de.path().string());
+        }
+        std::sort(ggufs.begin(), ggufs.end());
+        if (!ggufs.empty()) agnes_model_path = ggufs.front();
+      }
+    }
     if (!agnes_model_path.empty()) {
       std::string aerr;
       const double safe_gb = (std::isfinite(agnes_cache_gb) && agnes_cache_gb > 0.0)
@@ -243,13 +270,14 @@ int main(int argc, char** argv) {
           static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
       const bool split_active = (agnes_device2 >= 0 && agnes_device2 != agnes_device);
       if (agnes.load(agnes_model_path, "", agnes_device, cache_bytes, agnes_ctx, aerr,
-                     agnes_device2, 32u, false, agnes_dflash2_path)) {
+                     agnes_device2, 32u, false, agnes_dflash2_path, agnes_kv_type)) {
         std::cout << "Native Agnes 3.1  : ready on GPU " << agnes_device
                   << (split_active ? ("+" + std::to_string(agnes_device2) + " Split 100% resident") : "")
                   << (agnes_dflash2_path.empty() ? "" : (" + DFlash2(drafts=" + std::to_string(agnes_drafts) + ")"))
                   << " (zero Strata, trunk+experts=" << (agnes.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
                   << " GiB, cache_cap=" << (split_active ? 0.0 : agnes_cache_gb)
-                  << " GiB, ctx=" << agnes_ctx << ")\n";
+                  << " GiB, ctx=" << agnes_ctx
+                  << ", kv=" << felsic::omni::agnes31_kv_type_name(agnes_kv_type) << ")\n";
       } else {
         std::cerr << "Warning: failed to load native Agnes model: " << aerr << "\n";
       }

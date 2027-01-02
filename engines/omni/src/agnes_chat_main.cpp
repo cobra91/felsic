@@ -15,7 +15,8 @@
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
-                 "[--max-tokens N] [--cache-gb G] [--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
+                 "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--cache-gb G] "
+                 "[--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
     return 1;
   }
   std::string shard1 = argv[1];
@@ -24,6 +25,8 @@ int main(int argc, char** argv) {
   uint32_t df2_drafts = 0;
   std::string prompt = "Who are you? Reply in one short sentence.";
   uint32_t max_tokens = 48;
+  uint32_t max_ctx = 4096;
+  felsic::omni::Agnes31KvType kv_type = felsic::omni::Agnes31KvType::Q8_0;
   double cache_gb = 6.0;
   int device = 0;
   int device2 = -1;
@@ -35,6 +38,13 @@ int main(int argc, char** argv) {
     if (a == "--shard2" && i + 1 < argc) shard2 = argv[++i];
     else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
     else if (a == "--max-tokens" && i + 1 < argc) max_tokens = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    else if (a == "--ctx" && i + 1 < argc) max_ctx = std::clamp<uint32_t>(static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)), 512u, 32768u);
+    else if (a == "--kv-type" && i + 1 < argc) {
+      if (!felsic::omni::parse_agnes31_kv_type(argv[++i], kv_type)) {
+        std::cerr << "[FAIL] invalid --kv-type (expected fp32|fp16|q8_0|q5_0|q4_0)\n";
+        return 1;
+      }
+    }
     else if (a == "--cache-gb" && i + 1 < argc) cache_gb = std::strtod(argv[++i], nullptr);
     else if (a == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (a == "--device2" && i + 1 < argc) device2 = std::atoi(argv[++i]);
@@ -49,7 +59,7 @@ int main(int argc, char** argv) {
   const auto tl0 = std::chrono::steady_clock::now();
   const double safe_gb = (std::isfinite(cache_gb) && cache_gb > 0.0) ? std::min(cache_gb, 1024.0) : 0.0;
   const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
-  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer, enable_mtp, dflash2_path)) {
+  if (!runner.load(shard1, shard2, device, cache_bytes, max_ctx, err, device2, split_layer, enable_mtp, dflash2_path, kv_type)) {
     std::cerr << "[FAIL] load: " << err << "\n";
     return 1;
   }
@@ -59,12 +69,13 @@ int main(int argc, char** argv) {
             << "[OK] Loaded Agnes 3.1 Flash (100% native Felsic, zero Strata) in " << load_s << " s\n"
             << "     trunk_vram=" << (runner.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0)) << " GiB"
             << "  state_vram=" << (runner.state_vram_bytes() / (1024.0 * 1024.0)) << " MiB"
+            << "  kv=" << felsic::omni::agnes31_kv_type_name(runner.kv_type())
             << "  expert_cache_cap=" << (runner.expert_cache_bytes() / (1024.0 * 1024.0 * 1024.0)) << " GiB"
             << "  vocab=" << runner.tokenizer().vocab_size() << "\n";
 
   felsic::omni::Agnes31GenerateParams params;
   params.max_new_tokens = max_tokens;
-  params.max_seq_len = 2048u;
+  params.max_seq_len = max_ctx;
   params.dflash2_drafts = df2_drafts;
   std::cout << "\n> " << prompt << "\n< " << std::flush;
   params.on_token = [](const std::string& piece) {

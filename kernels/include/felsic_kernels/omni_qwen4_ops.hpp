@@ -7,8 +7,61 @@
 
 namespace felsic::kernels {
 
+// Dynamic selectable KV cache storage precision for Qwen4 / Agnes 3.1 Flash full-attention layers.
+// Per token, per layer (2 KV heads x 256 head_dim = 512 elements, 16 groups of 32):
+//   FP32: 2048 B | FP16: 1024 B | Q8_0: 576 B | Q5_0: 384 B | Q4_0: 320 B
+enum class Qwen4KvType : uint8_t {
+  FP32 = 0,
+  FP16 = 1,
+  Q8_0 = 2,
+  Q5_0 = 3,
+  Q4_0 = 4,
+};
+
+constexpr uint64_t qwen4_kv_bytes_per_token(Qwen4KvType kv_type) noexcept {
+  switch (kv_type) {
+    case Qwen4KvType::FP32: return 512ULL * 4ULL;  // 2048 B
+    case Qwen4KvType::FP16: return 512ULL * 2ULL;  // 1024 B
+    case Qwen4KvType::Q8_0: return 16ULL * 36ULL;  //  576 B (2B f16 scale + 2B pad + 32B int8)
+    case Qwen4KvType::Q5_0: return 16ULL * 24ULL;  //  384 B (2B f16 scale + 2B pad + 4B qh + 16B qs)
+    case Qwen4KvType::Q4_0: return 16ULL * 20ULL;  //  320 B (2B f16 scale + 2B pad + 16B qs)
+    default:                return 512ULL * 4ULL;
+  }
+}
+
 // Qwen4 / Agnes 3.1 Flash Hyper-Connections & hybrid attention CUDA primitives (LICENSE-KERNELS).
 #ifdef FELSIC_KERNELS_CUDA
+
+// Quantized / dynamic-precision full-attention step (scalar pos & device-pointer dpos).
+int launch_qwen4_attn_step_kv(const float* d_q_gate,
+                              const float* d_k,
+                              const float* d_v,
+                              const float* d_q_norm,
+                              const float* d_k_norm,
+                              void* d_k_cache,
+                              void* d_v_cache,
+                              float* d_out,
+                              uint32_t pos,
+                              uint32_t max_seq,
+                              Qwen4KvType kv_type,
+                              float rope_freq_base = 10000000.0f,
+                              float rms_eps = 1e-6f,
+                              void* stream = nullptr) noexcept;
+
+int launch_qwen4_attn_step_dpos_kv(const float* d_q_gate,
+                                   const float* d_k,
+                                   const float* d_v,
+                                   const float* d_q_norm,
+                                   const float* d_k_norm,
+                                   void* d_k_cache,
+                                   void* d_v_cache,
+                                   float* d_out,
+                                   const uint32_t* d_pos,
+                                   uint32_t max_seq,
+                                   Qwen4KvType kv_type,
+                                   float rope_freq_base = 10000000.0f,
+                                   float rms_eps = 1e-6f,
+                                   void* stream = nullptr) noexcept;
 
 // Per-stream RMSNorm on H[4, D]: N[s, d] = w[s, d] * H[s, d] / sqrt(mean(H[s, :]^2) + eps).
 // NOTE: GGUF weights already encode (1 + w), so multiply directly by w.

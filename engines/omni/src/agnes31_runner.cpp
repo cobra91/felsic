@@ -630,12 +630,12 @@ struct Agnes31Runner::Impl {
             }
           }
           for (uint32_t t = 0; t < m; ++t) {
-            launch_qwen4_attn_step_dpos_f32(d_v_q_gate + t * 8192u,
-                                            d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
-                                            ly.attn_q_norm, ly.attn_k_norm,
-                                            kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
-                                            d_v_pos + t, max_seq_len,
-                                            Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+            launch_qwen4_attn_step_dpos_kv(d_v_q_gate + t * 8192u,
+                                           d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
+                                           ly.attn_q_norm, ly.attn_k_norm,
+                                           kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
+                                           d_v_pos + t, kv_alloc_seq, kv_type,
+                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
           }
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
@@ -942,12 +942,12 @@ struct Agnes31Runner::Impl {
             }
           }
           for (uint32_t t = 0; t < m; ++t) {
-            launch_qwen4_attn_step_dpos_f32(d_v_q_gate + t * 8192u,
-                                            d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
-                                            ly.attn_q_norm, ly.attn_k_norm,
-                                            kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
-                                            d_v_pos + t, max_seq_len,
-                                            Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+            launch_qwen4_attn_step_dpos_kv(d_v_q_gate + t * 8192u,
+                                           d_v_kv + t * 512u, d_v_kv + m * 512u + t * 512u,
+                                           ly.attn_q_norm, ly.attn_k_norm,
+                                           kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
+                                           d_v_pos + t, kv_alloc_seq, kv_type,
+                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
           }
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
@@ -1137,8 +1137,104 @@ struct Agnes31Runner::Impl {
   // Persistent recurrent / KV states (GPU)
   std::vector<float*> gdn_conv_states; // 48 entries (non-null for linear layers)
   std::vector<float*> gdn_states;      // 48 entries
-  std::vector<float*> kv_k_caches;     // 48 entries (non-null for full-attn layers)
-  std::vector<float*> kv_v_caches;     // 48 entries
+  std::vector<void*> kv_k_caches;      // 48 entries (non-null for full-attn layers, dynamic capacity)
+  std::vector<void*> kv_v_caches;      // 48 entries
+  felsic::kernels::Qwen4KvType kv_type = felsic::kernels::Qwen4KvType::FP32;
+  uint32_t kv_alloc_seq = 0;
+
+  bool ensure_kv_capacity(uint32_t needed_seq, std::string& error) noexcept {
+    if (needed_seq <= kv_alloc_seq) return true;
+    if (needed_seq > max_seq_len) {
+      error = "kv_exceeds_max_seq";
+      return false;
+    }
+    uint32_t new_cap = (kv_alloc_seq > 0u) ? kv_alloc_seq : std::min<uint32_t>(max_seq_len, 512u);
+    while (new_cap < needed_seq && new_cap < max_seq_len) {
+      const uint32_t doubled = (new_cap <= max_seq_len / 2u) ? (new_cap * 2u) : max_seq_len;
+      new_cap = std::min<uint32_t>(max_seq_len, doubled);
+    }
+    if (new_cap < needed_seq) new_cap = needed_seq;
+
+    const uint64_t bpt = felsic::kernels::qwen4_kv_bytes_per_token(kv_type);
+    const uint64_t old_bytes = static_cast<uint64_t>(kv_alloc_seq) * bpt;
+    const uint64_t new_bytes = static_cast<uint64_t>(new_cap) * bpt;
+
+    // Synchronize active streams before reallocating KV buffers.
+    cudaSetDevice(sc[0].device_index);
+    if (sc[0].stream) cudaStreamSynchronize(sc[0].stream);
+    if (split_mode && sc[1].device_index >= 0) {
+      cudaSetDevice(sc[1].device_index);
+      if (sc[1].stream) cudaStreamSynchronize(sc[1].stream);
+    }
+
+    std::vector<void*> new_k(layers.size(), nullptr);
+    std::vector<void*> new_v(layers.size(), nullptr);
+    for (size_t l = 0; l < layers.size(); ++l) {
+      if (layers[l].linear) continue;
+      const int dev = sc[layers[l].gpu_slot].device_index;
+      cudaSetDevice(dev);
+      void* pk = nullptr;
+      void* pv = nullptr;
+      if (cudaMalloc(&pk, static_cast<size_t>(new_bytes)) != cudaSuccess || !pk ||
+          cudaMalloc(&pv, static_cast<size_t>(new_bytes)) != cudaSuccess || !pv) {
+        if (pk) cudaFree(pk);
+        if (pv) cudaFree(pv);
+        for (size_t j = 0; j < l; ++j) {
+          if (new_k[j] || new_v[j]) {
+            cudaSetDevice(sc[layers[j].gpu_slot].device_index);
+            if (new_k[j]) cudaFree(new_k[j]);
+            if (new_v[j]) cudaFree(new_v[j]);
+          }
+        }
+        cudaSetDevice(device_index);
+        (void)cudaGetLastError();
+        error = "kv_dynamic_grow_oom";
+        return false;
+      }
+      cudaMemset(pk, 0, static_cast<size_t>(new_bytes));
+      cudaMemset(pv, 0, static_cast<size_t>(new_bytes));
+      if (old_bytes > 0 && kv_k_caches[l] && kv_v_caches[l]) {
+        cudaMemcpy(pk, kv_k_caches[l], static_cast<size_t>(old_bytes), cudaMemcpyDeviceToDevice);
+        cudaMemcpy(pv, kv_v_caches[l], static_cast<size_t>(old_bytes), cudaMemcpyDeviceToDevice);
+      }
+      new_k[l] = pk;
+      new_v[l] = pv;
+    }
+
+    for (size_t l = 0; l < layers.size(); ++l) {
+      if (layers[l].linear) continue;
+      cudaSetDevice(sc[layers[l].gpu_slot].device_index);
+      if (kv_k_caches[l]) cudaFree(kv_k_caches[l]);
+      if (kv_v_caches[l]) cudaFree(kv_v_caches[l]);
+      kv_k_caches[l] = new_k[l];
+      kv_v_caches[l] = new_v[l];
+    }
+
+    // Invalidate captured CUDA Graphs because KV cache device pointers changed.
+    const int n_slots = split_mode ? 2 : 1;
+    for (int s = 0; s < n_slots; ++s) {
+      if (sc[s].device_index < 0) continue;
+      cudaSetDevice(sc[s].device_index);
+      if (sc[s].graph_exec) {
+        cudaGraphExecDestroy(sc[s].graph_exec);
+        sc[s].graph_exec = nullptr;
+      }
+      sc[s].graph_captured = false;
+    }
+    cudaSetDevice(device_index);
+    if (verify_graph_exec) {
+      cudaGraphExecDestroy(verify_graph_exec);
+      verify_graph_exec = nullptr;
+    }
+    verify_graph_m = 0;
+    if (prefill_graph_exec) {
+      cudaGraphExecDestroy(prefill_graph_exec);
+      prefill_graph_exec = nullptr;
+    }
+    prefill_graph_m = 0;
+    kv_alloc_seq = new_cap;
+    return true;
+  }
   float* d_ple_b_hist = nullptr;       // [10, 8192]
 
   // Scratch buffers (GPU) — aliased to sc[0] for minimal diff
@@ -1692,9 +1788,9 @@ struct Agnes31Runner::Impl {
           dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
                         S.d_x, S.d_kv + 512u, 512u, 2048u, st);
         }
-        launch_qwen4_attn_step_dpos_f32(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
-                                        kv_k_caches[l], kv_v_caches[l], S.d_attn_out, S.d_pos, max_seq_len,
-                                        Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+        launch_qwen4_attn_step_dpos_kv(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
+                                       kv_k_caches[l], kv_v_caches[l], S.d_attn_out, S.d_pos, kv_alloc_seq, kv_type,
+                                       Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
         dispatch_gemv(ly.attn_output.type, ly.attn_output.d_ptr,
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
@@ -2116,9 +2212,9 @@ struct Agnes31Runner::Impl {
           dispatch_gemv(ly.attn_v.type, ly.attn_v.d_ptr,
                         S.d_x, S.d_kv + 512u, 512u, 2048u, st);
         }
-        launch_qwen4_attn_step_f32(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
-                                   kv_k_caches[l], kv_v_caches[l], S.d_attn_out, pos, max_seq_len,
-                                   Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+        launch_qwen4_attn_step_kv(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
+                                  kv_k_caches[l], kv_v_caches[l], S.d_attn_out, pos, kv_alloc_seq, kv_type,
+                                  Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
         dispatch_gemv(ly.attn_output.type, ly.attn_output.d_ptr,
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
@@ -2337,12 +2433,15 @@ bool Agnes31Runner::load(const std::string& shard1_path,
                          int second_device_index,
                          uint32_t split_layer,
                          bool load_mtp,
-                         const std::string& dflash2_path) {
+                         const std::string& dflash2_path,
+                         Agnes31KvType kv_type) {
   unload();
   auto* im = new Impl();
   im->device_index = device_index;
   im->second_device_index = second_device_index;
   im->split_mode = (second_device_index >= 0 && second_device_index != device_index);
+  im->kv_type = static_cast<felsic::kernels::Qwen4KvType>(kv_type);
+  kv_type_ = kv_type;
   im->output_slot = im->split_mode ? 1 : 0;
   im->split_layer = std::max(1u, std::min(Agnes31Config::kTrunkLayers - 1u, split_layer));
   im->max_seq_len = std::max(64u, max_seq_len);
@@ -2395,6 +2494,9 @@ bool Agnes31Runner::load(const std::string& shard1_path,
   im->gdn_states.assign(Agnes31Config::kTrunkLayers, nullptr);
   im->kv_k_caches.assign(Agnes31Config::kTrunkLayers, nullptr);
   im->kv_v_caches.assign(Agnes31Config::kTrunkLayers, nullptr);
+  im->kv_alloc_seq = std::min<uint32_t>(im->max_seq_len, 512u);
+  const uint64_t init_kv_bytes = static_cast<uint64_t>(im->kv_alloc_seq) *
+                                 felsic::kernels::qwen4_kv_bytes_per_token(im->kv_type);
 
   uint64_t state_b = 0;
   for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
@@ -2423,14 +2525,23 @@ bool Agnes31Runner::load(const std::string& shard1_path,
            im->alloc_scratch(&im->gdn_conv_states[l], 4u * 8192u, state_b, error) &&
            im->alloc_scratch(&im->gdn_states[l], 32u * 128u * 128u, state_b, error);
     } else {
+      auto alloc_kv = [&](void** ptr) -> bool {
+        if (cudaMalloc(ptr, static_cast<size_t>(init_kv_bytes)) != cudaSuccess || !*ptr) {
+          error = "kv_cache_alloc_failed";
+          return false;
+        }
+        cudaMemset(*ptr, 0, static_cast<size_t>(init_kv_bytes));
+        state_b += init_kv_bytes;
+        return true;
+      };
       ok = im->upload_matrix(p + "attn_q.weight", ly.attn_q, trunk_b, error, ly.gpu_slot) &&
            im->upload_matrix(p + "attn_k.weight", ly.attn_k, trunk_b, error, ly.gpu_slot) &&
            im->upload_matrix(p + "attn_v.weight", ly.attn_v, trunk_b, error, ly.gpu_slot) &&
            im->upload_matrix(p + "attn_output.weight", ly.attn_output, trunk_b, error, ly.gpu_slot) &&
            im->upload_f32_vec(p + "attn_q_norm.weight", &ly.attn_q_norm, trunk_b, error, ly.gpu_slot) &&
            im->upload_f32_vec(p + "attn_k_norm.weight", &ly.attn_k_norm, trunk_b, error, ly.gpu_slot) &&
-           im->alloc_scratch(&im->kv_k_caches[l], static_cast<uint64_t>(im->max_seq_len) * 512u, state_b, error) &&
-           im->alloc_scratch(&im->kv_v_caches[l], static_cast<uint64_t>(im->max_seq_len) * 512u, state_b, error);
+           alloc_kv(&im->kv_k_caches[l]) &&
+           alloc_kv(&im->kv_v_caches[l]);
     }
     if (!ok) { unload(); return false; }
 
@@ -2829,10 +2940,12 @@ void Agnes31Runner::reset_state() noexcept {
       cudaMemsetAsync(impl_->gdn_conv_states[l], 0, 4u * 8192u * sizeof(float), st);
     if (l < impl_->gdn_states.size() && impl_->gdn_states[l])
       cudaMemsetAsync(impl_->gdn_states[l], 0, 32u * 128u * 128u * sizeof(float), st);
+    const uint64_t kv_clear_bytes = static_cast<uint64_t>(impl_->kv_alloc_seq) *
+                                    felsic::kernels::qwen4_kv_bytes_per_token(impl_->kv_type);
     if (l < impl_->kv_k_caches.size() && impl_->kv_k_caches[l])
-      cudaMemsetAsync(impl_->kv_k_caches[l], 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), st);
+      cudaMemsetAsync(impl_->kv_k_caches[l], 0, static_cast<size_t>(kv_clear_bytes), st);
     if (l < impl_->kv_v_caches.size() && impl_->kv_v_caches[l])
-      cudaMemsetAsync(impl_->kv_v_caches[l], 0, static_cast<uint64_t>(impl_->max_seq_len) * 512u * sizeof(float), st);
+      cudaMemsetAsync(impl_->kv_v_caches[l], 0, static_cast<size_t>(kv_clear_bytes), st);
   }
   cudaSetDevice(impl_->device_index);
   if (impl_->d_ple_b_hist) cudaMemsetAsync(impl_->d_ple_b_hist, 0, 10u * 8192u * sizeof(float), impl_->sc[0].stream);
@@ -2883,6 +2996,9 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
   }
 
   res.prompt_tokens = static_cast<uint32_t>(prompt_ids.size());
+  if (!impl_->ensure_kv_capacity(res.prompt_tokens, res.error)) {
+    return res;
+  }
   const auto t0 = Clock::now();
   int32_t next_tok = 0;
   std::string fwd_err;
@@ -2992,6 +3108,9 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
     uint32_t step = 0;
     while (step < params.max_new_tokens && pos < max_ctx) {
       if (tokenizer_.is_stop_token(next_tok)) break;
+      if (!impl_->ensure_kv_capacity(std::min<uint32_t>(max_ctx, pos + Agnes31Runner::Impl::kMaxVerifyM), res.error)) {
+        return res;
+      }
       out_ids.push_back(next_tok);
       const std::string piece0 = tokenizer_.decode_token(next_tok);
       res.text += piece0;
@@ -3063,6 +3182,9 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
       impl_->lru_pending = false;
     }
   } else for (uint32_t step = 0; step < params.max_new_tokens && pos < max_ctx; ++step) {
+    if (!impl_->ensure_kv_capacity(pos + 1u, res.error)) {
+      return res;
+    }
     if (tokenizer_.is_stop_token(next_tok)) break;
     out_ids.push_back(next_tok);
     const std::string piece = tokenizer_.decode_token(next_tok);
