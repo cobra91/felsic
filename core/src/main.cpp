@@ -283,7 +283,8 @@ int main(int argc, char** argv) {
       }
       aec.clear();
       if (lazy_agnes_path.empty() && std::filesystem::is_directory(agnes_dir, aec) && !aec) {
-        std::vector<std::string> ggufs;
+        std::string best_path;
+        uintmax_t best_size = 0;
         for (const auto& de : std::filesystem::recursive_directory_iterator(
                  agnes_dir, std::filesystem::directory_options::skip_permission_denied, aec)) {
           if (aec) break;
@@ -291,10 +292,17 @@ int main(int argc, char** argv) {
           if (!de.is_regular_file(fec) || fec) continue;
           std::string ext = de.path().extension().string();
           for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-          if (ext == ".gguf") ggufs.push_back(de.path().string());
+          if (ext != ".gguf") continue;
+          std::string fname = de.path().filename().string();
+          for (char& c : fname) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          if (fname.find("dflash2") != std::string::npos || fname.find("mmproj") != std::string::npos) continue;
+          const uintmax_t sz = de.file_size(fec);
+          if (!fec && sz > best_size) {
+            best_size = sz;
+            best_path = de.path().string();
+          }
         }
-        std::sort(ggufs.begin(), ggufs.end());
-        if (!ggufs.empty()) lazy_agnes_path = ggufs.front();
+        if (!best_path.empty()) lazy_agnes_path = best_path;
       }
     }
     http_cfg.agnes_model_path = lazy_agnes_path;

@@ -93,8 +93,10 @@ private:
   MediaEngine& media_;
   omni::Agnes31Runner* agnes_ = nullptr;
   std::mutex agnes_mu_;
+  std::mutex swap_mu_; // Serializes ensure_agnes_loaded() and ensure_omni_running() (acquired before agnes_mu_/omni_mu_).
   mutable std::mutex omni_mu_;
   intptr_t omni_proc_ = 0; // HANDLE on Windows, pid_t on POSIX
+  intptr_t omni_job_ = 0;  // Windows Job Object HANDLE (KILL_ON_JOB_CLOSE)
   HttpServerConfig cfg_;
   std::string csrf_token_;
   mutable std::mutex duplex_mu_;
