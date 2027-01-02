@@ -26,6 +26,17 @@ struct HttpServerConfig {
   std::string duplex_ws_url;
   uint32_t agnes_dflash2_drafts = 5;
   uint32_t agnes_max_seq_len = 4096;
+  // Lazy-load / auto-swap configuration (ZERO VRAM used at startup until first request).
+  std::string agnes_model_path;
+  std::string agnes_dflash2_path;
+  double agnes_cache_gb = 6.0;
+  int agnes_device = 0;
+  int agnes_device2 = -1;
+  uint32_t agnes_split_layer = 32;
+  omni::Agnes31KvType agnes_kv_type = omni::Agnes31KvType::Q8_0;
+  std::string omni_bin_path;
+  std::string omni_model_path;
+  int omni_port = 8080;
 };
 
 class HttpServer {
@@ -69,6 +80,12 @@ private:
                              const std::string& auth_header,
                              const std::string& allowed_origin);
 
+  bool ensure_agnes_loaded(std::string& out_error);
+  bool unload_agnes();
+  bool ensure_omni_running(int port, std::string& out_error);
+  bool stop_omni();
+  bool is_omni_managed_running() const;
+
   DeviceManager& dm_;
   Scheduler& sched_;
   StrataBridge& strata_;
@@ -76,6 +93,8 @@ private:
   MediaEngine& media_;
   omni::Agnes31Runner* agnes_ = nullptr;
   std::mutex agnes_mu_;
+  mutable std::mutex omni_mu_;
+  intptr_t omni_proc_ = 0; // HANDLE on Windows, pid_t on POSIX
   HttpServerConfig cfg_;
   std::string csrf_token_;
   mutable std::mutex duplex_mu_;

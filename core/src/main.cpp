@@ -71,6 +71,8 @@ void print_help() {
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
       << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
+      << "  --omni-bin <path>      Optional llama-omni-server binary for on-demand Live TTS/Vision swap\n"
+      << "  --omni-model <path>    Optional MiniCPM-o 5.5 GGUF for on-demand Live TTS/Vision swap\n"
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
       << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
@@ -97,6 +99,8 @@ int main(int argc, char** argv) {
   std::string agnes_model_path;
   std::string agnes_dflash2_path;
   std::string agnes_mmproj_path;
+  std::string omni_bin_path;
+  std::string omni_model_path;
   uint32_t agnes_drafts = 5;
   uint32_t agnes_ctx = 4096;
   felsic::omni::Agnes31KvType agnes_kv_type = felsic::omni::Agnes31KvType::Q8_0;
@@ -165,6 +169,10 @@ int main(int argc, char** argv) {
       agnes_device = std::atoi(argv[++i]);
     } else if (arg == "--agnes-device2" && i + 1 < argc) {
       agnes_device2 = std::atoi(argv[++i]);
+    } else if (arg == "--omni-bin" && i + 1 < argc) {
+      omni_bin_path = argv[++i];
+    } else if (arg == "--omni-model" && i + 1 < argc) {
+      omni_model_path = argv[++i];
     } else if (arg == "--sd-cli" && i + 1 < argc) {
       // Deprecated no-op kept for backward CLI compatibility (Klein 9B is now native).
       media_cfg.sd_cli_path = argv[++i];
@@ -251,6 +259,80 @@ int main(int argc, char** argv) {
     felsic::omni::Agnes31Runner agnes;
     http_cfg.agnes_dflash2_drafts = agnes_dflash2_path.empty() ? 0u : agnes_drafts;
     http_cfg.agnes_max_seq_len = agnes_ctx;
+    http_cfg.agnes_cache_gb = agnes_cache_gb;
+    http_cfg.agnes_device = agnes_device;
+    http_cfg.agnes_device2 = agnes_device2;
+    http_cfg.agnes_kv_type = agnes_kv_type;
+
+    // Discover Agnes model path lazily (ZERO VRAM preloaded at startup).
+    std::string lazy_agnes_path = agnes_model_path;
+    if (lazy_agnes_path.empty()) {
+      std::error_code aec;
+      const std::filesystem::path agnes_dir = std::filesystem::path(media_cfg.models_dir) / "agnes-3.1-flash";
+      const std::filesystem::path marker = agnes_dir / "imported.json";
+      if (std::filesystem::is_regular_file(marker, aec) && !aec) {
+        std::ifstream mf(marker);
+        if (mf.is_open()) {
+          std::string raw((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+          const std::string p = felsic::json::get_string(raw, "path", "");
+          std::error_code pec;
+          if (!p.empty() && std::filesystem::is_regular_file(p, pec) && !pec) {
+            lazy_agnes_path = p;
+          }
+        }
+      }
+      aec.clear();
+      if (lazy_agnes_path.empty() && std::filesystem::is_directory(agnes_dir, aec) && !aec) {
+        std::vector<std::string> ggufs;
+        for (const auto& de : std::filesystem::recursive_directory_iterator(
+                 agnes_dir, std::filesystem::directory_options::skip_permission_denied, aec)) {
+          if (aec) break;
+          std::error_code fec;
+          if (!de.is_regular_file(fec) || fec) continue;
+          std::string ext = de.path().extension().string();
+          for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          if (ext == ".gguf") ggufs.push_back(de.path().string());
+        }
+        std::sort(ggufs.begin(), ggufs.end());
+        if (!ggufs.empty()) lazy_agnes_path = ggufs.front();
+      }
+    }
+    http_cfg.agnes_model_path = lazy_agnes_path;
+    http_cfg.agnes_dflash2_path = agnes_dflash2_path;
+
+    // Optional managed llama-omni-server for on-demand Live TTS/Vision swap (ZERO VRAM at startup).
+    // Pass --omni-bin and --omni-model explicitly, or place llama-omni-server next to felsicd.
+    if (omni_model_path.empty()) {
+      std::error_code oec;
+      const std::filesystem::path def_omni =
+          std::filesystem::path(media_cfg.models_dir) / "minicpm-o-5.5-q3" / "MiniCPM-o-5_5-mix_q3gud_im.gguf";
+      if (std::filesystem::is_regular_file(def_omni, oec) && !oec) {
+        omni_model_path = def_omni.string();
+      }
+    }
+    if (omni_bin_path.empty() && argc > 0) {
+      std::error_code bec;
+      const std::filesystem::path exe_dir = std::filesystem::path(argv[0]).parent_path();
+#ifdef _WIN32
+      const std::filesystem::path sibling = exe_dir / "llama-omni-server.exe";
+#else
+      const std::filesystem::path sibling = exe_dir / "llama-omni-server";
+#endif
+      if (std::filesystem::is_regular_file(sibling, bec) && !bec) {
+        omni_bin_path = sibling.string();
+      }
+    }
+    http_cfg.omni_bin_path = omni_bin_path;
+    http_cfg.omni_model_path = omni_model_path;
+    if (!http_cfg.omni_bin_path.empty() && !http_cfg.omni_model_path.empty() &&
+        http_cfg.duplex_ws_url.empty()) {
+      http_cfg.duplex_ws_url = "ws://127.0.0.1:8080/backend";
+      std::cout << "Live Omni swap    : ready on demand (" << http_cfg.duplex_ws_url << ")\n";
+    }
+    if (!http_cfg.agnes_model_path.empty()) {
+      std::cout << "Native Agnes 3.1  : ready on demand (lazy load, 0 MiB at startup)\n";
+    }
+
     // Only load Agnes eagerly when explicitly requested via --agnes-model
     // (never silently preload ~9 GiB of VRAM at daemon startup).
     if (!agnes_model_path.empty()) {
@@ -321,7 +403,7 @@ int main(int argc, char** argv) {
 
     felsic::MediaEngine media(dm, sched, media_cfg);
     media.start();
-    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg, agnes.is_loaded() ? &agnes : nullptr);
+    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg, &agnes);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
