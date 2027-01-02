@@ -4,6 +4,7 @@
 
 #include "felsic/omni/agnes31_runner.hpp"
 #include "felsic/omni/dflash2_runner.hpp"
+#include "felsic/omni/p2p_safe.hpp"
 
 #include "felsic_kernels/omni_mono_moe.hpp"
 #include "felsic_kernels/omni_ops.hpp"
@@ -193,6 +194,7 @@ inline void dispatch_gemv(uint32_t type, const uint8_t* d_w, const float* d_x, f
 struct DevLayer {
   bool linear = false;
   bool experts_resident = false;
+  bool peer_pinned = false;
   int gpu_slot = 0; // 0 = primary GPU, 1 = secondary GPU (Dual-GPU Split)
   const float* hc_attn_norm = nullptr;
   DevMatrix hc_attn_down_inject;
@@ -293,6 +295,9 @@ struct GpuScratch {
 struct Agnes31Runner::Impl {
   int device_index = 0;
   int second_device_index = -1;
+  int peer_device_index = -1;
+  bool peer_p2p_enabled = false;
+  std::vector<uint8_t*> peer_allocs;
   bool split_mode = false;
   uint32_t split_layer = 24;
   uint32_t max_seq_len = 2048;
@@ -860,7 +865,7 @@ struct Agnes31Runner::Impl {
     uint64_t seen[4];
     for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
       const DevLayer& ly = layers[l];
-      if (ly.experts_resident) continue;
+      if (ly.experts_resident || ly.peer_pinned) continue;
       seen[0] = seen[1] = seen[2] = seen[3] = 0ULL;
       const HostExperts* hes[3] = {&ly.gate_exps, &ly.up_exps, &ly.down_exps};
       const size_t base = static_cast<size_t>(l) * kTopkLogMaxTok * 8u;
@@ -2698,11 +2703,13 @@ bool Agnes31Runner::load(const std::string& shard1_path,
                          uint32_t split_layer,
                          bool load_mtp,
                          const std::string& dflash2_path,
-                         Agnes31KvType kv_type) {
+                         Agnes31KvType kv_type,
+                         int peer_device_index) {
   unload();
   auto* im = new Impl();
   im->device_index = device_index;
   im->second_device_index = second_device_index;
+  im->peer_device_index = peer_device_index;
   im->split_mode = (second_device_index >= 0 && second_device_index != device_index);
   im->kv_type = static_cast<felsic::kernels::Qwen4KvType>(kv_type);
   kv_type_ = kv_type;
@@ -3039,6 +3046,97 @@ bool Agnes31Runner::load(const std::string& shard1_path,
     }
   }
 
+  // Peer Mode (--peer-gpu): pin overflow layers into GPU 1 VRAM over verified bidirectional PCIe P2P.
+  // Primary GPU 0 keeps 100% of trunk + DFlash2 + hot expert LRU arena; GPU 1 holds full expert layers
+  // directly addressable from GPU 0 kernels via d_res_ptr[k][e] (zero host RAM misses!).
+  if (peer_device_index >= 0 && peer_device_index != device_index &&
+      !im->split_mode && im->mono_zero_sync_enabled) {
+    const P2PStatus p2p = negotiate_p2p(device_index, peer_device_index);
+    std::fprintf(stderr, "[P2P] primary=%d peer=%d enabled=%d native_atomics=%d roundtrip_ms=%.3f reason=%s\n",
+                 device_index, peer_device_index, p2p.enabled ? 1 : 0,
+                 p2p.native_atomics ? 1 : 0, p2p.roundtrip_ms, p2p.reason);
+    if (p2p.enabled) {
+      im->peer_p2p_enabled = true;
+      // Fill GPU 0's free LRU arena FIRST with full layers (fastest RTX 5080 VRAM!),
+      // then put all remaining layers into GPU 1 (RTX 4060 Ti peer VRAM pool)!
+      uint32_t gpu0_pinned = 0u;
+      uint32_t peer_pinned = 0u;
+      uint64_t peer_used = 0ULL;
+      size_t p_free = 0, p_total = 0;
+      cudaSetDevice(peer_device_index);
+      const bool got_p = (cudaMemGetInfo(&p_free, &p_total) == cudaSuccess);
+      const uint64_t p_reserve = 512ULL * 1024ULL * 1024ULL;
+      const uint64_t p_budget = (got_p && p_free > p_reserve) ? (p_free - p_reserve) : 0ULL;
+      std::vector<const uint8_t*> ptr_tbl(256u, nullptr);
+
+      for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
+        DevLayer& ly = im->layers[l];
+        const HostExperts* hes[3] = {&ly.gate_exps, &ly.up_exps, &ly.down_exps};
+        const uint64_t layer_bytes = hes[0]->total_bytes + hes[1]->total_bytes + hes[2]->total_bytes;
+
+        // Try GPU 0 LRU arena first (256 * 3 = 768 slots per full layer)
+        if (im->d_lru_arena && im->lru_next_alloc + 768u <= im->lru_slot_count) {
+          cudaSetDevice(device_index);
+          for (int k = 0; k < 3; ++k) {
+            for (uint32_t e = 0; e < 256u; ++e) {
+              uint8_t* dst = im->d_lru_arena + static_cast<size_t>(im->lru_next_alloc++) * im->lru_slot_bytes;
+              cudaMemcpy(dst, hes[k]->base + static_cast<size_t>(e) * hes[k]->expert_bytes,
+                         static_cast<size_t>(hes[k]->expert_bytes), cudaMemcpyHostToDevice);
+              ptr_tbl[e] = dst;
+            }
+            cudaMemcpy(ly.d_res_ptr[k], ptr_tbl.data(), 256u * sizeof(const uint8_t*), cudaMemcpyHostToDevice);
+          }
+          ly.peer_pinned = true;
+          ++gpu0_pinned;
+          continue;
+        }
+
+        // Otherwise spill the entire layer to GPU 1 peer VRAM pool (direct P2P pointers!)
+        if (peer_used + layer_bytes <= p_budget) {
+          cudaSetDevice(peer_device_index);
+          uint8_t* dev_k[3] = {nullptr, nullptr, nullptr};
+          bool alloc_ok = true;
+          for (int k = 0; k < 3; ++k) {
+            void* p = nullptr;
+            if (cudaMalloc(&p, static_cast<size_t>(hes[k]->total_bytes)) != cudaSuccess || !p) {
+              alloc_ok = false;
+              break;
+            }
+            dev_k[k] = static_cast<uint8_t*>(p);
+            im->peer_allocs.push_back(dev_k[k]);
+            if (cudaMemcpy(dev_k[k], hes[k]->base, static_cast<size_t>(hes[k]->total_bytes),
+                           cudaMemcpyHostToDevice) != cudaSuccess) {
+              alloc_ok = false;
+              break;
+            }
+          }
+          if (alloc_ok) {
+            cudaSetDevice(device_index);
+            for (int k = 0; k < 3; ++k) {
+              for (uint32_t e = 0; e < 256u; ++e) {
+                ptr_tbl[e] = dev_k[k] + static_cast<size_t>(e) * hes[k]->expert_bytes;
+              }
+              cudaMemcpy(ly.d_res_ptr[k], ptr_tbl.data(), 256u * sizeof(const uint8_t*), cudaMemcpyHostToDevice);
+            }
+            peer_used += layer_bytes;
+            ly.peer_pinned = true;
+            ++peer_pinned;
+          } else {
+            (void)cudaGetLastError();
+          }
+        }
+      }
+      cudaSetDevice(device_index);
+      if (gpu0_pinned + peer_pinned == Agnes31Config::kTrunkLayers) {
+        im->lru_next_alloc = im->lru_slot_count; // mark arena full so CUDA-Graph fast path activates!
+      }
+      std::fprintf(stderr, "[P2P] pinned full layers: gpu0=%u  peer_gpu%d=%u  (peer_used=%.2f GiB / %.2f GiB)\n",
+                   gpu0_pinned, peer_device_index, peer_pinned,
+                   static_cast<double>(peer_used) / (1024.0 * 1024.0 * 1024.0),
+                   static_cast<double>(p_budget) / (1024.0 * 1024.0 * 1024.0));
+    }
+  }
+
   im->h_embd.resize(2048u, 0.0f);
   im->h_ple.resize(2048u, 0.0f);
   im->h_topk_idx.resize(8u, 0);
@@ -3060,6 +3158,19 @@ void Agnes31Runner::unload() noexcept {
   if (impl_->split_mode && impl_->sc[1].device_index >= 0 && impl_->sc[1].stream) {
     cudaSetDevice(impl_->sc[1].device_index);
     cudaStreamSynchronize(impl_->sc[1].stream);
+  }
+  if (!impl_->peer_allocs.empty() && impl_->peer_device_index >= 0) {
+    cudaSetDevice(impl_->peer_device_index);
+    for (uint8_t* p : impl_->peer_allocs) cudaFree(p);
+    impl_->peer_allocs.clear();
+  }
+  if (impl_->peer_p2p_enabled && impl_->peer_device_index >= 0) {
+    cudaSetDevice(impl_->sc[0].device_index);
+    (void)cudaDeviceDisablePeerAccess(impl_->peer_device_index);
+    cudaSetDevice(impl_->peer_device_index);
+    (void)cudaDeviceDisablePeerAccess(impl_->sc[0].device_index);
+    (void)cudaGetLastError();
+    impl_->peer_p2p_enabled = false;
   }
   if (impl_->sc[0].device_index >= 0) cudaSetDevice(impl_->sc[0].device_index);
   if (impl_->d_mono_ptrs) { cudaFree(impl_->d_mono_ptrs); impl_->d_mono_ptrs = nullptr; }
