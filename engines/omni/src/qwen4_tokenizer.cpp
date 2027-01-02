@@ -288,7 +288,13 @@ std::string Qwen4Tokenizer::decode_token(int32_t id) const {
   if (id < 0 || static_cast<size_t>(id) >= id_to_token_.size()) return {};
   const size_t u = static_cast<size_t>(id);
   const int32_t tt = (u < token_types_.size()) ? token_types_[u] : 1;
-  if (tt == 3) return {}; // hide control tokens
+  if (tt == 3) {
+    // Preserve reasoning delimiters so Studio UI and voice bridge can strip or collapse <think>...</think>.
+    if (id_to_token_[u] == "<think>" || id_to_token_[u] == "</think>") {
+      return id_to_token_[u];
+    }
+    return {}; // hide other control tokens
+  }
   return bytes_from_gpt2_utf8(id_to_token_[u]);
 }
 
