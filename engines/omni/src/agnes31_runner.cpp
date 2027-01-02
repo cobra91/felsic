@@ -635,7 +635,8 @@ struct Agnes31Runner::Impl {
                                            ly.attn_q_norm, ly.attn_k_norm,
                                            kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
                                            d_v_pos + t, kv_alloc_seq, kv_type,
-                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st,
+                                           attn_budget);
           }
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
@@ -947,7 +948,8 @@ struct Agnes31Runner::Impl {
                                            ly.attn_q_norm, ly.attn_k_norm,
                                            kv_k_caches[l], kv_v_caches[l], d_v_attn_out + t * 4096u,
                                            d_v_pos + t, kv_alloc_seq, kv_type,
-                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+                                           Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st,
+                                           attn_budget);
           }
           q8_gemm(ly.attn_output, d_v_attn_out, d_v_y);
         }
@@ -1141,6 +1143,7 @@ struct Agnes31Runner::Impl {
   std::vector<void*> kv_v_caches;      // 48 entries
   felsic::kernels::Qwen4KvType kv_type = felsic::kernels::Qwen4KvType::FP32;
   uint32_t kv_alloc_seq = 0;
+  uint32_t attn_budget = 2048;
 
   bool ensure_kv_capacity(uint32_t needed_seq, std::string& error) noexcept {
     if (needed_seq <= kv_alloc_seq) return true;
@@ -1790,7 +1793,7 @@ struct Agnes31Runner::Impl {
         }
         launch_qwen4_attn_step_dpos_kv(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
                                        kv_k_caches[l], kv_v_caches[l], S.d_attn_out, S.d_pos, kv_alloc_seq, kv_type,
-                                       Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+                                       Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st, attn_budget);
         dispatch_gemv(ly.attn_output.type, ly.attn_output.d_ptr,
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
@@ -2214,7 +2217,7 @@ struct Agnes31Runner::Impl {
         }
         launch_qwen4_attn_step_kv(S.d_q_gate, S.d_kv, S.d_kv + 512u, ly.attn_q_norm, ly.attn_k_norm,
                                   kv_k_caches[l], kv_v_caches[l], S.d_attn_out, pos, kv_alloc_seq, kv_type,
-                                  Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st);
+                                  Agnes31Config::kRopeFreqBase, Agnes31Config::kRmsEps, st, attn_budget);
         dispatch_gemv(ly.attn_output.type, ly.attn_output.d_ptr,
                       S.d_attn_out, S.d_y, 2048u, 4096u, st);
       }
@@ -2996,6 +2999,30 @@ Agnes31GenerateResult Agnes31Runner::generate_prompt(const std::string& prompt,
   }
 
   res.prompt_tokens = static_cast<uint32_t>(prompt_ids.size());
+  if (impl_->attn_budget != params.attn_budget) {
+    impl_->attn_budget = params.attn_budget;
+    const int n_slots = impl_->split_mode ? 2 : 1;
+    for (int s = 0; s < n_slots; ++s) {
+      if (impl_->sc[s].device_index < 0) continue;
+      cudaSetDevice(impl_->sc[s].device_index);
+      if (impl_->sc[s].graph_exec) {
+        cudaGraphExecDestroy(impl_->sc[s].graph_exec);
+        impl_->sc[s].graph_exec = nullptr;
+      }
+      impl_->sc[s].graph_captured = false;
+    }
+    cudaSetDevice(impl_->device_index);
+    if (impl_->verify_graph_exec) {
+      cudaGraphExecDestroy(impl_->verify_graph_exec);
+      impl_->verify_graph_exec = nullptr;
+    }
+    impl_->verify_graph_m = 0;
+    if (impl_->prefill_graph_exec) {
+      cudaGraphExecDestroy(impl_->prefill_graph_exec);
+      impl_->prefill_graph_exec = nullptr;
+    }
+    impl_->prefill_graph_m = 0;
+  }
   if (!impl_->ensure_kv_capacity(res.prompt_tokens, res.error)) {
     return res;
   }

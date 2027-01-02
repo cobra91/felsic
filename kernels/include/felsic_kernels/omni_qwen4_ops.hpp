@@ -33,6 +33,8 @@ constexpr uint64_t qwen4_kv_bytes_per_token(Qwen4KvType kv_type) noexcept {
 #ifdef FELSIC_KERNELS_CUDA
 
 // Quantized / dynamic-precision full-attention step (scalar pos & device-pointer dpos).
+// attn_budget: 0 = exact full attention; > 0 (e.g. 2048) = exact full attention up to attn_budget,
+// then content-aware sparse page indexer (sinks + top-scored 64-tok pages + local window).
 int launch_qwen4_attn_step_kv(const float* d_q_gate,
                               const float* d_k,
                               const float* d_v,
@@ -46,7 +48,8 @@ int launch_qwen4_attn_step_kv(const float* d_q_gate,
                               Qwen4KvType kv_type,
                               float rope_freq_base = 10000000.0f,
                               float rms_eps = 1e-6f,
-                              void* stream = nullptr) noexcept;
+                              void* stream = nullptr,
+                              uint32_t attn_budget = 0u) noexcept;
 
 int launch_qwen4_attn_step_dpos_kv(const float* d_q_gate,
                                    const float* d_k,
@@ -61,7 +64,8 @@ int launch_qwen4_attn_step_dpos_kv(const float* d_q_gate,
                                    Qwen4KvType kv_type,
                                    float rope_freq_base = 10000000.0f,
                                    float rms_eps = 1e-6f,
-                                   void* stream = nullptr) noexcept;
+                                   void* stream = nullptr,
+                                   uint32_t attn_budget = 0u) noexcept;
 
 // Per-stream RMSNorm on H[4, D]: N[s, d] = w[s, d] * H[s, d] / sqrt(mean(H[s, :]^2) + eps).
 // NOTE: GGUF weights already encode (1 + w), so multiply directly by w.

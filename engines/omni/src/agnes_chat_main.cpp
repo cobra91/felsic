@@ -15,7 +15,7 @@
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
-                 "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--cache-gb G] "
+                 "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--attn-budget N] [--cache-gb G] "
                  "[--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
     return 1;
   }
@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
   std::string prompt = "Who are you? Reply in one short sentence.";
   uint32_t max_tokens = 48;
   uint32_t max_ctx = 4096;
+  uint32_t attn_budget = 2048;
   felsic::omni::Agnes31KvType kv_type = felsic::omni::Agnes31KvType::Q8_0;
   double cache_gb = 6.0;
   int device = 0;
@@ -39,6 +40,7 @@ int main(int argc, char** argv) {
     else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
     else if (a == "--max-tokens" && i + 1 < argc) max_tokens = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     else if (a == "--ctx" && i + 1 < argc) max_ctx = std::clamp<uint32_t>(static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)), 512u, 32768u);
+    else if (a == "--attn-budget" && i + 1 < argc) attn_budget = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     else if (a == "--kv-type" && i + 1 < argc) {
       if (!felsic::omni::parse_agnes31_kv_type(argv[++i], kv_type)) {
         std::cerr << "[FAIL] invalid --kv-type (expected fp32|fp16|q8_0|q5_0|q4_0)\n";
@@ -76,6 +78,7 @@ int main(int argc, char** argv) {
   felsic::omni::Agnes31GenerateParams params;
   params.max_new_tokens = max_tokens;
   params.max_seq_len = max_ctx;
+  params.attn_budget = attn_budget;
   params.dflash2_drafts = df2_drafts;
   std::cout << "\n> " << prompt << "\n< " << std::flush;
   params.on_token = [](const std::string& piece) {

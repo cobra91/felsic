@@ -57,6 +57,8 @@ struct Agnes31GenerateParams {
   // When > 0 and DFlash2 is loaded, enables real batched-M speculative verify (M = 1 + dflash2_drafts, max 7).
   // When 0 and DFlash2 is loaded, runs probe-only mode (no verify).
   uint32_t dflash2_drafts = 0;
+  // Sparse page-indexer attention budget (0 = exact full attention, e.g. 2048 = sinks + top-8 pages + local).
+  uint32_t attn_budget = 2048;
   // Optional streaming callback invoked with each decoded UTF-8 piece. Return false to stop early.
   std::function<bool(const std::string& piece)> on_token;
 };
