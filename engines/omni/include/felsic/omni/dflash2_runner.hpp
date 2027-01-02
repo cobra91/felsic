@@ -61,6 +61,13 @@ public:
                          uint32_t pos,
                          void* stream = nullptr) noexcept;
 
+  // Batched variant for prefill: processes `m_tokens` contiguous tokens in chunks of `block_size`.
+  // Reduces DFlash2 prefill kernel launches by up to 8x with zero extra VRAM allocation.
+  bool push_context_taps_batch(const float* d_taps_concat,
+                               uint32_t m_tokens,
+                               uint32_t start_pos,
+                               void* stream = nullptr) noexcept;
+
   // Runs the 5-layer DFlash2 drafter over `m = n_drafts + 1` rows (row 0 = anchor, rows 1..n_drafts = mask).
   // `d_block_embd` is [m, hidden_size] FP32 on GPU.
   // `d_output_w` is the target model's Q6_K LM head [vocab_size, hidden_size] on GPU (non-owning).

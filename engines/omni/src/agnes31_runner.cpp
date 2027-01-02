@@ -1299,9 +1299,7 @@ struct Agnes31Runner::Impl {
     }
 
     if (dflash2.is_loaded() && d_v_taps != nullptr) {
-      for (uint32_t t = 0; t < m; ++t) {
-        dflash2.push_context_taps(d_v_taps + static_cast<size_t>(t) * 10240u, start_pos + t, st);
-      }
+      dflash2.push_context_taps_batch(d_v_taps, m, start_pos, st);
     }
     if (d_v_topk_log) {
       last_topk_log_toks = std::min(m, kTopkLogMaxTok);
