@@ -19,6 +19,9 @@ namespace felsic::omni {
 struct Agnes31GenerateParams {
   uint32_t max_new_tokens = 128;
   uint32_t max_seq_len = 2048;
+  // When > 0 and DFlash2 is loaded, enables real batched-M speculative verify (M = 1 + dflash2_drafts, max 7).
+  // When 0 and DFlash2 is loaded, runs probe-only mode (no verify).
+  uint32_t dflash2_drafts = 0;
   // Optional streaming callback invoked with each decoded UTF-8 piece. Return false to stop early.
   std::function<bool(const std::string& piece)> on_token;
 };
@@ -37,6 +40,11 @@ struct Agnes31GenerateResult {
   uint32_t mtp_draft_count = 0;
   uint32_t mtp_accepted_count = 0;
   double mtp_ms_per_draft = 0.0;
+  uint32_t dflash2_blocks = 0;
+  uint32_t dflash2_draft_count = 0;
+  uint32_t dflash2_prefix_accepted = 0;
+  uint32_t dflash2_slot0_accepted = 0;
+  double dflash2_ms_per_draft = 0.0;
   uint64_t expert_cache_hits = 0;
   uint64_t expert_cache_misses = 0;
 };
@@ -60,7 +68,8 @@ public:
             std::string& error,
             int second_device_index = -1,
             uint32_t split_layer = 32,
-            bool load_mtp = false);
+            bool load_mtp = false,
+            const std::string& dflash2_path = "");
 
   void unload() noexcept;
   bool is_loaded() const noexcept { return loaded_.load(std::memory_order_acquire); }

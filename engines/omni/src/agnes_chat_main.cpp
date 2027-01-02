@@ -15,11 +15,13 @@
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
-                 "[--max-tokens N] [--cache-gb G] [--device D] [--device2 D2] [--split-layer L] [--mtp]\n";
+                 "[--max-tokens N] [--cache-gb G] [--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
     return 1;
   }
   std::string shard1 = argv[1];
   std::string shard2;
+  std::string dflash2_path;
+  uint32_t df2_drafts = 0;
   std::string prompt = "Who are you? Reply in one short sentence.";
   uint32_t max_tokens = 48;
   double cache_gb = 6.0;
@@ -38,6 +40,8 @@ int main(int argc, char** argv) {
     else if (a == "--device2" && i + 1 < argc) device2 = std::atoi(argv[++i]);
     else if (a == "--split-layer" && i + 1 < argc) split_layer = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     else if (a == "--mtp") enable_mtp = true;
+    else if (a == "--dflash2" && i + 1 < argc) dflash2_path = argv[++i];
+    else if (a == "--df2-drafts" && i + 1 < argc) df2_drafts = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
   }
 
   felsic::omni::Agnes31Runner runner;
@@ -45,7 +49,7 @@ int main(int argc, char** argv) {
   const auto tl0 = std::chrono::steady_clock::now();
   const double safe_gb = (std::isfinite(cache_gb) && cache_gb > 0.0) ? std::min(cache_gb, 1024.0) : 0.0;
   const uint64_t cache_bytes = static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
-  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer, enable_mtp)) {
+  if (!runner.load(shard1, shard2, device, cache_bytes, 2048u, err, device2, split_layer, enable_mtp, dflash2_path)) {
     std::cerr << "[FAIL] load: " << err << "\n";
     return 1;
   }
@@ -61,6 +65,7 @@ int main(int argc, char** argv) {
   felsic::omni::Agnes31GenerateParams params;
   params.max_new_tokens = max_tokens;
   params.max_seq_len = 2048u;
+  params.dflash2_drafts = df2_drafts;
   std::cout << "\n> " << prompt << "\n< " << std::flush;
   params.on_token = [](const std::string& piece) {
     std::cout << piece << std::flush;
@@ -87,6 +92,16 @@ int main(int argc, char** argv) {
               << "  accepted=" << res.mtp_accepted_count
               << "  accept_rate=" << acc_pct << "%"
               << "  ms/draft=" << res.mtp_ms_per_draft << "\n";
+  }
+  if (res.dflash2_blocks > 0) {
+    const double slot0_pct = 100.0 * static_cast<double>(res.dflash2_slot0_accepted) / static_cast<double>(res.dflash2_blocks);
+    const double mean_tau = 1.0 + static_cast<double>(res.dflash2_prefix_accepted) / static_cast<double>(res.dflash2_blocks);
+    std::cout << "[DF2]   blocks=" << res.dflash2_blocks
+              << "  drafts=" << res.dflash2_draft_count
+              << "  prefix_acc=" << res.dflash2_prefix_accepted
+              << "  slot0_acc=" << slot0_pct << "%"
+              << "  tau=" << mean_tau
+              << "  ms/draft=" << res.dflash2_ms_per_draft << "\n";
   }
   return 0;
 }

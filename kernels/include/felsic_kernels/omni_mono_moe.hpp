@@ -66,6 +66,32 @@ bool launch_mono_moe_pull_zero_copy_3(const uint8_t* const* d_miss_src_g,
                                       uint32_t top_k,
                                       void* stream = nullptr) noexcept;
 
+// Cross-token deduplicated 3-matrix (gate, up, down) route_split for batched-M verify (total_picks = m * top_k <= 64).
+// Reuses the first occurrence's VRAM or staging pointer for duplicate expert IDs and sets duplicate miss_src = nullptr,
+// eliminating redundant zero-copy PCIe transfers across tokens in the same verify batch.
+bool launch_mono_moe_route_dedup_3(const int32_t* d_topk_idx,
+                                   const uint8_t* const* d_res_g,
+                                   const uint8_t* const* d_res_u,
+                                   const uint8_t* const* d_res_d,
+                                   const uint8_t* d_host_g,
+                                   const uint8_t* d_host_u,
+                                   const uint8_t* d_host_d,
+                                   uint8_t* d_stage_g,
+                                   uint8_t* d_stage_u,
+                                   uint8_t* d_stage_d,
+                                   uint64_t bytes_g,
+                                   uint64_t bytes_u,
+                                   uint64_t bytes_d,
+                                   uint32_t num_experts,
+                                   uint32_t total_picks,
+                                   const uint8_t** d_out_ptrs_g,
+                                   const uint8_t** d_out_ptrs_u,
+                                   const uint8_t** d_out_ptrs_d,
+                                   const uint8_t** d_miss_src_g,
+                                   const uint8_t** d_miss_src_u,
+                                   const uint8_t** d_miss_src_d,
+                                   void* stream = nullptr) noexcept;
+
 #endif // FELSIC_KERNELS_CUDA
 
 } // namespace felsic::kernels

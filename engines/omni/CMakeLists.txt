@@ -7,6 +7,7 @@ add_library(felsic_omni STATIC
   src/agnes31_loader.cpp
   src/qwen4_tokenizer.cpp
   src/agnes31_runner.cpp
+  src/dflash2_runner.cpp
 )
 
 target_include_directories(felsic_omni PUBLIC
