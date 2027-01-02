@@ -9,13 +9,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] "
+    std::cerr << "Usage: felsic_agnes_chat <shard1.gguf> [--shard2 path] [--prompt text] [--prompt-file path] "
                  "[--max-tokens N] [--ctx N] [--kv-type fp32|fp16|q8_0|q5_0|q4_0] [--attn-budget N] "
                  "[--mmproj path] [--cache-gb G] "
                  "[--device D] [--device2 D2] [--split-layer L] [--mtp] [--dflash2 path] [--df2-drafts N]\n";
@@ -41,6 +43,16 @@ int main(int argc, char** argv) {
     const std::string a = argv[i];
     if (a == "--shard2" && i + 1 < argc) shard2 = argv[++i];
     else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
+    else if (a == "--prompt-file" && i + 1 < argc) {
+      std::ifstream pf(argv[++i], std::ios::binary);
+      if (!pf) {
+        std::cerr << "[FAIL] cannot open --prompt-file\n";
+        return 1;
+      }
+      std::ostringstream ss;
+      ss << pf.rdbuf();
+      prompt = ss.str();
+    }
     else if (a == "--max-tokens" && i + 1 < argc) max_tokens = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     else if (a == "--ctx" && i + 1 < argc) max_ctx = std::clamp<uint32_t>(static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)), 512u, 32768u);
     else if (a == "--attn-budget" && i + 1 < argc) attn_budget = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));

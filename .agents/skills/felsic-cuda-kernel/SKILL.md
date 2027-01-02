@@ -7,6 +7,13 @@ description: Step-by-step workflow to design, implement, verify against an FP32 
 
 Follow this exact discipline for every new kernel or optimization in `kernels/`.
 
+## 0. Reuse Existing `kernels/` Primitives FIRST (Zero Reinvention)
+Before writing any new CUDA kernel or shipping a fallback loop, audit what already exists in `kernels/include/felsic_kernels/`:
+- **Prefill / Batched GEMM (Tensor Cores)**: `quant_gemm_tc.hpp` (`launch_gemm_split_q8_0_imma`, `launch_gemm_int8_imma_gk`, `launch_gemm_bf16_hmma`, `launch_gemm_split_nvfp4_hmma`).
+- **Hybrid Attention / GDN (Tensor Cores)**: `omni_gdn_tc.hpp`, `attn_tc.hpp`, `omni_qwen4_ops.hpp`.
+- **Decode MoE (`MMVQ` / `__dp4a` / dedup)**: `omni_qwen4_moe.hpp`, `omni_mono_moe.hpp`, `quant_mmvq_k.hpp`, `quant_mmvq_fp4_iq.hpp`.
+- **Rule**: Never ship `M <= 8` MMVQ as a "final" prefill when `M >= 16` can use `IMMA.16832` / `HMMA.16816` Tensor Cores.
+
 ## 1. Licensing & Location Gate (Mandatory)
 - **All new custom CUDA kernels MUST live inside `kernels/`** (`include/felsic_kernels/` and `src/`).
 - **Never** place new Felsic kernels inside `third_party/strata/`.
@@ -51,7 +58,17 @@ Apply **one change at a time** and re-measure both **parity** and **speed**:
 6. Async overlap (`cudaMemcpyAsync` on pinned host buffers + dedicated prefetch stream for **`LES 2.0`** expert streaming).
 7. Always keep a clean fallback path for older architectures or mismatched shapes.
 
-## 6. Verification & Shipping Gate
+## 6. Reference Walkthrough: Spec → Felsic `kernels/` (Clean-Room)
+When implementing a high-speed kernel from a verified mathematical specification or reference layout:
+1. **Read the spec, never copy-paste external code**: extract exact tensor layout, quantization block bytes (e.g., `Q8_0` = 34 B/32, `IQ4_XS` = 136 B/256), tile shape (`BM`/`BN`/`BK`), and math (RoPE pairing, RMSNorm `(1+w)` convention, activation scaling).
+2. **Separate decode vs prefill**:
+   - **Decode (`M=1..8`)**: memory-bandwidth bound → `cp.async` 16 B double-buffered `MMVQ` + `Q8_1 __dp4a` + shared-expert/router fusion + CUDA Graph.
+   - **Prefill (`M=64..256`)**: compute bound → 3-stage `cp.async.cg 16B` + XOR-swizzled SMEM + `ldmatrix` + `mma.sync` (`IMMA.16832` / `HMMA.16816`).
+3. **Verify `ptxas -v` on every compile**: require **`0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads`** on both `sm_89` and `sm_120`.
+4. **Eliminate host/GPU sync stalls**: use persistent host staging for async LRU updates, `cudaStreamWaitEvent` instead of `cudaDeviceSynchronize()`, and invalidate CUDA Graphs whenever buffer pointers or kernel parameters change.
+5. **Measure before/after with real numbers** on identical prompt/context sizes before moving to the next lever.
+
+## 7. Verification & Shipping Gate
 - Pass **100% parity + unit tests** (`ctest -C Release --output-on-failure`).
 - Re-measure speedup vs baseline on **both `RTX 5080` and `RTX 4060 Ti`** (when available) — **never extrapolate or publish unmeasured numbers**.
 - Commit one kernel / one measured improvement per commit with real benchmark output in the commit message (plain Markdown, zero parasitic LaTeX).

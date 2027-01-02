@@ -10,6 +10,7 @@
 #include "felsic_kernels/omni_quant_dispatch.hpp"
 #include "felsic_kernels/omni_qwen4_moe.hpp"
 #include "felsic_kernels/omni_qwen4_ops.hpp"
+#include "felsic_kernels/quant_gemm_tc.hpp"
 #include "felsic_kernels/quant_mmvq.hpp"
 #include "felsic_kernels/quant_pack.hpp"
 
@@ -156,6 +157,8 @@ void dequant_row_generic(const TensorView& tv, uint64_t row_idx, float* out) noe
 
 struct DevMatrix {
   const uint8_t* d_ptr = nullptr;
+  mutable int8_t* d_sq8_q = nullptr;
+  mutable uint16_t* d_sq8_d = nullptr;
   uint32_t type = 0;
   uint32_t rows = 0;
   uint32_t cols = 0;
@@ -552,6 +555,31 @@ struct Agnes31Runner::Impl {
     auto q8_gemm = [&](const DevMatrix& M_w, const float* d_in, float* d_out) {
       if (M_w.type == 8u) {
         launch_quantize_f32_to_q8_1(d_in, d_v_q8, m, M_w.cols, st);
+        if (m >= 16u && (M_w.cols & 31u) == 0u) {
+          if (!M_w.d_sq8_q) {
+            void* pq = nullptr;
+            void* pd = nullptr;
+            const size_t nq = static_cast<size_t>(M_w.rows) * M_w.cols;
+            const size_t nd = static_cast<size_t>(M_w.rows) * (M_w.cols >> 5) * sizeof(uint16_t);
+            if (cudaMalloc(&pq, nq) == cudaSuccess && cudaMalloc(&pd, nd) == cudaSuccess) {
+              M_w.d_sq8_q = static_cast<int8_t*>(pq);
+              M_w.d_sq8_d = static_cast<uint16_t*>(pd);
+              sc[0].allocs.push_back(static_cast<uint8_t*>(pq));
+              sc[0].allocs.push_back(static_cast<uint8_t*>(pd));
+              launch_split_repack_q8_0(reinterpret_cast<const BlockQ8_0*>(M_w.d_ptr),
+                                       M_w.d_sq8_q, M_w.d_sq8_d, M_w.rows, M_w.cols, st);
+            } else {
+              if (pq) cudaFree(pq);
+              if (pd) cudaFree(pd);
+              (void)cudaGetLastError();
+            }
+          }
+          if (M_w.d_sq8_q && M_w.d_sq8_d) {
+            launch_gemm_split_q8_0_imma(M_w.d_sq8_q, M_w.d_sq8_d, d_v_q8, d_out,
+                                        M_w.rows, M_w.cols, m, st);
+            return;
+          }
+        }
         launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(M_w.d_ptr), d_v_q8, d_out, M_w.rows, M_w.cols, m, st);
       } else {
         for (uint32_t t = 0; t < m; ++t) {
@@ -879,6 +907,31 @@ struct Agnes31Runner::Impl {
     auto q8_gemm = [&](const DevMatrix& M_w, const float* d_in, float* d_out) {
       if (M_w.type == 8u) {
         launch_quantize_f32_to_q8_1(d_in, d_v_q8, m, M_w.cols, st);
+        if (m >= 16u && (M_w.cols & 31u) == 0u) {
+          if (!M_w.d_sq8_q) {
+            void* pq = nullptr;
+            void* pd = nullptr;
+            const size_t nq = static_cast<size_t>(M_w.rows) * M_w.cols;
+            const size_t nd = static_cast<size_t>(M_w.rows) * (M_w.cols >> 5) * sizeof(uint16_t);
+            if (cudaMalloc(&pq, nq) == cudaSuccess && cudaMalloc(&pd, nd) == cudaSuccess) {
+              M_w.d_sq8_q = static_cast<int8_t*>(pq);
+              M_w.d_sq8_d = static_cast<uint16_t*>(pd);
+              sc[0].allocs.push_back(static_cast<uint8_t*>(pq));
+              sc[0].allocs.push_back(static_cast<uint8_t*>(pd));
+              launch_split_repack_q8_0(reinterpret_cast<const BlockQ8_0*>(M_w.d_ptr),
+                                       M_w.d_sq8_q, M_w.d_sq8_d, M_w.rows, M_w.cols, st);
+            } else {
+              if (pq) cudaFree(pq);
+              if (pd) cudaFree(pd);
+              (void)cudaGetLastError();
+            }
+          }
+          if (M_w.d_sq8_q && M_w.d_sq8_d) {
+            launch_gemm_split_q8_0_imma(M_w.d_sq8_q, M_w.d_sq8_d, d_v_q8, d_out,
+                                        M_w.rows, M_w.cols, m, st);
+            return;
+          }
+        }
         launch_mmvq_q8_0_q8_1(reinterpret_cast<const BlockQ8_0*>(M_w.d_ptr), d_v_q8, d_out, M_w.rows, M_w.cols, m, st);
       } else {
         for (uint32_t t = 0; t < m; ++t) {
