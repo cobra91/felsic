@@ -57,6 +57,9 @@ void print_help() {
       << "  --endpoint <id=url>    Register a LAN/Workstation OpenAI-compatible endpoint (repeatable)\n"
       << "  --duplex-url <ws>      Full-Duplex Voice/Vision WebSocket URL (e.g. ws://192.168.1.42:8080/backend)\n"
       << "  --agnes-model <path>   Path to Agnes 3.1 Flash shard-1 GGUF (100% native Felsic chat, zero Strata)\n"
+      << "  --agnes-dflash2 <path> Optional DFlash2 drafter GGUF for native speculative decode (100+ tok/s)\n"
+      << "  --agnes-drafts <k>     DFlash2 draft tokens per step (0..7, default: 5; 0 disables speculative decode)\n"
+      << "  --agnes-ctx <n>        Max context length for native Agnes KV cache (default: 4096)\n"
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
       << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
@@ -84,6 +87,9 @@ int main(int argc, char** argv) {
   felsic::MediaEngineConfig media_cfg;
   std::vector<std::pair<std::string, std::string>> cli_endpoints;
   std::string agnes_model_path;
+  std::string agnes_dflash2_path;
+  uint32_t agnes_drafts = 5;
+  uint32_t agnes_ctx = 4096;
   double agnes_cache_gb = 6.0;
   int agnes_device = 0;
   int agnes_device2 = -1;
@@ -128,6 +134,14 @@ int main(int argc, char** argv) {
       cli_endpoints.emplace_back(spec.substr(0, eq), spec.substr(eq + 1));
     } else if (arg == "--agnes-model" && i + 1 < argc) {
       agnes_model_path = argv[++i];
+    } else if (arg == "--agnes-dflash2" && i + 1 < argc) {
+      agnes_dflash2_path = argv[++i];
+    } else if (arg == "--agnes-drafts" && i + 1 < argc) {
+      const int v = std::atoi(argv[++i]);
+      agnes_drafts = static_cast<uint32_t>(std::clamp(v, 0, 7));
+    } else if (arg == "--agnes-ctx" && i + 1 < argc) {
+      const int v = std::atoi(argv[++i]);
+      agnes_ctx = static_cast<uint32_t>(std::clamp(v, 512, 32768));
     } else if (arg == "--agnes-cache-gb" && i + 1 < argc) {
       agnes_cache_gb = std::strtod(argv[++i], nullptr);
     } else if (arg == "--agnes-device" && i + 1 < argc) {
@@ -218,6 +232,8 @@ int main(int argc, char** argv) {
     felsic::Scheduler sched(dm);
     felsic::StrataBridge strata(strata_cfg);
     felsic::omni::Agnes31Runner agnes;
+    http_cfg.agnes_dflash2_drafts = agnes_dflash2_path.empty() ? 0u : agnes_drafts;
+    http_cfg.agnes_max_seq_len = agnes_ctx;
     if (!agnes_model_path.empty()) {
       std::string aerr;
       const double safe_gb = (std::isfinite(agnes_cache_gb) && agnes_cache_gb > 0.0)
@@ -226,11 +242,14 @@ int main(int argc, char** argv) {
       const uint64_t cache_bytes =
           static_cast<uint64_t>(safe_gb * 1024.0 * 1024.0 * 1024.0);
       const bool split_active = (agnes_device2 >= 0 && agnes_device2 != agnes_device);
-      if (agnes.load(agnes_model_path, "", agnes_device, cache_bytes, 2048u, aerr, agnes_device2)) {
+      if (agnes.load(agnes_model_path, "", agnes_device, cache_bytes, agnes_ctx, aerr,
+                     agnes_device2, 32u, false, agnes_dflash2_path)) {
         std::cout << "Native Agnes 3.1  : ready on GPU " << agnes_device
                   << (split_active ? ("+" + std::to_string(agnes_device2) + " Split 100% resident") : "")
+                  << (agnes_dflash2_path.empty() ? "" : (" + DFlash2(drafts=" + std::to_string(agnes_drafts) + ")"))
                   << " (zero Strata, trunk+experts=" << (agnes.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
-                  << " GiB, cache_cap=" << (split_active ? 0.0 : agnes_cache_gb) << " GiB)\n";
+                  << " GiB, cache_cap=" << (split_active ? 0.0 : agnes_cache_gb)
+                  << " GiB, ctx=" << agnes_ctx << ")\n";
       } else {
         std::cerr << "Warning: failed to load native Agnes model: " << aerr << "\n";
       }

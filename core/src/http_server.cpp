@@ -1255,10 +1255,12 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
         sched_.update_job(rec.id, JobStatus::Failed, "empty_messages");
         return {400, "Bad Request", "application/json", "{\"error\":\"messages_required\"}"};
       }
-      const uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 256), 1, 1024));
+      const uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 512), 1, 4096));
       sched_.update_job(rec.id, JobStatus::Running, "generating_native_agnes");
       omni::Agnes31GenerateParams params;
       params.max_new_tokens = max_tok;
+      params.max_seq_len = cfg_.agnes_max_seq_len;
+      params.dflash2_drafts = cfg_.agnes_dflash2_drafts;
       omni::Agnes31GenerateResult ares;
       {
         std::lock_guard<std::mutex> lock(agnes_mu_);
@@ -1278,7 +1280,10 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
          << json::escape(ares.text) << "\"},\"finish_reason\":\"stop\"}],"
          << "\"usage\":{\"prompt_tokens\":" << ares.prompt_tokens
          << ",\"completion_tokens\":" << ares.generated_tokens
-         << ",\"total_tokens\":" << (ares.prompt_tokens + ares.generated_tokens) << "}}";
+         << ",\"total_tokens\":" << (ares.prompt_tokens + ares.generated_tokens) << "},"
+         << "\"timings\":{\"prompt_ms\":" << ares.prefill_ms
+         << ",\"predicted_ms\":" << ares.decode_ms
+         << ",\"predicted_per_second\":" << ares.tokens_per_sec << "}}";
       return {200, "OK", "application/json", os.str()};
     }
 

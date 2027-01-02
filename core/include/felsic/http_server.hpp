@@ -24,6 +24,8 @@ struct HttpServerConfig {
   std::string logo_path = "assets/felsic-logo.png";
   std::string api_token; // Mandatory when host is non-loopback; protects all /v1/* endpoints.
   std::string duplex_ws_url;
+  uint32_t agnes_dflash2_drafts = 5;
+  uint32_t agnes_max_seq_len = 4096;
 };
 
 class HttpServer {

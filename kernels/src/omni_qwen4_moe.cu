@@ -938,6 +938,193 @@ uint64_t moe_row_bytes(uint32_t ggml_type, uint32_t cols) noexcept {
 }
 
 template <int kWarpsPerBlock>
+__global__ void qwen4_grouped_moe_gate_up_swiglu_iq4xs_dedup_batch_kernel(
+    const uint8_t* const* __restrict__ gate_ptrs,
+    uint64_t gate_row_bytes,
+    const uint8_t* const* __restrict__ up_ptrs,
+    uint64_t up_row_bytes,
+    uint32_t m_tokens,
+    uint32_t top_k,
+    const float* __restrict__ x,
+    float* __restrict__ act,
+    uint32_t hidden,
+    uint32_t inter) {
+  const uint32_t pick = blockIdx.y;
+  const uint32_t total_picks = m_tokens * top_k;
+  const uint8_t* g_base = gate_ptrs[pick];
+  const uint8_t* u_base = up_ptrs[pick];
+  if (!g_base || !u_base) return;
+
+  __shared__ uint32_t s_skip;
+  __shared__ uint32_t s_tok_cnt;
+  __shared__ uint8_t s_tok_list[8];
+  __shared__ int8_t s_tok_to_slot[8];
+  __shared__ uint8_t s_pick_list[64];
+  __shared__ uint8_t s_pick_tok_slot[64];
+  __shared__ uint32_t s_pick_cnt;
+
+  const uint32_t tid = threadIdx.x;
+  if (tid == 0u) {
+    uint32_t skip = 0u;
+    for (uint32_t j = 0u; j < pick; ++j) {
+      if (gate_ptrs[j] == g_base && up_ptrs[j] == u_base) {
+        skip = 1u;
+        break;
+      }
+    }
+    s_skip = skip;
+    if (skip == 0u) {
+      uint32_t tcnt = 0u;
+      uint32_t pcnt = 0u;
+#pragma unroll
+      for (uint32_t tt = 0u; tt < 8u; ++tt) s_tok_to_slot[tt] = -1;
+      for (uint32_t j = pick; j < total_picks; ++j) {
+        if (gate_ptrs[j] == g_base && up_ptrs[j] == u_base) {
+          const uint32_t t = j / top_k;
+          int8_t slot = s_tok_to_slot[t];
+          if (slot < 0) {
+            slot = static_cast<int8_t>(tcnt);
+            s_tok_to_slot[t] = slot;
+            s_tok_list[tcnt++] = static_cast<uint8_t>(t);
+          }
+          s_pick_list[pcnt] = static_cast<uint8_t>(j);
+          s_pick_tok_slot[pcnt] = static_cast<uint8_t>(slot);
+          ++pcnt;
+        }
+      }
+      s_tok_cnt = tcnt;
+      s_pick_cnt = pcnt;
+    }
+  }
+  __syncthreads();
+  if (s_skip != 0u) return;
+
+  extern __shared__ uint8_t s_raw[];
+  const uint32_t tok_cnt = s_tok_cnt;
+  const uint32_t ngroups = hidden >> 5;
+  const size_t xq_stride = static_cast<size_t>((hidden + 15u) & ~15u);
+  int8_t* s_xq = reinterpret_cast<int8_t*>(s_raw);
+  float* s_xs = reinterpret_cast<float*>(s_raw + static_cast<size_t>(tok_cnt) * xq_stride);
+
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp = tid >> 5;
+  const uint32_t total_groups = tok_cnt * ngroups;
+  for (uint32_t tg = warp; tg < total_groups; tg += kWarpsPerBlock) {
+    const uint32_t slot = tg / ngroups;
+    const uint32_t g = tg - slot * ngroups;
+    const uint32_t t = s_tok_list[slot];
+    const float v = x[static_cast<size_t>(t) * hidden + g * 32u + lane];
+    float amax = fabsf(v);
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, off));
+    }
+    const float d = amax / 127.0f;
+    const float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    const int qi = max(-127, min(127, __float2int_rn(v * inv_d)));
+    s_xq[static_cast<size_t>(slot) * xq_stride + g * 32u + lane] = static_cast<int8_t>(qi);
+    if (lane == 0u) s_xs[static_cast<size_t>(slot) * ngroups + g] = d;
+  }
+  __syncthreads();
+
+  const uint32_t row = blockIdx.x * kWarpsPerBlock + warp;
+  if (row >= inter) return;
+
+  const uint32_t bpr = hidden >> 8;
+  const BlockIQ4XS* g_row = reinterpret_cast<const BlockIQ4XS*>(g_base + static_cast<size_t>(row) * gate_row_bytes);
+  const BlockIQ4XS* u_row = reinterpret_cast<const BlockIQ4XS*>(u_base + static_cast<size_t>(row) * up_row_bytes);
+  const uint32_t ib = lane >> 2;
+  const uint32_t sub = lane & 3u;
+
+  float g_acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  float u_acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+  for (uint32_t b = 0u; b < bpr; ++b) {
+    const uint32_t x_off = b * 256u + ib * 32u + sub * 4u;
+    const uint32_t s_off = b * 8u + ib;
+
+    {
+      const BlockIQ4XS* blk = g_row + b;
+      const float d = fp16_to_f32_d(blk->d);
+      const int ls = static_cast<int>(((blk->scales_l[ib >> 1] >> (4u * (ib & 1u))) & 0x0Fu) |
+                                      (((blk->scales_h >> (2u * ib)) & 3u) << 4));
+      const float d_ls = d * static_cast<float>(ls - 32);
+      const uint32_t q4 = *reinterpret_cast<const uint32_t*>(blk->qs + ib * 16u + sub * 4u);
+      const int32_t w_lo = static_cast<int32_t>(
+          iq4nl_byte_reg(q4 & 0x0Fu) |
+          (iq4nl_byte_reg((q4 >> 8) & 0x0Fu) << 8) |
+          (iq4nl_byte_reg((q4 >> 16) & 0x0Fu) << 16) |
+          (iq4nl_byte_reg((q4 >> 24) & 0x0Fu) << 24));
+      const int32_t w_hi = static_cast<int32_t>(
+          iq4nl_byte_reg((q4 >> 4) & 0x0Fu) |
+          (iq4nl_byte_reg((q4 >> 12) & 0x0Fu) << 8) |
+          (iq4nl_byte_reg((q4 >> 20) & 0x0Fu) << 16) |
+          (iq4nl_byte_reg((q4 >> 28) & 0x0Fu) << 24));
+#pragma unroll
+      for (uint32_t i = 0u; i < 8u; ++i) {
+        if (i < tok_cnt) {
+          const int8_t* xqi = s_xq + static_cast<size_t>(i) * xq_stride + x_off;
+          const int32_t x_lo4 = *reinterpret_cast<const int32_t*>(xqi);
+          const int32_t x_hi4 = *reinterpret_cast<const int32_t*>(xqi + 16u);
+          const float xs = s_xs[static_cast<size_t>(i) * ngroups + s_off];
+          int32_t idot = __dp4a(w_lo, x_lo4, 0);
+          idot = __dp4a(w_hi, x_hi4, idot);
+          g_acc[i] = fmaf(d_ls * xs, static_cast<float>(idot), g_acc[i]);
+        }
+      }
+    }
+
+    {
+      const BlockIQ4XS* blk = u_row + b;
+      const float d = fp16_to_f32_d(blk->d);
+      const int ls = static_cast<int>(((blk->scales_l[ib >> 1] >> (4u * (ib & 1u))) & 0x0Fu) |
+                                      (((blk->scales_h >> (2u * ib)) & 3u) << 4));
+      const float d_ls = d * static_cast<float>(ls - 32);
+      const uint32_t q4 = *reinterpret_cast<const uint32_t*>(blk->qs + ib * 16u + sub * 4u);
+      const int32_t w_lo = static_cast<int32_t>(
+          iq4nl_byte_reg(q4 & 0x0Fu) |
+          (iq4nl_byte_reg((q4 >> 8) & 0x0Fu) << 8) |
+          (iq4nl_byte_reg((q4 >> 16) & 0x0Fu) << 16) |
+          (iq4nl_byte_reg((q4 >> 24) & 0x0Fu) << 24));
+      const int32_t w_hi = static_cast<int32_t>(
+          iq4nl_byte_reg((q4 >> 4) & 0x0Fu) |
+          (iq4nl_byte_reg((q4 >> 12) & 0x0Fu) << 8) |
+          (iq4nl_byte_reg((q4 >> 20) & 0x0Fu) << 16) |
+          (iq4nl_byte_reg((q4 >> 28) & 0x0Fu) << 24));
+#pragma unroll
+      for (uint32_t i = 0u; i < 8u; ++i) {
+        if (i < tok_cnt) {
+          const int8_t* xqi = s_xq + static_cast<size_t>(i) * xq_stride + x_off;
+          const int32_t x_lo4 = *reinterpret_cast<const int32_t*>(xqi);
+          const int32_t x_hi4 = *reinterpret_cast<const int32_t*>(xqi + 16u);
+          const float xs = s_xs[static_cast<size_t>(i) * ngroups + s_off];
+          int32_t idot = __dp4a(w_lo, x_lo4, 0);
+          idot = __dp4a(w_hi, x_hi4, idot);
+          u_acc[i] = fmaf(d_ls * xs, static_cast<float>(idot), u_acc[i]);
+        }
+      }
+    }
+  }
+
+  const uint32_t pcnt = s_pick_cnt;
+#pragma unroll
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    if (i < tok_cnt) {
+      const float gv = warp_sum_d(g_acc[i]);
+      const float uv = warp_sum_d(u_acc[i]);
+      if (lane == 0u) {
+        const float ov = silu_d(gv) * uv;
+        for (uint32_t p = 0u; p < pcnt; ++p) {
+          if (s_pick_tok_slot[p] == i) {
+            act[static_cast<size_t>(s_pick_list[p]) * inter + row] = ov;
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int kWarpsPerBlock>
 __global__ void qwen4_grouped_moe_gate_up_swiglu_indirect_batch_kernel(uint32_t gate_type,
                                                                        const uint8_t* const* __restrict__ gate_ptrs,
                                                                        uint64_t gate_row_bytes,
@@ -1044,6 +1231,19 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_batch_f32(uint32_t gate_typ
   if (g_rb == 0ULL || u_rb == 0ULL) return static_cast<int>(cudaErrorInvalidValue);
   constexpr int kWarps = 8;
   const dim3 block(kWarps * 32u);
+  if (gate_type == 23u && up_type == 23u && m_tokens >= 2u && m_tokens <= 8u &&
+      (hidden & 255u) == 0u && m_tokens * top_k <= 64u) {
+    const size_t xq_stride = static_cast<size_t>((hidden + 15u) & ~15u);
+    const size_t smem_dedup = static_cast<size_t>(m_tokens) *
+                              (xq_stride + static_cast<size_t>(hidden >> 5) * sizeof(float));
+    if (smem_dedup <= 44u * 1024u) {
+      const dim3 grid((inter + kWarps - 1u) / kWarps, m_tokens * top_k);
+      qwen4_grouped_moe_gate_up_swiglu_iq4xs_dedup_batch_kernel<kWarps>
+          <<<grid, block, smem_dedup, static_cast<cudaStream_t>(stream)>>>(
+              d_gate_ptrs, g_rb, d_up_ptrs, u_rb, m_tokens, top_k, d_x, d_act, hidden, inter);
+      return static_cast<int>(cudaGetLastError());
+    }
+  }
   const dim3 grid((inter + kWarps - 1u) / kWarps, top_k, m_tokens);
   const size_t smem = static_cast<size_t>(hidden) * sizeof(float);
   if (smem > 48u * 1024u) return static_cast<int>(cudaErrorInvalidValue);
