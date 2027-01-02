@@ -5655,9 +5655,9 @@ async function startChatVoice() {
     }
     const bridgeCfg = getCvBridgeCfg();
     const sysPrompts = {
-      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in French (français), NEVER in Chinese or English. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
-      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in Spanish (español), NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
-      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in English, NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.'
+      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. Start in French (français), and switch immediately to whatever language the user speaks or asks for (English, French, Spanish, etc.). Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
+      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. Start in Spanish (español), and switch immediately to whatever language the user speaks or asks for (English, French, Spanish, etc.). Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
+      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. Start in English, and switch immediately to whatever language the user speaks or asks for (English, French, Spanish, etc.). Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.'
     };
     ws.send(JSON.stringify({
       type: 'session.init',

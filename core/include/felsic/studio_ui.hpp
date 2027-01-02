@@ -8135,9 +8135,9 @@ async function startChatVoice() {
     }
     const bridgeCfg = getCvBridgeCfg();
     const sysPrompts = {
-      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in French (français), NEVER in Chinese or English. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
-      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in Spanish (español), NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
-      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. ALWAYS reply strictly in English, NEVER in Chinese. Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.'
+      fr: 'Streaming Duplex Conversation! You are Felsic Live Assistant. Start in French (français), and switch immediately to whatever language the user speaks or asks for (English, French, Spanish, etc.). Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
+      es: 'Streaming Duplex Conversation! You are Felsic Live Assistant. Start in Spanish (español), and switch immediately to whatever language the user speaks or asks for (English, French, Spanish, etc.). Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.',
+      en: 'Streaming Duplex Conversation! You are Felsic Live Assistant. Start in English, and switch immediately to whatever language the user speaks or asks for (English, French, Spanish, etc.). Stay silent when the user has not spoken or asked a question yet. When screen or camera frames are attached, describe and help with what is visible naturally and concisely.'
     };
     ws.send(JSON.stringify({
       type: 'session.init',
@@ -8210,12 +8210,12 @@ async function startChatVoice() {
     } else if (t === 'response.chat.display' && ev.text) {
       if (isBargeInSuppressed()) return;
       chatVoice.activeBotBubble = appendVoiceBubble('bot', ev.text);
-      chatVoice.displayLocked = true;
+ )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(     chatVoice.displayLocked = true;
       setOverlayCaption(ev.text);
     } else if (t === 'response.spoken.delta') {
       if (isBargeInSuppressed()) return;
-      if (ev.audio) scheduleCvPcm(cvB64ToFloa)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(t32(ev.audio), ev.sample_rate || 24000);
+      if (ev.audio) scheduleCvPcm(cvB64ToFloat32(ev.audio), ev.sample_rate || 24000);
       if (!chatVoice.displayLocked && Array.isArray(ev.steps)) {
         let chunk = '';
         for (const st of ev.steps) if (st.kind === 'text' && st.text) chunk += st.text;
@@ -8494,10 +8494,10 @@ function renderOverlayDom(st, doc = document) {
 
   const popBtn = doc.getElementById('ovPopoutBtn');
   if (popBtn) {
-    popBtn.classList.toggle('hidden', !st.canPopout || isStandaloneOverlay() || doc !== document);
+    )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(popBtn.classList.toggle('hidden', !st.canPopout || isStandaloneOverlay() || doc !== document);
     popBtn.title = i18n('voice_overlay_popout');
-    popBtn.setAttribute('aria-label', i18n('voice_overlay_pop)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(out'));
+    popBtn.setAttribute('aria-label', i18n('voice_overlay_popout'));
   }
 
   const colBtn = doc.getElementById('ovCollapseBtn');
@@ -8851,15 +8851,15 @@ function bindOverlayButtons() {
   });
 }
 
-function initStandaloneOverlayMode() {
+function initStandaloneOverlayMod)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(e() {
   document.body.classList.add('overlay-only');
   let initLang = 'en';
   try {
     const saved = localStorage.getItem(LANG_KEY);
     if (saved && I18N[saved]) initLang = saved;
     else {
-      const )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+      const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
       if (I18N[nav]) initLang = nav;
     }
   } catch (e) {}
@@ -9160,13 +9160,13 @@ async function addEndpoint() {
     url: (document.getElementById('epUrl').value || '').trim(),
     default_model: (document.getElementById('epModel').value || '').trim(),
     role: document.getElementById('epRole').value || 'chat',
-    api_key: (document.getElementById('epKey').value || '').trim(),
+    api_key: (document.getElementById('epKey').value || )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW('').trim(),
     supports_vision: !!document.getElementById('epVision').checked,
     probe: true
   };
   if (!payload.id || !payload.url) {
-    if (msg) { msg.textContent = 'ID and URL are required.'; msg.st)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(yle.color = 'var(--red)'; }
+    if (msg) { msg.textContent = 'ID and URL are required.'; msg.style.color = 'var(--red)'; }
     return;
   }
   if (msg) { msg.textContent = 'Adding & probing...'; msg.style.color = 'var(--muted)'; }
@@ -9445,11 +9445,11 @@ function bindEvents() {
   on('sendBtn', 'click', submitPrompt);
   on('langSelect', 'change', e => applyLanguage(e.target.value));
   document.querySelectorAll('#langSeg .lang-seg-btn').forEach(btn => {
-    btn.addEventListener('click', () => applyLanguage(btn.dataset.lang));
+    btn)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(.addEventListener('click', () => applyLanguage(btn.dataset.lang));
   });
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
-    btn.addEventListener('click', () => showView(btn.dataset.vi)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ew));
+    btn.addEventListener('click', () => showView(btn.dataset.view));
   });
   document.querySelectorAll('img[data-logo]').forEach(img => {
     img.addEventListener('error', () => { img.style.display = 'none'; });
