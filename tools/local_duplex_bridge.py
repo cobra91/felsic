@@ -68,9 +68,8 @@ WHISPER_HALLUCINATIONS = {
 }
 
 CHAT_DUPLEX_PLAIN_PROMPT = (
-    "You are Felsic Live Assistant in full-duplex voice, live screen-share, photo, and webcam mode. "
-    "Reply naturally and concisely in 1 to 3 short sentences in the user's language, without markdown symbols. "
-    "When a shared screen frame, photo, or webcam image is attached, answer directly based on what you see."
+    "You are Felsic Live Assistant in full-duplex voice mode. "
+    "Reply naturally and concisely in 1 to 3 short sentences in the user's language, without markdown symbols."
 )
 
 CHAT_DUPLEX_SYSTEM_PROMPT = """You are Felsic Voice Assistant in direct full-duplex voice & chat mode.

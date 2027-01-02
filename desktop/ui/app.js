@@ -588,6 +588,8 @@ const chatVoice = {
   overlayCaptionAt: 0,
   overlayPreviewTimer: null,
   overlaySyncAt: 0,
+  overlaySyncTimer: null,
+  micAutoSwapTimes: [],
   lastOverlaySizeKey: '',
   lastPreviewDataUrl: '',
   previewFrameSeq: 0,
@@ -2639,7 +2641,7 @@ function renderQuickPicker(restoreFocusKey = '') {
 
   if (cvQuickMode === 'cam') {
     if (titleEl) titleEl.textContent = i18n('voice_camera');
-    const cams = devs.filter(d => d.kind === 'videoinput');
+    const cams = devs.filter(d => d.kind === 'videoinput' && d.deviceId);
     const camSel = document.getElementById('cvCamSel');
     const activeCamId = camSel ? camSel.value : '';
 
@@ -2719,12 +2721,13 @@ function renderQuickPicker(restoreFocusKey = '') {
     };
 
     addCamRow('', i18n('voice_sys_cam'), false);
-    if (cams.length === 0) {
+    const anyCamDetected = devs.some(d => d.kind === 'videoinput');
+    if (cams.length === 0 && !anyCamDetected) {
       const empty = document.createElement('div');
       empty.className = 'cv-quick-empty';
       empty.textContent = i18n('voice_cam_none');
       body.appendChild(empty);
-    } else {
+    } else if (cams.length > 0) {
       cams.forEach((d, idx) => {
         addCamRow(d.deviceId, d.label || (i18n('voice_camera') + ' ' + (idx + 1)), true);
       });
@@ -2742,8 +2745,8 @@ function renderQuickPicker(restoreFocusKey = '') {
   const spkSel = document.getElementById('cvSpkSel');
   const activeMic = micSel ? micSel.value : '';
   const activeSpk = spkSel ? spkSel.value : '';
-  const mics = devs.filter(d => d.kind === 'audioinput');
-  const spks = devs.filter(d => d.kind === 'audiooutput');
+  const mics = devs.filter(d => d.kind === 'audioinput' && d.deviceId);
+  const spks = devs.filter(d => d.kind === 'audiooutput' && d.deviceId);
 
   const secM = document.createElement('div');
   secM.className = 'cv-quick-sec';
@@ -2893,7 +2896,7 @@ function getLiveStatusText() {
   return i18n('voice_listening');
 }
 
-function syncLiveChrome() {
+function syncLiveChrome(forceOverlay = true) {
   const live = chatVoice.active;
   const isChat = taskMode === 'chat';
 
@@ -2996,7 +2999,7 @@ function syncLiveChrome() {
   updateModelChip();
   if (cvPopoverOpen) positionCvPopover();
   if (cvQuickMode) positionQuickPicker();
-  syncScreenOverlay(true);
+  syncScreenOverlay(forceOverlay);
 }
 
 function applyImageModelDefaults() {
@@ -4446,15 +4449,12 @@ async function refreshCvMediaDevices() {
     if (typeof saved.defaultCam === 'string' && !chatVoice.defaultCam) {
       chatVoice.defaultCam = saved.defaultCam;
     }
-    if (saved.camExplicitDefault === true && !camSel.value) {
+    if (saved.camExplicitDefault === true && (!camSel || !camSel.value)) {
       chatVoice.camExplicitDefault = true;
     }
     const prevM = micSel.value || saved.mic || '';
     const prevS = spkSel.value || saved.spk || '';
-    const hasCamValue = !!(camSel && camSel.value);
-    const prevC = chatVoice.camExplicitDefault
-      ? ''
-      : (hasCamValue ? camSel.value : (saved.cam || chatVoice.defaultCam || ''));
+    const prevLiveCam = (camSel && camSel.value) ? camSel.value : '';
     if (langSel) langSel.value = saved.lang || (['fr', 'en', 'es'].includes(currentLang) ? currentLang : 'en');
     micSel.innerHTML = '';
     spkSel.innerHTML = '';
@@ -4477,6 +4477,7 @@ async function refreshCvMediaDevices() {
     let idxS = 0;
     let idxC = 0;
     for (const d of chatVoice.mediaDevices) {
+      if (!d.deviceId) continue;
       const opt = document.createElement('option');
       opt.value = d.deviceId;
       if (d.kind === 'audioinput') {
@@ -4496,9 +4497,26 @@ async function refreshCvMediaDevices() {
         camSel.appendChild(opt);
       }
     }
-    if (prevM) micSel.value = prevM;
-    if (prevS) spkSel.value = prevS;
-    if (camSel) camSel.value = prevC;
+    const selectFirstValid = (sel, candidates) => {
+      if (!sel) return;
+      const vals = new Set(Array.from(sel.options).map(o => o.value));
+      for (const c of candidates) {
+        if (c && vals.has(c)) {
+          sel.value = c;
+          return;
+        }
+      }
+      sel.value = '';
+    };
+    selectFirstValid(micSel, [prevM]);
+    selectFirstValid(spkSel, [prevS]);
+    if (camSel) {
+      if (chatVoice.camExplicitDefault) {
+        camSel.value = '';
+      } else {
+        selectFirstValid(camSel, [prevLiveCam, chatVoice.defaultCam, saved.cam]);
+      }
+    }
     if (cvQuickMode) {
       renderQuickPicker();
       positionQuickPicker();
@@ -4966,7 +4984,7 @@ function flushCvAudio() {
   chatVoice.activeSources.clear();
   chatVoice.nextPlayTime = 0;
   chatVoice.aiSpeaking = false;
-  syncLiveChrome();
+  syncLiveChrome(false);
 }
 
 function scheduleCvPcm(f32, sr = 24000) {
@@ -4980,12 +4998,12 @@ function scheduleCvPcm(f32, sr = 24000) {
   chatVoice.nextPlayTime = startAt + buf.duration;
   chatVoice.activeSources.add(src);
   chatVoice.aiSpeaking = true;
-  syncLiveChrome();
+  syncLiveChrome(false);
   src.onended = () => {
     chatVoice.activeSources.delete(src);
     if (chatVoice.activeSources.size === 0) {
       chatVoice.aiSpeaking = false;
-      syncLiveChrome();
+      syncLiveChrome(false);
     }
   };
   src.start(startAt);
@@ -5012,8 +5030,8 @@ function interruptChatVoice(source = 'user') {
   chatVoice.activeBotBubble = null;
   chatVoice.displayLocked = false;
   chatVoice.vadMs = 0;
-  chatVoice.pcm16kQueue = [];
-  chatVoice.pcm16kLen = 0;
+  chatVoice.pcm16kQueue = chatVoice.pcm16kQueue.slice(-1);
+  chatVoice.pcm16kLen = chatVoice.pcm16kQueue[0] ? chatVoice.pcm16kQueue[0].length : 0;
   chatVoice.interruptedUntil = Date.now() + 1400;
   if (chatVoice.interruptedTimer) clearTimeout(chatVoice.interruptedTimer);
   chatVoice.interruptedTimer = setTimeout(() => {
@@ -5108,17 +5126,54 @@ async function acquireMicStream(micId) {
   };
   if (micId) {
     try {
-      return await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { ...base, deviceId: { exact: micId } }
       });
+      return { stream, fellBack: false };
     } catch (err) {
       if (err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
-        return await navigator.mediaDevices.getUserMedia({ audio: base });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+        return { stream, fellBack: true };
       }
       throw err;
     }
   }
-  return await navigator.mediaDevices.getUserMedia({ audio: base });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+  return { stream, fellBack: false };
+}
+
+function syncMicSelectToStream(stream) {
+  const micSel = document.getElementById('cvMicSel');
+  if (!micSel) return;
+  const track = stream && stream.getAudioTracks()[0];
+  const devId = (track && track.readyState === 'live' && track.getSettings && track.getSettings().deviceId) || '';
+  const hasOpt = devId && Array.from(micSel.options).some(o => o.value === devId);
+  micSel.value = hasOpt ? devId : '';
+  saveCvPrefs();
+}
+
+function bindMicTrackEnded(stream, gen) {
+  const aTrack = stream && stream.getAudioTracks()[0];
+  if (!aTrack) return;
+  const onEnded = () => {
+    if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || chatVoice.micStream !== stream) return;
+    const now = Date.now();
+    chatVoice.micAutoSwapTimes = (chatVoice.micAutoSwapTimes || []).filter(t => now - t < 5000);
+    if (chatVoice.micAutoSwapTimes.length >= 3) {
+      showCvNotice(i18n('voice_err_mic_switch'));
+      return;
+    }
+    chatVoice.micAutoSwapTimes.push(now);
+    const micSel = document.getElementById('cvMicSel');
+    if (micSel) micSel.value = '';
+    saveCvPrefs();
+    hotSwapMicStream();
+  };
+  if (aTrack.readyState === 'ended') {
+    onEnded();
+  } else {
+    aTrack.addEventListener('ended', onEnded, { once: true });
+  }
 }
 
 async function hotSwapMicStream() {
@@ -5129,7 +5184,8 @@ async function hotSwapMicStream() {
   const micId = micSel ? micSel.value : '';
   let nextStream = null;
   try {
-    nextStream = await acquireMicStream(micId);
+    const acquired = await acquireMicStream(micId);
+    nextStream = acquired.stream;
     if (gen !== chatVoice.voiceSessionGen || swapGen !== chatVoice.micSwapGen ||
         !chatVoice.active || !chatVoice.micCtx || !chatVoice.micNode) {
       try { nextStream.getTracks().forEach(t => t.stop()); } catch (e) {}
@@ -5137,16 +5193,31 @@ async function hotSwapMicStream() {
     }
     const nextSource = chatVoice.micCtx.createMediaStreamSource(nextStream);
     nextSource.connect(chatVoice.micNode);
-    try { if (chatVoice.micSource) chatVoice.micSource.disconnect(); } catch (e) {}
-    try { if (chatVoice.micStream) chatVoice.micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    const prevSource = chatVoice.micSource;
+    const prevStream = chatVoice.micStream;
     chatVoice.micStream = nextStream;
     chatVoice.micSource = nextSource;
+    bindMicTrackEnded(nextStream, gen);
+    try { if (prevSource) prevSource.disconnect(); } catch (e) {}
+    try { if (prevStream) prevStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    if (acquired.fellBack && micSel) {
+      micSel.value = '';
+      saveCvPrefs();
+    }
     await refreshCvMediaDevices();
+    if (acquired.fellBack && gen === chatVoice.voiceSessionGen && swapGen === chatVoice.micSwapGen && chatVoice.active) {
+      syncMicSelectToStream(nextStream);
+      if (cvQuickMode) renderQuickPicker();
+    }
   } catch (e) {
     if (nextStream && chatVoice.micStream !== nextStream) {
       try { nextStream.getTracks().forEach(t => t.stop()); } catch (err) {}
     }
     if (gen === chatVoice.voiceSessionGen && swapGen === chatVoice.micSwapGen && chatVoice.active) {
+      await refreshCvMediaDevices();
+      if (gen !== chatVoice.voiceSessionGen || swapGen !== chatVoice.micSwapGen || !chatVoice.active) return;
+      syncMicSelectToStream(chatVoice.micStream);
+      if (cvQuickMode) renderQuickPicker();
       showCvNotice(i18n('voice_err_mic_switch') + ' ' + (e && e.message ? e.message : String(e)));
     }
   }
@@ -5179,6 +5250,7 @@ async function startChatVoice() {
   chatVoice.interruptedUntil = 0;
   if (chatVoice.interruptedTimer) { clearTimeout(chatVoice.interruptedTimer); chatVoice.interruptedTimer = null; }
   chatVoice.micMuted = false;
+  chatVoice.micAutoSwapTimes = [];
   chatVoice.aiSpeaking = false;
   chatVoice.activeBotBubble = null;
   chatVoice.activeTurnRecord = null;
@@ -5197,17 +5269,26 @@ async function startChatVoice() {
     if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') return;
     const micSel = document.getElementById('cvMicSel');
     const micId = micSel ? micSel.value : '';
-    localStream = await acquireMicStream(micId);
+    const acquired = await acquireMicStream(micId);
+    localStream = acquired.stream;
     if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') {
       try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
       return;
     }
     chatVoice.micStream = localStream;
+    if (acquired.fellBack && micSel) {
+      micSel.value = '';
+      saveCvPrefs();
+    }
     await refreshCvMediaDevices();
     if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') {
       try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
       if (chatVoice.micStream === localStream) chatVoice.micStream = null;
       return;
+    }
+    if (acquired.fellBack) {
+      syncMicSelectToStream(localStream);
+      if (cvQuickMode) renderQuickPicker();
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     localCtx = new AC();
@@ -5267,6 +5348,7 @@ async function startChatVoice() {
     chatVoice.micSource.connect(chatVoice.micNode);
     chatVoice.micNode.connect(zero);
     zero.connect(chatVoice.micCtx.destination);
+    bindMicTrackEnded(localStream, gen);
   } catch (e) {
     if (gen !== chatVoice.voiceSessionGen) {
       if (localStream) try { localStream.getTracks().forEach(t => t.stop()); } catch (err) {}
@@ -5420,6 +5502,7 @@ async function startChatVoice() {
       chatVoice.activeBotBubble = null;
       chatVoice.displayLocked = false;
     } else if (t === 'response.unit.committed' || t === 'response.done') {
+      if (typeof ev.input_id === 'string' && (ev.input_id.startsWith('cv_clear_') || ev.input_id.startsWith('cv_tx_'))) return;
       chatVoice.inFlightCount = Math.max(0, chatVoice.inFlightCount - 1);
       if (chatVoice.inFlightCount === 0) chatVoice.inFlightSince = 0;
       if (chatVoice.suppressActive) {
@@ -5470,6 +5553,7 @@ function stopChatVoice(reason = 'user', skipClose = false) {
   chatVoice.ready = false;
   chatVoice.modelFamily = '';
   chatVoice.micMuted = false;
+  chatVoice.micAutoSwapTimes = [];
   chatVoice.inFlightCount = 0;
   chatVoice.inFlightSince = 0;
   chatVoice.pendingForceListen = false;
@@ -5517,7 +5601,7 @@ function setOverlayCaption(rawText) {
   if (!clean) return;
   chatVoice.overlayCaption = clean.length > 140 ? ('\u2026' + clean.slice(-138)) : clean;
   chatVoice.overlayCaptionAt = Date.now();
-  if (chatVoice.screenActive) syncScreenOverlay(true);
+  if (chatVoice.screenActive) syncScreenOverlay(false);
 }
 
 function getOverlayBarEl() {
@@ -5761,6 +5845,10 @@ function hideScreenOverlay() {
     clearInterval(chatVoice.overlayPreviewTimer);
     chatVoice.overlayPreviewTimer = null;
   }
+  if (chatVoice.overlaySyncTimer) {
+    clearTimeout(chatVoice.overlaySyncTimer);
+    chatVoice.overlaySyncTimer = null;
+  }
   chatVoice.overlayPreviewOpen = false;
   chatVoice.overlayCollapsed = false;
   chatVoice.lastPreviewDataUrl = '';
@@ -5786,7 +5874,20 @@ function hideScreenOverlay() {
 function syncScreenOverlay(force = false, forcePreview = false) {
   if (isStandaloneOverlay() || !chatVoice.screenActive) return;
   const now = Date.now();
-  if (!force && (now - chatVoice.overlaySyncAt) < 160) return;
+  const elapsed = Math.max(0, now - chatVoice.overlaySyncAt);
+  if (!force && elapsed < 160) {
+    if (!chatVoice.overlaySyncTimer) {
+      chatVoice.overlaySyncTimer = setTimeout(() => {
+        chatVoice.overlaySyncTimer = null;
+        syncScreenOverlay(true);
+      }, 160 - elapsed);
+    }
+    return;
+  }
+  if (chatVoice.overlaySyncTimer) {
+    clearTimeout(chatVoice.overlaySyncTimer);
+    chatVoice.overlaySyncTimer = null;
+  }
   chatVoice.overlaySyncAt = now;
 
   const st = buildOverlayStatePayload(forcePreview);

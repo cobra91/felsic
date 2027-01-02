@@ -91,6 +91,7 @@ fn ensure_overlay_window(
         WebviewUrl::App("index.html?overlay=1".into()),
     )
     .title("Felsic Live Overlay")
+    .background_color(tauri::window::Color(0x0c, 0x0e, 0x11, 255))
     .inner_size(w, h)
     .resizable(false)
     .decorations(false)

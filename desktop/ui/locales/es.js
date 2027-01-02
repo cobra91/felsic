@@ -152,7 +152,7 @@ window.FELSIC_LOCALES.es = {
     voice_listening: 'Escuchando · Voz',
     voice_listening_cam: 'Escuchando · Cámara',
     voice_listening_screen: 'Compartiendo pantalla',
-    voice_listening_screen_cam: 'Pantalla + Cámara',
+    voice_listening_screen_cam: 'Compartiendo · Pantalla + Cámara',
     voice_speaking: 'Hablando...',
     voice_muted: 'Silenciado',
     voice_interrupted: 'Interrumpido',
