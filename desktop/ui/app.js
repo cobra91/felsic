@@ -3620,7 +3620,8 @@ async function runChatTurn(session, turnEl, text) {
     }
   });
   messages.push({ role: 'user', content: msgContent });
-  const payload = { model: modelToSend, stream: false, messages };
+  const wantStream = !isSlashMediaCmd && !ep && (modelToSend === 'agnes-3.1-flash' || (modelState.agnes && !modelState.strata));
+  const payload = { model: modelToSend, stream: wantStream, messages };
   if (ep) payload.endpoint_id = ep.id;
   try {
     const r = await fetch(API_BASE + '/v1/chat/completions', {
@@ -3649,6 +3650,7 @@ async function runChatTurn(session, turnEl, text) {
       let usedModel = modelToSend;
       let chunkCount = 0;
       let tFirst = 0;
+      let serverTps = 0;
       const streamEl = document.getElementById('stream');
       const processSseLine = (rawLine) => {
         const line = rawLine.trim();
@@ -3662,6 +3664,9 @@ async function runChatTurn(session, turnEl, text) {
             return;
           }
           if (j && typeof j.model === 'string' && j.model) usedModel = j.model;
+          if (j && j.timings && typeof j.timings.predicted_per_second === 'number' && j.timings.predicted_per_second > 0) {
+            serverTps = j.timings.predicted_per_second;
+          }
           const delta = j && j.choices && j.choices[0] && j.choices[0].delta ? j.choices[0].delta : null;
           if (delta && typeof delta.content === 'string' && delta.content) {
             if (!tFirst) tFirst = performance.now();
@@ -3694,12 +3699,12 @@ async function runChatTurn(session, turnEl, text) {
         b.textContent = record.error;
       } else {
         record.reply = fullReply;
-        record.reply = fullReply;
         flushBotBubbleRender(b);
         record.model = usedModel;
         const dtS = tFirst ? Math.max(0.001, (performance.now() - tFirst) / 1000) : 0;
         const label = usedModel === 'agnes-3.1-flash' ? 'Agnes 3.1 Flash · Felsic' : usedModel;
-        const tps = (chunkCount > 1 && dtS > 0) ? (' · ' + (chunkCount / dtS).toFixed(1) + ' tok/s') : '';
+        const effTps = serverTps > 0 ? serverTps : ((chunkCount > 1 && dtS > 0) ? (chunkCount / dtS) : 0);
+        const tps = effTps > 0 ? (' · ' + effTps.toFixed(1) + ' tok/s') : '';
         const meta = document.createElement('div');
         meta.style.cssText = 'font-size:11px;color:var(--muted);margin-top:4px;';
         meta.textContent = label + tps;

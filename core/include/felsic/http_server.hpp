@@ -64,6 +64,11 @@ private:
                               bool csrf_ok,
                               bool forwarded_hop);
 
+  bool try_stream_agnes_chat(intptr_t client_sock,
+                             const std::string& body,
+                             const std::string& auth_header,
+                             const std::string& allowed_origin);
+
   DeviceManager& dm_;
   Scheduler& sched_;
   StrataBridge& strata_;

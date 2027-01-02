@@ -53,6 +53,7 @@
   #include <fcntl.h>
   #include <netdb.h>
   #include <netinet/in.h>
+  #include <netinet/tcp.h>
   #include <poll.h>
   #include <sys/select.h>
   #include <sys/socket.h>
@@ -738,6 +739,122 @@ void HttpServer::stop() {
 #endif
     close_socket(fd);
   }
+}
+
+bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
+                                       const std::string& body,
+                                       const std::string& auth_header,
+                                       const std::string& allowed_origin) {
+  if (!check_bearer_auth(cfg_.api_token, auth_header)) return false;
+  if (!json::get_bool(body, "stream", false)) return false;
+
+  const std::string content = extract_last_user_message_content(body);
+  const bool is_slash_cmd =
+      (content.rfind("/image ", 0) == 0 || content.rfind("/h3-image ", 0) == 0 ||
+       content.rfind("/video ", 0) == 0 || content.rfind("/h3-video ", 0) == 0);
+  if (is_slash_cmd) return false;
+
+  const std::string model = json::get_string(body, "model", "strata-llm");
+  const std::string endpoint_id = json::get_string(body, "endpoint_id");
+  const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
+                         (model == "agnes-3.1-flash" ||
+                          (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+  if (!use_agnes) return false;
+
+  const auto msgs = parse_chat_messages(body);
+  if (msgs.empty()) return false;
+
+  const socket_t cs = static_cast<socket_t>(client_sock);
+  const JobRecord rec = sched_.submit({0, JobKind::Chat, "agnes-3.1-flash", body});
+  if (rec.status == JobStatus::Rejected) {
+    const std::string wire = build_http_response(
+        409, "Conflict", "application/json", Scheduler::record_to_json(rec), allowed_origin);
+    send_all(cs, wire);
+    return true;
+  }
+
+  const int nodelay = 1;
+  setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+
+  std::ostringstream hdr;
+  hdr << "HTTP/1.1 200 OK\r\n"
+      << "Content-Type: text/event-stream; charset=utf-8\r\n"
+      << "Cache-Control: no-cache, no-store\r\n"
+      << "X-Accel-Buffering: no\r\n"
+      << "Connection: close\r\n"
+      << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n";
+  if (!allowed_origin.empty()) {
+    hdr << "Access-Control-Allow-Origin: " << allowed_origin << "\r\n";
+    if (allowed_origin != "*") {
+      hdr << "Vary: Origin\r\n";
+    }
+    hdr << "Access-Control-Allow-Headers: Content-Type, Authorization, X-Felsic-Token\r\n"
+        << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n";
+  }
+  hdr << "\r\n";
+  if (!send_all(cs, hdr.str())) {
+    sched_.update_job(rec.id, JobStatus::Failed, "client_disconnected");
+    return true;
+  }
+
+  const uint32_t max_tok =
+      static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 512), 1, 4096));
+  sched_.update_job(rec.id, JobStatus::Running, "streaming_native_agnes");
+
+  omni::Agnes31GenerateParams params;
+  params.max_new_tokens = max_tok;
+  params.max_seq_len = cfg_.agnes_max_seq_len;
+  params.dflash2_drafts = cfg_.agnes_dflash2_drafts;
+
+  const std::string cmpl_id = "chatcmpl-agnes-" + std::to_string(rec.id);
+  bool client_aborted = false;
+  params.on_token = [&](const std::string& piece) -> bool {
+    if (!running_.load()) {
+      client_aborted = true;
+      return false;
+    }
+    std::ostringstream ev;
+    ev << "data: {\"id\":\"" << cmpl_id << "\",\"object\":\"chat.completion.chunk\","
+       << "\"model\":\"agnes-3.1-flash\","
+       << "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" << json::escape(piece)
+       << "\"},\"finish_reason\":null}]}\n\n";
+    if (!send_all(cs, ev.str())) {
+      client_aborted = true;
+      return false;
+    }
+    return true;
+  };
+
+  omni::Agnes31GenerateResult ares;
+  {
+    std::lock_guard<std::mutex> lock(agnes_mu_);
+    ares = agnes_->generate_chat(msgs, params);
+  }
+  sched_.update_job(rec.id,
+                    (ares.ok && !client_aborted) ? JobStatus::Completed : JobStatus::Failed,
+                    client_aborted ? "client_disconnected" : (ares.ok ? "agnes_completed" : ares.error));
+
+  if (!client_aborted) {
+    if (!ares.ok) {
+      std::ostringstream err_ev;
+      err_ev << "data: {\"error\":\"" << json::escape(ares.error) << "\"}\n\n";
+      send_all(cs, err_ev.str());
+    } else {
+      std::ostringstream fin;
+      fin << "data: {\"id\":\"" << cmpl_id << "\",\"object\":\"chat.completion.chunk\","
+          << "\"model\":\"agnes-3.1-flash\","
+          << "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
+          << "\"usage\":{\"prompt_tokens\":" << ares.prompt_tokens
+          << ",\"completion_tokens\":" << ares.generated_tokens
+          << ",\"total_tokens\":" << (ares.prompt_tokens + ares.generated_tokens) << "},"
+          << "\"timings\":{\"prompt_ms\":" << ares.prefill_ms
+          << ",\"predicted_ms\":" << ares.decode_ms
+          << ",\"predicted_per_second\":" << ares.tokens_per_sec << "}}\n\n"
+          << "data: [DONE]\n\n";
+      send_all(cs, fin.str());
+    }
+  }
+  return true;
 }
 
 HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
@@ -1540,6 +1657,9 @@ bool HttpServer::run() {
                 const std::string wire = build_http_response(
                     403, "Forbidden", "application/json", "{\"error\":\"origin_not_allowed\"}");
                 send_all(cs, wire);
+              } else if (method == "POST" && path == "/v1/chat/completions" && !forwarded_hop &&
+                         try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, allowed_origin)) {
+                // Streamed SSE directly on client socket.
               } else {
                 const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
                 const std::string wire = build_http_response(
@@ -1547,10 +1667,15 @@ bool HttpServer::run() {
                 send_all(cs, wire);
               }
             } else {
-              const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
-              const std::string wire = build_http_response(
-                  resp.status, resp.status_text, resp.content_type, resp.body, "*");
-              send_all(cs, wire);
+              if (method == "POST" && path == "/v1/chat/completions" && !forwarded_hop &&
+                  try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, "*")) {
+                // Streamed SSE directly on client socket.
+              } else {
+                const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
+                const std::string wire = build_http_response(
+                    resp.status, resp.status_text, resp.content_type, resp.body, "*");
+                send_all(cs, wire);
+              }
             }
           }
         }
