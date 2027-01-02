@@ -80,8 +80,9 @@ __global__ void __launch_bounds__(128) mmvq_nvfp4_q8_1_kernel(
 // 2. 16B-Aligned Split-NVFP4 x Q8_1 (1 uint4 = 32 weights/lane -> 1024 weights/warp step!)
 // ---------------------------------------------------------------------------
 
-template <int NCOLS, int ROWS_PER_WARP>
-__global__ void __launch_bounds__(128) mmvq_split_nvfp4_q8_1_kernel(
+template <int NCOLS, int ROWS_PER_WARP, int WARPS_PER_CTA>
+__global__ void __launch_bounds__(WARPS_PER_CTA * 32, (WARPS_PER_CTA == 2) ? 8 : ((NCOLS <= 4) ? 4 : 2))
+mmvq_split_nvfp4_q8_1_kernel(
     const uint8_t* __restrict__ w_qs,
     const uint8_t* __restrict__ w_scales,
     const BlockQ8_1* __restrict__ x,
@@ -91,7 +92,7 @@ __global__ void __launch_bounds__(128) mmvq_split_nvfp4_q8_1_kernel(
     uint32_t active_cols) {
   const uint32_t warp = threadIdx.x >> 5;
   const int lane = static_cast<int>(threadIdx.x & 31u);
-  const uint32_t row0 = (blockIdx.x * 4u + warp) * ROWS_PER_WARP;
+  const uint32_t row0 = (blockIdx.x * static_cast<uint32_t>(WARPS_PER_CTA) + warp) * ROWS_PER_WARP;
   if (row0 >= rows) return;
 
   float acc[ROWS_PER_WARP][NCOLS];
@@ -101,25 +102,26 @@ __global__ void __launch_bounds__(128) mmvq_split_nvfp4_q8_1_kernel(
     for (int c = 0; c < NCOLS; ++c) acc[r][c] = 0.0f;
 
   // Each lane handles 1 full 32-elem block (16 bytes = 1 uint4 = 2 sub-blocks of 16 weights!).
+  // Multi-row activation hoisting amortizes the 36B Q8_1 load across ROWS_PER_WARP weight rows.
+  #pragma unroll 2
   for (uint32_t b = static_cast<uint32_t>(lane); b < nb32; b += 32u) {
     uint4 av0[NCOLS], av1[NCOLS];
     float xd[NCOLS];
     #pragma unroll
     for (int c = 0; c < NCOLS; ++c) {
-      if (static_cast<uint32_t>(c) < active_cols) {
+      if (NCOLS == 1 || static_cast<uint32_t>(c) < active_cols) {
         const BlockQ8_1* xb = x + static_cast<size_t>(c) * nb32 + b;
         av0[c] = load_u32x4_a4(xb->qs);
         av1[c] = load_u32x4_a4(xb->qs + 16);
-        xd[c] = fp16_bits_to_f32(xb->d);
+        xd[c] = fp16_bits_to_f32(__ldg(&xb->d));
       }
     }
 
     #pragma unroll
     for (int r = 0; r < ROWS_PER_WARP; ++r) {
-      const uint32_t row = row0 + r;
+      const uint32_t row = row0 + static_cast<uint32_t>(r);
       if (row < rows) {
         const uint4* w_ptr = reinterpret_cast<const uint4*>(w_qs + static_cast<size_t>(row) * (nb32 * 16u)) + b;
-        if (b + 64u < nb32 && (lane & 7) == 0) prefetch_l2(w_ptr + 64);
         const uint4 wv = __ldg(w_ptr);
         const uint16_t sc2 = __ldg(reinterpret_cast<const uint16_t*>(w_scales + static_cast<size_t>(row) * (nb32 * 2u)) + b);
         const float sc0 = ue4m3_half_to_f32(sc2 & 0xFFu);
@@ -133,7 +135,7 @@ __global__ void __launch_bounds__(128) mmvq_split_nvfp4_q8_1_kernel(
 
         #pragma unroll
         for (int c = 0; c < NCOLS; ++c) {
-          if (static_cast<uint32_t>(c) < active_cols) {
+          if (NCOLS == 1 || static_cast<uint32_t>(c) < active_cols) {
             int s0 = dp4a_s8(q0, static_cast<int>(av0[c].x), 0);
             s0 = dp4a_s8(q1, static_cast<int>(av0[c].y), s0);
             s0 = dp4a_s8(q2, static_cast<int>(av0[c].z), s0);
@@ -142,7 +144,8 @@ __global__ void __launch_bounds__(128) mmvq_split_nvfp4_q8_1_kernel(
             s1 = dp4a_s8(q5, static_cast<int>(av1[c].y), s1);
             s1 = dp4a_s8(q6, static_cast<int>(av1[c].z), s1);
             s1 = dp4a_s8(q7, static_cast<int>(av1[c].w), s1);
-            acc[r][c] += (sc0 * i2f_exact(s0) + sc1 * i2f_exact(s1)) * xd[c];
+            acc[r][c] = fmaf(sc0 * xd[c], i2f_exact(s0),
+                             fmaf(sc1 * xd[c], i2f_exact(s1), acc[r][c]));
           }
         }
       }
@@ -151,12 +154,12 @@ __global__ void __launch_bounds__(128) mmvq_split_nvfp4_q8_1_kernel(
 
   #pragma unroll
   for (int r = 0; r < ROWS_PER_WARP; ++r) {
-    const uint32_t row = row0 + r;
+    const uint32_t row = row0 + static_cast<uint32_t>(r);
     if (row < rows) {
       #pragma unroll
       for (int c = 0; c < NCOLS; ++c) {
         const float total = warp_sum(acc[r][c]);
-        if (lane == 0 && static_cast<uint32_t>(c) < active_cols) {
+        if (lane == 0 && (NCOLS == 1 || static_cast<uint32_t>(c) < active_cols)) {
           y[static_cast<size_t>(c) * rows + row] = total;
         }
       }
@@ -511,7 +514,8 @@ int launch_mmvq_split_nvfp4_q8_1(const uint8_t* d_w_qs, const uint8_t* d_w_scale
                                  uint32_t rows, uint32_t cols, uint32_t n_cols, void* stream) noexcept {
   if (!d_w_qs || !d_w_scales || !d_x || !d_y || rows == 0 || cols == 0 || (cols % 64u) != 0 || n_cols == 0 ||
       ((reinterpret_cast<uintptr_t>(d_w_qs) & 15u) != 0u) ||
-      ((reinterpret_cast<uintptr_t>(d_w_scales) & 1u) != 0u)) {
+      ((reinterpret_cast<uintptr_t>(d_w_scales) & 1u) != 0u) ||
+      ((reinterpret_cast<uintptr_t>(d_x) & 3u) != 0u)) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
   const uint32_t nb32 = cols / 32u;
@@ -520,13 +524,13 @@ int launch_mmvq_split_nvfp4_q8_1(const uint8_t* d_w_qs, const uint8_t* d_w_scale
     const BlockQ8_1* xo = d_x + static_cast<size_t>(off) * nb32;
     float* yo = d_y + static_cast<size_t>(off) * rows;
     if (spec == 1) {
-      mmvq_split_nvfp4_q8_1_kernel<1, 1><<<(rows + 3u) / 4u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
+      mmvq_split_nvfp4_q8_1_kernel<1, 2, 2><<<(rows + 3u) / 4u, 64, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
     } else if (spec == 2) {
-      mmvq_split_nvfp4_q8_1_kernel<2, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
+      mmvq_split_nvfp4_q8_1_kernel<2, 2, 4><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
     } else if (spec == 4) {
-      mmvq_split_nvfp4_q8_1_kernel<4, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
+      mmvq_split_nvfp4_q8_1_kernel<4, 2, 4><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
     } else {
-      mmvq_split_nvfp4_q8_1_kernel<8, 2><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
+      mmvq_split_nvfp4_q8_1_kernel<8, 2, 4><<<(rows + 7u) / 8u, 128, 0, s>>>(d_w_qs, d_w_scales, xo, yo, rows, nb32, active);
     }
   });
 }
