@@ -49,7 +49,12 @@
   }
 #else
   #include <arpa/inet.h>
+  #include <cerrno>
+  #include <fcntl.h>
+  #include <netdb.h>
   #include <netinet/in.h>
+  #include <poll.h>
+  #include <sys/select.h>
   #include <sys/socket.h>
   #include <sys/time.h>
   #include <unistd.h>
@@ -270,6 +275,282 @@ bool is_valid_duplex_ws_url(const std::string& url) {
     if (c <= 0x20 || c >= 0x7F) return false;
   }
   return true;
+}
+
+std::string parse_query_param(const std::string& full_path, const std::string& key) {
+  const size_t q = full_path.find('?');
+  if (q == std::string::npos) return "";
+  const std::string qs = full_path.substr(q + 1);
+  size_t pos = 0;
+  while (pos < qs.size()) {
+    size_t amp = qs.find('&', pos);
+    if (amp == std::string::npos) amp = qs.size();
+    const std::string pair = qs.substr(pos, amp - pos);
+    const size_t eq = pair.find('=');
+    if (eq != std::string::npos && pair.substr(0, eq) == key) {
+      const std::string raw = pair.substr(eq + 1);
+      std::string out;
+      out.reserve(raw.size());
+      for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '%' && i + 2 < raw.size() &&
+            std::isxdigit(static_cast<unsigned char>(raw[i + 1])) &&
+            std::isxdigit(static_cast<unsigned char>(raw[i + 2]))) {
+          const int hi = std::isdigit(static_cast<unsigned char>(raw[i + 1]))
+              ? (raw[i + 1] - '0') : (std::tolower(static_cast<unsigned char>(raw[i + 1])) - 'a' + 10);
+          const int lo = std::isdigit(static_cast<unsigned char>(raw[i + 2]))
+              ? (raw[i + 2] - '0') : (std::tolower(static_cast<unsigned char>(raw[i + 2])) - 'a' + 10);
+          out.push_back(static_cast<char>((hi << 4) | lo));
+          i += 2;
+        } else {
+          out.push_back(raw[i]);
+        }
+      }
+      return out;
+    }
+    pos = amp + 1;
+  }
+  return "";
+}
+
+bool parse_ws_upstream_url(const std::string& ws_url,
+                           std::string& out_host,
+                           int& out_port,
+                           std::string& out_path) {
+  out_host = "127.0.0.1";
+  out_port = 8080;
+  out_path = "/backend";
+  if (ws_url.rfind("ws://", 0) != 0) return false;
+  std::string rest = ws_url.substr(5);
+  const size_t slash = rest.find('/');
+  std::string hostport = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+  std::string path = (slash == std::string::npos) ? "/backend" : rest.substr(slash);
+  if (hostport.empty() || hostport.find('@') != std::string::npos ||
+      hostport.find('?') != std::string::npos || hostport.find('#') != std::string::npos) {
+    return false;
+  }
+  std::string host;
+  int port = 80;
+  if (hostport.front() == '[') {
+    const size_t rb = hostport.find(']');
+    if (rb == std::string::npos) return false;
+    host = hostport.substr(1, rb - 1);
+    if (rb + 1 < hostport.size()) {
+      if (hostport[rb + 1] != ':') return false;
+      const std::string pstr = hostport.substr(rb + 2);
+      if (pstr.empty() || !std::all_of(pstr.begin(), pstr.end(), [](unsigned char c) { return std::isdigit(c); })) return false;
+      try { port = std::stoi(pstr); } catch (...) { return false; }
+    }
+  } else {
+    const size_t colon = hostport.rfind(':');
+    if (colon != std::string::npos) {
+      host = hostport.substr(0, colon);
+      const std::string pstr = hostport.substr(colon + 1);
+      if (pstr.empty() || !std::all_of(pstr.begin(), pstr.end(), [](unsigned char c) { return std::isdigit(c); })) return false;
+      try { port = std::stoi(pstr); } catch (...) { return false; }
+    } else {
+      host = hostport;
+    }
+  }
+  std::transform(host.begin(), host.end(), host.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (host.empty() || port <= 0 || port > 65535) return false;
+  out_host = host;
+  out_port = port;
+  out_path = path.empty() ? "/backend" : path;
+  return true;
+}
+
+bool is_loopback_ws_target(const std::string& host_lower) {
+  return host_lower == "127.0.0.1" || host_lower == "localhost" || host_lower == "::1";
+}
+
+bool connect_with_timeout(socket_t s, const struct sockaddr* addr, int addrlen, int timeout_ms) {
+#ifdef _WIN32
+  u_long nb = 1;
+  if (ioctlsocket(s, FIONBIO, &nb) != 0) return false;
+  int rc = connect(s, addr, addrlen);
+  bool ok = (rc == 0);
+  if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+    fd_set wfds, efds;
+    FD_ZERO(&wfds);
+    FD_ZERO(&efds);
+    FD_SET(s, &wfds);
+    FD_SET(s, &efds);
+    timeval tv{};
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    const int sel = select(0, nullptr, &wfds, &efds, &tv);
+    if (sel > 0 && FD_ISSET(s, &wfds)) {
+      int so_err = 0;
+      int len = sizeof(so_err);
+      if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &len) == 0 && so_err == 0) {
+        ok = true;
+      }
+    }
+  }
+  nb = 0;
+  ioctlsocket(s, FIONBIO, &nb);
+  return ok;
+#else
+  const int flags = fcntl(s, F_GETFL, 0);
+  if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0) return false;
+  int rc = connect(s, addr, static_cast<socklen_t>(addrlen));
+  bool ok = (rc == 0);
+  if (!ok && errno == EINPROGRESS) {
+    pollfd pfd{};
+    pfd.fd = s;
+    pfd.events = POLLOUT;
+    int prc = 0;
+    do {
+      prc = poll(&pfd, 1, timeout_ms);
+    } while (prc < 0 && errno == EINTR);
+    if (prc > 0 && (pfd.revents & POLLOUT)) {
+      int so_err = 0;
+      socklen_t len = sizeof(so_err);
+      if (getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &len) == 0 && so_err == 0) {
+        ok = true;
+      }
+    }
+  }
+  fcntl(s, F_SETFL, flags);
+  return ok;
+#endif
+}
+
+void proxy_websocket_connection(socket_t client_sock,
+                                const std::string& header_block,
+                                const std::string& up_host,
+                                int up_port,
+                                const std::string& up_path,
+                                int local_port,
+                                const std::atomic<bool>& running) {
+  struct addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo* res = nullptr;
+  const std::string port_str = std::to_string(up_port);
+  if (getaddrinfo(up_host.c_str(), port_str.c_str(), &hints, &res) != 0 || !res) {
+    const std::string wire = build_http_response(
+        502, "Bad Gateway", "application/json",
+        "{\"error\":\"voice_ws_upstream_resolve_failed\"}");
+    send_all(client_sock, wire);
+    return;
+  }
+
+  socket_t up_sock = kInvalidSocket;
+  for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+    socket_t s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+    if (s == kInvalidSocket) continue;
+    if (connect_with_timeout(s, p->ai_addr, static_cast<int>(p->ai_addrlen), 3000)) {
+      up_sock = s;
+      break;
+    }
+    close_socket(s);
+  }
+  freeaddrinfo(res);
+
+  if (up_sock == kInvalidSocket) {
+    const std::string wire = build_http_response(
+        502, "Bad Gateway", "application/json",
+        "{\"error\":\"voice_ws_upstream_unreachable\",\"hint\":\"Start tools/local_duplex_bridge.py on port 8080\"}");
+    send_all(client_sock, wire);
+    return;
+  }
+
+  const std::string formatted_host =
+      (up_host.find(':') != std::string::npos) ? ("[" + up_host + "]") : up_host;
+  std::ostringstream req;
+  req << "GET " << up_path << " HTTP/1.1\r\n";
+  req << "Host: " << formatted_host << ":" << up_port << "\r\n";
+  req << "Origin: http://127.0.0.1:" << local_port << "\r\n";
+  size_t line_start = header_block.find("\r\n");
+  if (line_start != std::string::npos) {
+    line_start += 2;
+    while (line_start < header_block.size()) {
+      size_t line_end = header_block.find("\r\n", line_start);
+      if (line_end == std::string::npos) line_end = header_block.size();
+      const std::string line = header_block.substr(line_start, line_end - line_start);
+      std::string low = line;
+      std::transform(low.begin(), low.end(), low.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (low.rfind("host:", 0) != 0 &&
+          low.rfind("origin:", 0) != 0 &&
+          low.rfind("authorization:", 0) != 0 &&
+          low.rfind("x-felsic-token:", 0) != 0 &&
+          low.rfind("cookie:", 0) != 0 &&
+          !line.empty()) {
+        req << line << "\r\n";
+      }
+      if (line_end >= header_block.size()) break;
+      line_start = line_end + 2;
+    }
+  }
+  req << "\r\n";
+
+  if (!send_all(up_sock, req.str())) {
+    close_socket(up_sock);
+    return;
+  }
+
+#ifdef _WIN32
+  const DWORD zero_ms = 0;
+  setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&zero_ms), sizeof(zero_ms));
+#else
+  timeval zero_tv{};
+  setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, &zero_tv, sizeof(zero_tv));
+#endif
+
+  char buf[16384];
+  while (running.load()) {
+#ifdef _WIN32
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(client_sock, &rfds);
+    FD_SET(up_sock, &rfds);
+    timeval tv{};
+    tv.tv_sec = 0;
+    tv.tv_usec = 250000;
+    const int ready = select(0, &rfds, nullptr, nullptr, &tv);
+    if (ready < 0) break;
+    if (ready == 0) continue;
+    const bool client_ready = FD_ISSET(client_sock, &rfds) != 0;
+    const bool up_ready = FD_ISSET(up_sock, &rfds) != 0;
+#else
+    pollfd pfds[2]{};
+    pfds[0].fd = client_sock;
+    pfds[0].events = POLLIN;
+    pfds[1].fd = up_sock;
+    pfds[1].events = POLLIN;
+    const int ready = poll(pfds, 2, 250);
+    if (ready < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (ready == 0) continue;
+    const bool client_ready = (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+    const bool up_ready = (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+#endif
+
+    if (client_ready) {
+#ifdef _WIN32
+      const int n = recv(client_sock, buf, sizeof(buf), 0);
+#else
+      const ssize_t n = recv(client_sock, buf, sizeof(buf), 0);
+#endif
+      if (n <= 0) break;
+      if (!send_all(up_sock, std::string(buf, static_cast<size_t>(n)))) break;
+    }
+    if (up_ready) {
+#ifdef _WIN32
+      const int n = recv(up_sock, buf, sizeof(buf), 0);
+#else
+      const ssize_t n = recv(up_sock, buf, sizeof(buf), 0);
+#endif
+      if (n <= 0) break;
+      if (!send_all(client_sock, std::string(buf, static_cast<size_t>(n)))) break;
+    }
+  }
+  close_socket(up_sock);
 }
 
 std::string extract_last_user_message_content(const std::string& body) {
@@ -1181,10 +1462,68 @@ bool HttpServer::run() {
             const std::string req_origin = parse_header_value(header_block, "origin");
             const std::string auth_header = parse_header_value(header_block, "authorization");
             const std::string csrf_header = parse_header_value(header_block, "x-felsic-token");
+            const std::string upgrade_hdr = parse_header_value(header_block, "upgrade");
+            std::string upgrade_low = upgrade_hdr;
+            std::transform(upgrade_low.begin(), upgrade_low.end(), upgrade_low.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const bool is_ws_backend = (method == "GET" && path == "/backend" && upgrade_low == "websocket");
             const bool forwarded_hop = !parse_header_value(header_block, "x-felsic-forwarded").empty();
             const bool csrf_ok = constant_time_equal(csrf_header, csrf_token_);
 
-            if (loopback_only) {
+            if (is_ws_backend) {
+              const bool allow_tunnel = !cfg_.api_token.empty();
+              const std::string q_tok = parse_query_param(full_path, "token");
+              const bool ok_auth = cfg_.api_token.empty() ||
+                                   check_bearer_auth(cfg_.api_token, auth_header) ||
+                                   (!q_tok.empty() && constant_time_equal(q_tok, cfg_.api_token));
+              if (loopback_only && (!is_allowed_host_header(host_hdr, cfg_.host, actual_port, allow_tunnel) ||
+                                    (!req_origin.empty() && !is_allowed_loopback_origin(req_origin, cfg_.host, actual_port, allow_tunnel)))) {
+                const std::string wire = build_http_response(
+                    403, "Forbidden", "application/json", "{\"error\":\"ws_origin_or_host_not_allowed\"}");
+                send_all(cs, wire);
+              } else if (!ok_auth) {
+                const std::string wire = build_http_response(
+                    401, "Unauthorized", "application/json", "{\"error\":\"unauthorized_ws_token\"}");
+                send_all(cs, wire);
+              } else {
+                std::string cfg_ws;
+                {
+                  std::lock_guard<std::mutex> lk(duplex_mu_);
+                  cfg_ws = duplex_ws_url_;
+                }
+                std::string up_host = "127.0.0.1";
+                int up_port = 8080;
+                std::string up_path = "/backend";
+                if (parse_ws_upstream_url(cfg_ws, up_host, up_port, up_path)) {
+                  if (!is_loopback_ws_target(up_host)) {
+                    // Prevent SSRF: /backend reverse proxy only dials local loopback voice bridge.
+                    const std::string wire = build_http_response(
+                        403, "Forbidden", "application/json", "{\"error\":\"ws_upstream_must_be_loopback\"}");
+                    send_all(cs, wire);
+                    up_port = -1;
+                  } else if (up_port == actual_port) {
+                    if (actual_port == 8080) {
+                      const std::string wire = build_http_response(
+                          508, "Loop Detected", "application/json", "{\"error\":\"ws_proxy_self_loop\"}");
+                      send_all(cs, wire);
+                      up_port = -1;
+                    } else {
+                      up_host = "127.0.0.1";
+                      up_port = 8080;
+                      up_path = "/backend";
+                    }
+                  }
+                } else if (actual_port == 8080) {
+                  const std::string wire = build_http_response(
+                      508, "Loop Detected", "application/json", "{\"error\":\"ws_proxy_self_loop\"}");
+                  send_all(cs, wire);
+                  up_port = -1;
+                }
+                if (up_port > 0) {
+                  proxy_websocket_connection(cs, header_block, up_host, up_port, up_path, actual_port, running_);
+                }
+              }
+            } else if (loopback_only) {
               const bool allow_tunnel = !cfg_.api_token.empty();
               const std::string allowed_origin =
                   is_allowed_loopback_origin(req_origin, cfg_.host, actual_port, allow_tunnel) ? req_origin : "";

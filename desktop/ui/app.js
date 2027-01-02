@@ -251,11 +251,38 @@ try {
   if (savedImg === 'klein-9b' || savedImg === 'h3-image') selectedImageModel = savedImg;
 } catch (e) {}
 
+function getDefaultProxyWsUrl() {
+  if (!_isTauriOrigin && typeof window !== 'undefined' && window.location &&
+      (window.location.protocol === 'https:' || window.location.protocol === 'http:')) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return proto + '//' + window.location.host + '/backend';
+  }
+  return 'ws://127.0.0.1:8090/backend';
+}
+
+function isDefaultLocalWsUrl(u) {
+  const s = (u || '').trim();
+  return !s || s === 'ws://127.0.0.1:8080/backend' || s === 'ws://localhost:8080/backend' ||
+         s === 'ws://127.0.0.1:8090/backend' || s === 'ws://localhost:8090/backend' ||
+         s === getDefaultProxyWsUrl();
+}
+
+function resolveConnectWsUrl(rawUrl) {
+  let u = (rawUrl || '').trim();
+  const proxyUrl = getDefaultProxyWsUrl();
+  if (isDefaultLocalWsUrl(u)) {
+    u = proxyUrl;
+  }
+  if (u === proxyUrl && apiToken && !u.includes('token=')) {
+    u += (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(apiToken);
+  }
+  return u;
+}
+
 function isNonLoopbackWsUrl(u) {
   return typeof u === 'string' &&
     (u.startsWith('ws://') || u.startsWith('wss://')) &&
-    u !== 'ws://127.0.0.1:8080/backend' &&
-    u !== 'ws://localhost:8080/backend';
+    !isDefaultLocalWsUrl(u);
 }
 
 function getMiniCpmWsUrl() {
@@ -3898,7 +3925,7 @@ async function refreshModels() {
     let savedMiniWs = '';
     try { savedMiniWs = localStorage.getItem(MINICPM_WS_KEY) || ''; } catch (e) {}
     const wsInVal = (document.getElementById('cvWsUrl') || {}).value || '';
-    const minicpmReady = !!(savedMiniWs || (minicpmEp && minicpmEp.online) || (wsInVal && wsInVal !== 'ws://127.0.0.1:8080/backend' && wsInVal !== 'ws://localhost:8080/backend'));
+    const minicpmReady = !!(savedMiniWs || (minicpmEp && minicpmEp.online) || (wsInVal && !isDefaultLocalWsUrl(wsInVal)));
 
     const coreList = list.filter(m => m && typeof m.id === 'string' && !m.id.startsWith('endpoint:'));
     const grid = document.getElementById('modelsGrid');
@@ -5310,8 +5337,9 @@ async function startChatVoice() {
   clearCvNotice();
   const gen = ++chatVoice.voiceSessionGen;
   const wsIn = document.getElementById('cvWsUrl');
-  const wsUrl = ((wsIn && wsIn.value) || '').trim() || 'ws://127.0.0.1:8080/backend';
-  if (wsIn) wsIn.value = wsUrl;
+  const rawWsUrl = ((wsIn && wsIn.value) || '').trim() || getDefaultProxyWsUrl();
+  const wsUrl = resolveConnectWsUrl(rawWsUrl);
+  if (wsIn && !wsIn.value) wsIn.value = rawWsUrl;
   chatVoice.active = true;
   chatVoice.ready = false;
   chatVoice.modelFamily = '';
@@ -5606,7 +5634,7 @@ async function startChatVoice() {
       miniCpmWsStatus = 'offline';
       updateModelChip();
     }
-    if (gen === chatVoice.voiceSessionGen) showCvNotice('Voice WS unreachable: ' + wsUrl);
+    if (gen === chatVoice.voiceSessionGen) showCvNotice('Voice WS unreachable: ' + rawWsUrl);
   };
   ws.onclose = () => {
     if (gen === chatVoice.voiceSessionGen && chatVoice.active) stopChatVoice('closed', true);
@@ -6208,7 +6236,7 @@ function syncCvEngineFromUrl() {
   const u = ((wsIn && wsIn.value) || '').trim();
   if (!sel) return;
   const miniUrl = getMiniCpmWsUrl();
-  if (!u || u === 'ws://127.0.0.1:8080/backend' || u === 'ws://localhost:8080/backend') sel.value = 'local';
+  if (isDefaultLocalWsUrl(u)) sel.value = 'local';
   else if (!duplexEngineExplicitCustom && miniUrl && u === miniUrl) sel.value = 'minicpm';
   else sel.value = 'custom';
   updateModelSub();
@@ -6219,10 +6247,11 @@ async function loadStudioDuplexUrl() {
     const r = await fetch(API_BASE + '/v1/duplex/config');
     if (!r.ok) return;
     const d = await r.json();
-    const u = (d && d.ws_url) ? d.ws_url : 'ws://127.0.0.1:8080/backend';
+    const rawU = (d && d.ws_url) ? d.ws_url : '';
+    const u = isDefaultLocalWsUrl(rawU) ? getDefaultProxyWsUrl() : rawU;
     studioDuplexWsUrl = u;
     const cvIn = document.getElementById('cvWsUrl');
-    if (cvIn && !cvIn.value) cvIn.value = u;
+    if (cvIn && (!cvIn.value || isDefaultLocalWsUrl(cvIn.value))) cvIn.value = u;
     syncCvEngineFromUrl();
     rebuildChatModelSelect();
   } catch (e) {}
@@ -6249,8 +6278,9 @@ async function onCvEngineChange() {
   const v = sel.value;
   if (v === 'local') {
     duplexEngineExplicitCustom = false;
-    wsIn.value = 'ws://127.0.0.1:8080/backend';
-    await saveDuplexWsUrl(wsIn.value);
+    wsIn.value = getDefaultProxyWsUrl();
+    // Persist canonical local bridge URL so switching origins (desktop <-> tunnel) never misclassifies it as remote.
+    await saveDuplexWsUrl('ws://127.0.0.1:8080/backend');
   } else if (v === 'minicpm') {
     duplexEngineExplicitCustom = false;
     const savedMini = getMiniCpmWsUrl();
