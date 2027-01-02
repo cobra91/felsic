@@ -569,6 +569,7 @@ let cvQuickMode = ''; // '' | 'cam' | 'audio'
 let cvPopStatusTimer = null;
 let gpuMode = 'cross';
 let gpuCount = 0;
+let modelsLoaded = false;
 let modelState = { agnes: false, strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
 let activeSessionId = null;
@@ -684,6 +685,8 @@ function toggleExpertMode() {
     if (activeView === 'monitor' || activeView === 'tasks') showView('home');
   }
   updateModelSub();
+  syncLiveChrome(false);
+  if (activeView === 'models') refreshModels();
 }
 
 function toggleSidebar() {
@@ -2974,7 +2977,13 @@ function syncLiveChrome(forceOverlay = true) {
   const compTop = document.getElementById('composerTop');
   if (compTop) compTop.classList.toggle('hidden', live);
   const splitBtn = document.getElementById('liveSplitBtn');
-  if (splitBtn) splitBtn.classList.toggle('hidden', live);
+  if (splitBtn) {
+    const expert = document.body.classList.contains('expert');
+    const ep = selectedChatEndpoint();
+    const chatReady = !!(getMiniCpmWsUrl() || modelState.agnes || modelState.strata || (ep && ep.online));
+    const showLive = !live && (expert || chatReady);
+    splitBtn.classList.toggle('hidden', !showLive);
+  }
 
   const intBtn = document.getElementById('cvInterruptBtn');
   if (intBtn) {
@@ -3170,27 +3179,43 @@ function setTaskMode(m, opts = {}) {
 
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
+  let ok = false;
   if (taskMode === 'image') {
-    const ok = selectedImageModel === 'h3-image' ? modelState.h3Image : modelState.klein;
+    ok = selectedImageModel === 'h3-image' ? modelState.h3Image : modelState.klein;
     chip.textContent = ok ? i18n('st_ready') : i18n('st_setup');
-    chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off clickable');
   } else if (taskMode === 'video') {
-    chip.textContent = modelState.h3Video ? i18n('st_ready') : i18n('st_setup');
-    chip.className = 'status-chip ' + (modelState.h3Video ? 'ready' : 'off');
+    ok = modelState.h3Video;
+    chip.textContent = ok ? i18n('st_ready') : i18n('st_setup');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off clickable');
   } else if (chatVoice.active) {
+    ok = true;
     chip.textContent = getLiveStatusText();
     chip.className = 'status-chip ready';
   } else if (isMiniCpmSelected()) {
     const isOff = miniCpmWsStatus === 'offline';
+    ok = !isOff;
     chip.textContent = isOff
       ? i18n('st_not_connected')
       : (miniCpmWsStatus === 'online' ? i18n('st_connected') : i18n('st_ready'));
-    chip.className = 'status-chip ' + (isOff ? 'off' : 'ready');
+    chip.className = 'status-chip ' + (isOff ? 'off clickable' : 'ready');
   } else {
     const ep = selectedChatEndpoint();
-    const ok = (!ep || ep.id === 'strata-local') ? (modelState.agnes || modelState.strata || !!(ep && ep.online)) : !!ep.online;
+    ok = (!ep || ep.id === 'strata-local') ? (modelState.agnes || modelState.strata || !!(ep && ep.online)) : !!ep.online;
     chip.textContent = ok ? i18n('st_connected') : i18n('st_not_connected');
-    chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off clickable');
+  }
+  chip.title = ok ? '' : i18n('st_setup_hint');
+
+  const callout = document.getElementById('setupCallout');
+  if (callout) {
+    const showCallout = modelsLoaded && !ok && !chatVoice.active;
+    callout.classList.toggle('hidden', !showCallout);
+    if (showCallout) {
+      const msgKey = taskMode === 'image' ? 'setup_image_msg' : (taskMode === 'video' ? 'setup_video_msg' : 'setup_chat_msg');
+      setTxt('setupCalloutMsg', msgKey);
+      setTxt('setupCalloutBtn', 'setup_open_models');
+    }
   }
 }
 
@@ -3899,8 +3924,8 @@ async function refreshModels() {
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
     modelState.h3Video = !!(h3VidEntry && h3VidEntry.status === 'ready');
-    updateModelSub();
-    updateModelChip();
+    modelsLoaded = true;
+    syncLiveChrome(false);
     refreshStrataModels();
 
     const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
@@ -3913,11 +3938,12 @@ async function refreshModels() {
       ? i18n('strata_desc_connected')
       : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
 
+    const expert = document.body.classList.contains('expert');
     const labels = {
       'agnes-3.1-flash': { title: 'Agnes 3.1 Flash', desc: modelState.agnes ? i18n('sub_chat_ready') : i18n('sub_chat_off') },
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
-      'minicpm-o-5.5': { title: i18n('minicpm_title'), desc: i18n('minicpm_desc') },
+      'minicpm-o-5.5': { title: i18n('minicpm_title'), desc: expert ? i18n('minicpm_desc_expert') : i18n('minicpm_desc') },
       'h3-image': { title: i18n('h3_img_title'), desc: modelState.h3Image ? i18n('h3_img_desc_ready') : i18n('h3_img_desc_missing') },
       'h3': { title: i18n('h3_title'), desc: modelState.h3Video ? i18n('h3_desc_ready') : i18n('h3_desc_missing') }
     };
@@ -3950,12 +3976,12 @@ async function refreshModels() {
       } else if (m.id === 'minicpm-o-5.5') {
         const curUrl = savedMiniWs || (minicpmEp ? minicpmEp.url : (minicpmReady ? wsInVal : ''));
         actionHtml = `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <div class="expert-only" style="display:flex;gap:6px;flex-wrap:wrap">
             <input type="text" class="ep-input" id="minicpmUrlInput" style="flex:1;min-width:170px" value="${escapeHtml(curUrl)}" placeholder="${escapeHtml(i18n('minicpm_url_ph'))}" />
             <button type="button" class="pill-btn active" id="minicpmConnectBtn">${escapeHtml(i18n('minicpm_connect_btn'))}</button>
-            ${minicpmReady ? `<button type="button" class="pill-btn" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button>` : ''}
           </div>
-          <span id="minicpmActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+          ${minicpmReady ? `<div><button type="button" class="pill-btn active" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button></div>` : ''}
+          <span id="minicpmActionMsg" class="expert-only" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
         </div>`;
       }
       return `<div class="card">
@@ -4126,24 +4152,50 @@ async function refreshCatalog() {
     if (!r.ok) return;
     const data = await r.json();
     const list = Array.isArray(data.data) ? data.data : [];
+    const expert = document.body.classList.contains('expert');
+    const familyCounts = Object.create(null);
+    list.forEach(m => {
+      const f = m.family || m.id;
+      familyCounts[f] = (familyCounts[f] || 0) + 1;
+    });
+    const kindLabel = k => {
+      const map = { image: 'kind_image', video: 'kind_video', chat: 'kind_chat', omni: 'kind_omni' };
+      return map[k] ? i18n(map[k]) : String(k || '');
+    };
+    const tierLabel = t => {
+      if (t === 'Compact') return i18n('tier_compact');
+      if (t === 'Balanced') return i18n('tier_balanced');
+      return String(t || '');
+    };
     grid.innerHTML = list.map(m => {
       const gib = m.estimated_bytes ? (m.estimated_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GiB' : '—';
       const fitsCls = m.fits_in_vram ? 'completed' : '';
-      const fitsTxt = m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.fits_in_vram ? i18n('fits_yes') : i18n('fits_no'));
-      const installed = m.status === 'installed';
+      const fitsTxt = m.status === 'planned_phase4'
+        ? i18n('st_coming_soon')
+        : (m.fits_in_vram
+          ? i18n(expert ? 'fits_yes' : 'fits_yes_simple')
+          : i18n(expert ? 'fits_no' : 'fits_no_simple'));
+      const installed = m.status === 'installed' || m.status === 'active';
       const stTxt = installed ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
+      const fam = m.family || m.id;
+      const displayTitle = expert
+        ? m.id
+        : ((familyCounts[fam] > 1 && m.tier_label) ? `${fam} · ${tierLabel(m.tier_label)}` : fam);
+      const metaLine = expert
+        ? `${m.kind} · ${m.quant || ''} · ${gib} · ${stTxt}`
+        : `${kindLabel(m.kind)} · ${gib} · ${stTxt}`;
       const dlLabel = m.estimated_bytes ? `${i18n('cat_download')} · ${gib}` : i18n('cat_download');
       const actions = installed ? '' : `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <button type="button" class="pill-btn active" data-cat-dl="${escapeHtml(m.id)}">${escapeHtml(dlLabel)}</button>
-        <button type="button" class="pill-btn" data-cat-imp="${escapeHtml(m.id)}">${escapeHtml(i18n('cat_import'))}</button>
+        <button type="button" class="pill-btn expert-only" data-cat-imp="${escapeHtml(m.id)}">${escapeHtml(i18n('cat_import'))}</button>
         <span data-cat-msg="${escapeHtml(m.id)}" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
       </div>`;
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <h3>${escapeHtml(m.id)}</h3>
+          <h3>${escapeHtml(displayTitle)}</h3>
           <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
         </div>
-        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(metaLine)}</div>
         ${actions}
       </div>`;
     }).join('');
@@ -5191,8 +5243,8 @@ function getCvBridgeCfg() {
   const localMdl = localSelectedChatModel();
   return {
     chat_only: true,
-    fast_url: fastEp ? fastEp.url : 'http://127.0.0.1:8081',
-    fast_model: fastEp ? (fastEp.default_model || localMdl) : localMdl,
+    fast_url: fastEp ? fastEp.url : (modelState.agnes ? '' : 'http://127.0.0.1:8081'),
+    fast_model: fastEp ? (fastEp.default_model || localMdl) : (modelState.agnes ? 'agnes-3.1-flash' : localMdl),
     heavy_url: heavyEp ? heavyEp.url : '',
     heavy_model: heavyEp ? (heavyEp.default_model || '') : '',
     language: (langSel && langSel.value) ? langSel.value : currentLang
@@ -6548,6 +6600,11 @@ function bindEvents() {
   on('gpuModePill', 'click', toggleGpuMode);
   on('monitorModeBtn', 'click', toggleGpuMode);
   on('advBtn', 'click', toggleAdv);
+  on('setupCalloutBtn', 'click', () => showView('models'));
+  on('modelStatus', 'click', () => {
+    const chip = document.getElementById('modelStatus');
+    if (chip && chip.classList.contains('clickable')) showView('models');
+  });
   on('promptInput', 'keydown', onComposerKey);
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillVideo', 'click', () => setTaskMode('video'));

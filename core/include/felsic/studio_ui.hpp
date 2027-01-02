@@ -377,9 +377,24 @@ inline const std::string kStudioHtml =
   .status-chip {
     padding: 6px 12px; border-radius: 9px; font-size: 12px; font-weight: 500;
     background: #232934; color: var(--text); border: 1px solid var(--border-strong);
+    font-family: inherit; cursor: default;
   }
   .status-chip.ready { color: var(--green); border-color: #1f4d3b; background: #12261e; }
   .status-chip.off { color: var(--muted); }
+  .status-chip.off.clickable {
+    cursor: pointer; color: var(--amber); border-color: #5b4319; background: #261e12;
+    transition: background .14s, border-color .14s;
+  }
+  .status-chip.off.clickable:hover { background: #332716; border-color: #7c5b22; }
+  .status-chip.off.clickable:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+  .setup-callout {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 18px; background: #161b24; border-bottom: 1px solid #202630;
+    font-size: 12.5px; color: var(--muted);
+  }
+  .setup-callout-msg { flex: 1 1 220px; line-height: 1.45; }
+  .setup-callout-btn { flex-shrink: 0; }
 
   .adv-drawer {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
@@ -519,7 +534,8 @@ inline const std::string kStudioHtml =
   border: 1px solid var(--border-strong); flex-shrink: 0;
 }
 .attach-name {
-  flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1; overf)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(low: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .attach-remove {
   width: 22px; height: 22px; border-radius: 6px; border: none;
@@ -541,8 +557,7 @@ inline const std::string kStudioHtml =
   .md-p { margin: 0 0 10px; }
   .md-h1, .md-h2, .md-h3, .md-h4 {
     margin: 14px 0 8px;
-    font-)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(weight: 600;
+    font-weight: 600;
     color: #f4f7fb;
     letter-spacing: -0.2px;
     line-height: 1.3;
@@ -861,7 +876,8 @@ inline const std::string kStudioHtml =
   .live-capsule.muted .lc-dot, .screen-overlay.muted .lc-dot { background: var(--amber); animation: none; }
   .cv-eq { display: inline-flex; align-items: center; gap: 2.5px; height: 16px; width: 18px; justify-content: center; flex-shrink: 0; }
   .cv-eq i { display: block; width: 2.5px; height: 4px; background: var(--text); border-radius: 2px; transition: height .08s ease; }
-  .live-capsule.speaking .cv-eq i, .screen-overlay.speaking .cv-eq i { background: var(--cyan); }
+  .live-capsule.speaking .cv-eq i, .screen-overlay.speaking .cv-eq i { b)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ackground: var(--cyan); }
   .live-capsule.muted .cv-eq i, .screen-overlay.muted .cv-eq i { background: var(--muted); }
   .cv-state { font-size: 13px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -875,8 +891,7 @@ inline const std::string kStudioHtml =
   .cv-split.cam-on { background: #142837; border-color: #255570; }
   .cv-split.muted-on { background: #301a1e; border-color: #6b2d34; }
   .cv-split-main {
-    display: inlin)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(e-flex; align-items: center; justify-content: center;
+    display: inline-flex; align-items: center; justify-content: center;
     width: 38px; height: 100%; border: none; border-radius: 9px 0 0 9px; background: transparent;
     color: var(--text); cursor: pointer; padding: 0; transition: background .14s;
   }
@@ -1067,7 +1082,8 @@ inline const std::string kStudioHtml =
   .so-icon-btn.preview-on { background: #142837; color: var(--cyan); border-color: #255570; }
   .so-icon-btn.preview-on:hover { background: #1a3548; border-color: #306d8f; }
   .so-btn {
-    height: 34px; padding: 0 12px; border-radius: 10px; border: 1px solid #2c3648;
+    heigh)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(t: 34px; padding: 0 12px; border-radius: 10px; border: 1px solid #2c3648;
     background: #1c2330; color: var(--text); font-size: 12.5px; font-weight: 500;
     cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px;
     transition: background .14s, border-color .14s;
@@ -1078,8 +1094,7 @@ inline const std::string kStudioHtml =
   .so-caption {
     max-width: min(560px, 100%); padding: 8px 14px; border-radius: 12px;
     background: rgba(15, 19, 27, 0.94); border: 1px solid rgba(255, 255, 255, 0.09);
-    color: #e2e8f0; font-size: 12.5px)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(; line-height: 1.4;
+    color: #e2e8f0; font-size: 12.5px; line-height: 1.4;
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     transition: opacity .25s ease;
@@ -1288,7 +1303,8 @@ inline const std::string kStudioHtml =
         <button class="pill cross expert-only" id="gpuModePill" title="Parallel: 1 GPU chats, 1 GPU creates images. Combined: 2 GPUs together for 1 large model.">Parallel</button>
         <div class="lang-seg" id="langSeg" role="group" aria-label="Language">
           <button type="button" class="lang-seg-btn" data-lang="en" title="English" aria-label="English">EN</button>
-          <button type="button" class="lang-seg-btn" data-lang="fr" title="Français" aria-label="Français">FR</button>
+          <button type="button" class="lang-seg-btn" data-lang="fr" title="Franç)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(ais" aria-label="Français">FR</button>
           <button type="button" class="lang-seg-btn" data-lang="es" title="Español" aria-label="Español">ES</button>
         </div>
         <select id="langSelect" class="sr-only" aria-hidden="true" tabindex="-1">
@@ -1304,8 +1320,7 @@ inline const std::string kStudioHtml =
       <div class="offline-banner hidden" id="offlineBanner">Local engine (<code>felsicd</code>) is not reachable on <code>127.0.0.1:8090</code>. Restart Felsic Studio to reconnect.</div>
 
       <div class="center-stage" id="centerStage">
-  )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(      <div class="hero" id="hero">
+        <div class="hero" id="hero">
           <img src="/assets/felsic-logo.png" alt="Felsic" data-logo="1" />
           <h1 id="heroTitle">What do you want to create?</h1>
           <p id="heroSub">Describe an image in plain words and press Enter.</p>
@@ -1431,13 +1446,13 @@ inline const std::string kStudioHtml =
                 <button type="button" class="cv-icon-btn" id="cvCfgBtn" aria-expanded="false" title="Duplex settings" aria-label="Duplex settings">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>
                 </button>
-                <span class="lc-divider" aria-hidden="true"></span>
+                )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(<span class="lc-divider" aria-hidden="true"></span>
                 <button type="button" class="cv-btn stop" id="cvStartBtn" title="End live call">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)"></path></svg>
                   <span id="cvStartTxt">End</span>
                 </button>
-       )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(       </div>
+              </div>
             </div>
 
             <!-- 4. Main Composer Card -->
@@ -1456,7 +1471,7 @@ inline const std::string kStudioHtml =
                 </div>
                 <div class="top-actions">
                   <button class="gear-btn expert-only" id="advBtn" title="Advanced image options">&#9881;</button>
-                  <span class="status-chip off" id="modelStatus">Checking…</span>
+                  <button type="button" class="status-chip off" id="modelStatus">Checking…</button>
                 </div>
               </div>
 
@@ -1465,6 +1480,11 @@ inline const std::string kStudioHtml =
                 <div><label>Height</label><input id="optH" type="number" value="512" step="64" min="256" max="1536" /></div>
                 <div><label>Steps</label><input id="optSteps" type="number" value="4" min="1" max="30" /></div>
                 <div><label>Seed</label><input id="optSeed" type="number" value="42" /></div>
+              </div>
+
+              <div class="setup-callout hidden" id="setupCallout" role="status" aria-live="polite">
+                <span class="setup-callout-msg" id="setupCalloutMsg"></span>
+                <button type="button" class="pill-btn active setup-callout-btn" id="setupCalloutBtn">Open Models</button>
               </div>
 
               <div class="composer-body">
@@ -1542,36 +1562,38 @@ inline const std::string kStudioHtml =
         <h3 id="discoverHeading" style="margin:26px 0 10px;font-size:15px;font-weight:600">Discover</h3>
         <div class="card-grid" id="catalogGrid"></div>
 
-        <h3 id="lanEndpointsHeading" style="margin:28px 0 4px;font-size:15px;font-weight:600">Network Endpoints (Workstation / LAN)</h3>
-        <p class="desc" id="lanEndpointsSub" style="margin-bottom:12px">Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.</p>
-        <div class="card ep-form-card">
-          <div class="ep-form-grid">
-            <div><label for="epId">ID</label><input class="ep-input" id="epId" type="text" placeholder="workstation-qwen4" /></div>
-            <div><label for="epName">Name</label><input class="ep-input" id="epName" type="text" placeholder="Workstation Qwen4" /></div>
-            <div><label for="epUrl">URL</label><input class="ep-input" id="epUrl" type="text" placeholder="http://192.168.1.42:8080" /></div>
-            <div><label for="epModel">Default Model</label><input class="ep-input" id="epModel" type="text" placeholder="qwen4-35b-a3b" /></div>
-            <div>
-              <label for="epRole">Role</label>
-              <select class="ep-input" id="epRole">
-                <option value="primary">primary</option>
-                <option value="escalate">escalate</option>
-                <option value="chat">chat</option>
-              </select>
+        <div class="expert-only" id="lanEndpointsSection">
+          <h3 id="lanEndpointsHeading" style="margin:28px 0 4px;font-size:15px;font-weight:600">Network Endpoints (Workstation / LAN)</h3>
+          <p class="desc" id="lanEndpointsSub" style="margin-bottom:12px">Connect a remote Strata or OpenAI-compatible server for Chat and Heavy Model escalation.</p>
+          <div class="card ep-form-card">
+            <div class="ep-form-grid">
+              <div><label for="epId">ID</label><input class="ep-input" id="epId" type="text" placeholder="workstation-qwen4" /></div>
+              <div><label for="epName">Name</label><input class="ep-input" id="epName" type="text" placeholder="Workstation Qwen4" /></div>
+              <div><label for="epUrl">URL</label><input class="ep-input" id="epUrl" type="text" placeholder="http://192.168.1.42:8080" /></div>
+              <div><label for="epModel">Default Model</label><input class="ep-input" id="epModel" type="text" placeholder="qwen4-35b-a3b" /></div>
+              <div>
+                <label for="epRole">Role</label>
+                <select class="ep-input" id="epRole">
+                  <option value="primary">primary</option>
+                  <option value="escalate">escalate</option>
+                  <option value="chat">chat</option>
+                </select>
+              </div>
+              <div><label for="epKey">API Key (optional)</label><input class="ep-input" id="epKey" type="password" placeholder="optional" /></div>
             </div>
-            <div><label for="epKey">API Key (optional)</label><input class="ep-input" id="epKey" type="password" placeholder="optional" /></div>
-          </div>
-          <div class="ep-form-foot">
-            <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
-              <input type="checkbox" id="epVision" checked /> Vision capable
-            </label>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <span id="epFormMsg" style="font-size:11px;color:var(--muted)"></span>
-              <button type="button" class="pill-btn" id="probeAllEpBtn">Probe All</button>
-              <button type="button" class="pill-btn active" id="addEpBtn">Add &amp; Probe</button>
+            <div class="ep-form-foot">
+              <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+                <input type="checkbox" id="epVision" checked /> Vision capable
+              </label>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span id="epFormMsg" style="font-size:11px;color:var(--muted)"></span>
+                <button type="button" class="pill-btn" id="probeAllEpBtn">Probe All</button>
+                <button type="button" class="pill-btn active" id="addEpBtn">Add &amp; Probe</button>
+              </div>
             </div>
           </div>
+          <div class="card-grid" id="endpointsGrid"></div>
         </div>
-        <div class="card-grid" id="endpointsGrid"></div>
       </div>
     </div>
 
@@ -1587,7 +1609,8 @@ inline const std::string kStudioHtml =
         </div>
         <div class="card-grid" id="gpuGrid"></div>
       </div>
-    </div>
+)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(    </div>
 
     <!-- Tasks View (Expert Mode) -->
     <div class="view hidden" id="view-tasks">
@@ -1615,8 +1638,7 @@ inline const std::string kStudioHtml =
     <h3 id="authTitle">Remote Access</h3>
     <p id="authDesc">Enter your Felsic access token to connect.</p>
     <input type="password" id="authTokenInput" autocomplete="off" placeholder="Access token" />
-    <div class="a)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(uth-err hidden" id="authErr" role="alert"></div>
+    <div class="auth-err hidden" id="authErr" role="alert"></div>
     <button type="button" class="pill-btn active" id="authSubmitBtn">Connect</button>
   </div>
 </div>
@@ -1703,9 +1725,14 @@ window.FELSIC_LOCALES.en = {
     sub_image: 'Fast local image generation',
     sub_video: 'Native local video + stereo audio generation',
     sub_chat_ready: 'Ready for conversation',
-    sub_chat_off: 'Start a local Strata server to chat',
+    sub_chat_off: 'Open Models to enable a chat model',
     st_ready: 'Ready',
     st_setup: 'Setup needed',
+    st_setup_hint: 'Open Models to install or configure',
+    setup_image_msg: 'No image model is ready yet. Install one from Models to start creating.',
+    setup_video_msg: 'No video model is ready yet. Install one from Models to start creating.',
+    setup_chat_msg: 'No chat model is active yet. Open Models to install or activate one.',
+    setup_open_models: 'Open Models',
     st_connected: 'Connected',
     st_not_connected: 'Not connected',
     st_coming_soon: 'Coming soon',
@@ -1742,10 +1769,10 @@ window.FELSIC_LOCALES.en = {
     klein_desc_missing: 'Image model not configured yet. Use Models → Discover to download or import it.',
     h3_img_title: 'H3 (Image)',
     h3_img_desc_ready: 'Ready to generate native H3 images locally.',
-    h3_img_desc_missing: 'H3 Image model not configured yet (pass --h3-img-dit, --h3-te, --h3-img-vae).',
+    h3_img_desc_missing: 'H3 Image model is not installed yet. Download it in Discover below.',
     h3_title: 'H3 (Video + Audio)',
     h3_desc_ready: 'Ready to generate native H3 videos with stereo audio.',
-    h3_desc_missing: 'H3 Video model not configured yet (pass --h3-vid-dit, --h3-te, --h3-vid-vae).',
+    h3_desc_missing: 'H3 Video model is not installed yet. Download it in Discover below.',
     h3_desc: 'Native H3 video + stereo audio generation.',
     send_title: 'Send',
     preset_fast: 'Square · 512×512',
@@ -1756,8 +1783,17 @@ window.FELSIC_LOCALES.en = {
     discover_title: 'Discover',
     fits_yes: 'Fits in VRAM',
     fits_no: 'Too large for current mode',
+    fits_yes_simple: 'Works on this PC',
+    fits_no_simple: 'Too heavy for this PC',
+    kind_image: 'Image creation',
+    kind_video: 'Video + audio',
+    kind_chat: 'Chat',
+    kind_omni: 'Voice & vision',
+    tier_compact: 'Compact',
+    tier_balanced: 'Balanced',
     cat_installed: 'Installed',
-    cat_not_installed: 'Not installed',
+    cat_not_installed: 'Not insta)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(lled',
     attach_img: 'Attach image',
     attach_img_live: 'Send photo now (or attach if typing)',
     attach_remove: 'Remove image',
@@ -1800,8 +1836,7 @@ window.FELSIC_LOCALES.en = {
     pop_close: 'Close',
     hero_chat_duplex: 'Speak live in voice-only mode, or share your screen or camera anytime.',
     ph_duplex: 'Type a message or attach a photo while Live is active...',
-    sub_duplex_local: )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW('Live full-duplex (Local Bridge)',
+    sub_duplex_local: 'Live full-duplex (Local Bridge)',
     sub_duplex_ws: 'Live full-duplex (MiniCPM-o 5.5 WS)',
     sub_minicpm_ready: 'Workstation · Chat, Vision & Live Duplex',
     voice_stop: 'End',
@@ -1871,7 +1906,8 @@ window.FELSIC_LOCALES.en = {
     voice_sys_headset: 'System Default Headset',
     voice_sys_cam: 'System Default Camera',
     minicpm_title: 'MiniCPM-o 5.5 (Omni)',
-    minicpm_desc: 'Full-duplex voice, photo & webcam via MiniCPM-o 5.5 WS or HTTP endpoint.',
+    minicpm_desc: 'Live voice, photo & camera assistant (enable Expert mode to connect a remote server).',
+    minicpm_desc_expert: 'Full-duplex voice, photo & webcam via MiniCPM-o 5.5 WS or HTTP endpoint.',
     minicpm_connect_btn: 'Connect MiniCPM-o 5.5',
     minicpm_use_btn: 'Use in Chat',
     minicpm_url_ph: 'ws://host:8080/backend or http://host:19095',
@@ -1911,9 +1947,14 @@ window.FELSIC_LOCALES.fr = {
     sub_image: 'Génération d’image locale rapide',
     sub_video: 'Génération vidéo + audio stéréo locale native',
     sub_chat_ready: 'Prêt pour la conversation',
-    sub_chat_off: 'Lancez un serveur Strata local pour discuter',
+    sub_chat_off: 'Ouvrez Modèles pour activer un modèle de chat',
     st_ready: 'Prêt',
     st_setup: 'Configuration requise',
+    st_setup_hint: 'Ouvrir Modèles pour installer ou configurer',
+    setup_image_msg: 'Aucun modèle d’image n’est encore prêt. Installez-en un dans Modèles pour commencer.',
+    setup_video_msg: 'Aucun modèle vidéo n’est encore prêt. Installez-en un dans Modèles pour commencer.',
+    setup_chat_msg: 'Aucun modèle de chat n’est encore actif. Ouvrez Modèles pour en installer ou activer un.',
+    setup_open_models: 'Ouvrir Modèles',
     st_connected: 'Connecté',
     st_not_connected: 'Non connecté',
     st_coming_soon: 'Bientôt disponible',
@@ -1950,10 +1991,10 @@ window.FELSIC_LOCALES.fr = {
     klein_desc_missing: 'Modèle image non configuré. Utilisez Modèles → Découvrir pour le télécharger ou l’importer.',
     h3_img_title: 'H3 (Image)',
     h3_img_desc_ready: 'Prêt à générer des images H3 localement.',
-    h3_img_desc_missing: 'Modèle H3 Image non configuré (--h3-img-dit, --h3-te, --h3-img-vae).',
+    h3_img_desc_missing: 'Modèle H3 Image non installé. Téléchargez-le ci-dessous dans Découvrir.',
     h3_title: 'H3 (Vidéo + Audio)',
     h3_desc_ready: 'Prêt à générer des vidéos H3 natives avec audio stéréo.',
-    h3_desc_missing: 'Modèle H3 Vidéo non configuré (--h3-vid-dit, --h3-te, --h3-vid-vae).',
+    h3_desc_missing: 'Modèle H3 Vidéo non installé. Téléchargez-le ci-dessous dans Découvrir.',
     h3_desc: 'Génération vidéo + audio stéréo native H3.',
     send_title: 'Envoyer',
     preset_fast: 'Carré · 512×512',
@@ -1964,6 +2005,14 @@ window.FELSIC_LOCALES.fr = {
     discover_title: 'Découvrir',
     fits_yes: 'Compatible VRAM',
     fits_no: 'Trop grand pour ce mode',
+    fits_yes_simple: 'Compatible avec votre PC',
+    fits_no_simple: 'Trop lourd pour votre PC',
+    kind_image: 'Création d’images',
+    kind_video: 'Vidéo + audio',
+    kind_chat: 'Chat',
+    kind_omni: 'Voix et vision',
+    tier_compact: 'Compact',
+    tier_balanced: 'Équilibré',
     cat_installed: 'Installé',
     cat_not_installed: 'Non installé',
     attach_img: 'Joindre une image',
@@ -1993,7 +2042,8 @@ window.FELSIC_LOCALES.fr = {
     cat_import: 'Importer…',
     cat_import_prompt: 'Chemin complet du fichier local .gguf ou .safetensors :',
     cat_import_done: 'Importé !',
-    cat_import_err: 'Échec de l’import',
+    cat_import_err: 'Échec)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( de l’import',
     auth_title: 'Accès à distance',
     auth_desc: 'Saisissez votre jeton d’accès Felsic pour vous connecter.',
     auth_placeholder: 'Jeton d’accès',
@@ -2048,8 +2098,7 @@ window.FELSIC_LOCALES.fr = {
     voice_cam_preview: 'Aperçu caméra actif',
     voice_stop_video_src: 'Arrêter la source vidéo',
     voice_dev_picker: 'Sélecteur de périphérique',
-    voice_audio_picker_title: 'Micr)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(o et casque',
+    voice_audio_picker_title: 'Micro et casque',
     voice_overlay_region: 'Bandeau flottant de partage d’écran',
     voice_overlay_preview_alt: 'Vue en direct envoyée au modèle',
     voice_overlay_open_studio: 'Ouvrir Studio',
@@ -2079,7 +2128,8 @@ window.FELSIC_LOCALES.fr = {
     voice_sys_headset: 'Casque par défaut',
     voice_sys_cam: 'Caméra par défaut',
     minicpm_title: 'MiniCPM-o 5.5 (Omni)',
-    minicpm_desc: 'Voix, photo et webcam full-duplex via WS MiniCPM-o 5.5 ou endpoint HTTP.',
+    minicpm_desc: 'Assistant voix, photo et caméra en direct (activez le Mode expert pour connecter un serveur distant).',
+    minicpm_desc_expert: 'Voix, photo et webcam full-duplex via WS MiniCPM-o 5.5 ou endpoint HTTP.',
     minicpm_connect_btn: 'Connecter MiniCPM-o 5.5',
     minicpm_use_btn: 'Utiliser dans le Chat',
     minicpm_url_ph: 'ws://host:8080/backend ou http://host:19095',
@@ -2119,9 +2169,14 @@ window.FELSIC_LOCALES.es = {
     sub_image: 'Generación local rápida de imágenes',
     sub_video: 'Generación nativa de vídeo + audio estéreo local',
     sub_chat_ready: 'Listo para conversar',
-    sub_chat_off: 'Inicia un servidor Strata local para chatear',
+    sub_chat_off: 'Abre Modelos para activar un modelo de chat',
     st_ready: 'Listo',
     st_setup: 'Configuración necesaria',
+    st_setup_hint: 'Abrir Modelos para instalar o configurar',
+    setup_image_msg: 'Aún no hay ningún modelo de imagen listo. Instala uno en Modelos para empezar.',
+    setup_video_msg: 'Aún no hay ningún modelo de vídeo listo. Instala uno en Modelos para empezar.',
+    setup_chat_msg: 'Aún no hay ningún modelo de chat activo. Abre Modelos para instalar o activar uno.',
+    setup_open_models: 'Abrir Modelos',
     st_connected: 'Conectado',
     st_not_connected: 'No conectado',
     st_coming_soon: 'Próximamente',
@@ -2158,10 +2213,10 @@ window.FELSIC_LOCALES.es = {
     klein_desc_missing: 'Modelo de imagen sin configurar. Usa Modelos → Descubrir para descargarlo o importarlo.',
     h3_img_title: 'H3 (Imagen)',
     h3_img_desc_ready: 'Listo para generar imágenes H3 localmente.',
-    h3_img_desc_missing: 'Modelo H3 Imagen sin configurar (--h3-img-dit, --h3-te, --h3-img-vae).',
+    h3_img_desc_missing: 'Modelo H3 Imagen no instalado. Descárgalo abajo en Descubrir.',
     h3_title: 'H3 (Vídeo + Audio)',
     h3_desc_ready: 'Listo para generar vídeos H3 nativos con audio estéreo.',
-    h3_desc_missing: 'Modelo H3 Vídeo sin configurar (--h3-vid-dit, --h3-te, --h3-vid-vae).',
+    h3_desc_missing: 'Modelo H3 Vídeo no instalado. Descárgalo abajo en Descubrir.',
     h3_desc: 'Generación nativa de vídeo + audio estéreo H3.',
     send_title: 'Enviar',
     preset_fast: 'Cuadrado · 512×512',
@@ -2172,6 +2227,14 @@ window.FELSIC_LOCALES.es = {
     discover_title: 'Descubrir',
     fits_yes: 'Cabe en VRAM',
     fits_no: 'Demasiado grande para este modo',
+    fits_yes_simple: 'Compatible con este PC',
+    fits_no_simple: 'Demasiado pesado para este PC',
+    kind_image: 'Creación de imágenes',
+    kind_video: 'Vídeo + audio',
+    kind_chat: 'Chat',
+    kind_omni: 'Voz y visión',
+    tier_compact: 'Compacto',
+    tier_balanced: 'Equilibrado',
     cat_installed: 'Instalado',
     cat_not_installed: 'No instalado',
     attach_img: 'Adjuntar imagen',
@@ -2221,7 +2284,8 @@ window.FELSIC_LOCALES.es = {
     sub_minicpm_ready: 'Workstation · Chat, Visión y Live Dúplex',
     voice_stop: 'Salir',
     voice_end_call: 'Finalizar llamada en vivo',
-    voice_mute: 'Silenciar micro',
+    voic)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(e_mute: 'Silenciar micro',
     voice_unmute: 'Activar micro',
     voice_mic_picker: 'Elegir micrófono y auriculares',
     voice_interrupt: 'Interrumpir',
@@ -2286,13 +2350,13 @@ window.FELSIC_LOCALES.es = {
     voice_sys_headset: 'Auriculares predeterminados',
     voice_sys_cam: 'Cámara predeterminada',
     minicpm_title: 'MiniCPM-o 5.5 (Omni)',
-    minicpm_desc: 'Voz, foto y webcam full-duplex por WS MiniCPM-o 5.5 o endpoint HTTP.',
+    minicpm_desc: 'Asistente de voz, foto y cámara en directo (activa el Modo experto para conectar un servidor remoto).',
+    minicpm_desc_expert: 'Voz, foto y webcam full-duplex por WS MiniCPM-o 5.5 o endpoint HTTP.',
     minicpm_connect_btn: 'Conectar MiniCPM-o 5.5',
     minicpm_use_btn: 'Usar en el Chat',
     minicpm_url_ph: 'ws://host:8080/backend o http://host:19095',
     lan_endpoints_title: 'Endpoints de red (Workstation / LAN)',
-    lan_endpoints_sub: 'Conecta un servidor Strata o OpenAI remoto para Chat y escalado a mode)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(los grandes.',
+    lan_endpoints_sub: 'Conecta un servidor Strata o OpenAI remoto para Chat y escalado a modelos grandes.',
     lan_add_btn: 'Añadir y probar',
     lan_probe_all: 'Probar todos',
     lan_probe: 'Probar',
@@ -2539,7 +2603,8 @@ const MINICPM_CHAT_MODEL_ID = '__minicpm_ws__';
 let strataModels = [];
 let studioDuplexWsUrl = '';
 let duplexEngineExplicitCustom = false;
-let miniCpmWsStatus = 'unknown'; // 'unknown' | 'online' | 'offline'
+let miniCpmWsS)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(tatus = 'unknown'; // 'unknown' | 'online' | 'offline'
 let activeMiniCpmTurnAbort = null;
 let activeMiniCpmTurnGen = 0;
 let savedChatModelPref = '';
@@ -2651,8 +2716,7 @@ function updateGpuModeButtons() {
     pill.title = title;
     pill.className = 'pill ' + gpuMode + ' expert-only' + (isDualGpu ? '' : ' hidden');
   }
-  const mBtn = document.getElementById)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(('monitorModeBtn');
+  const mBtn = document.getElementById('monitorModeBtn');
   if (mBtn) {
     mBtn.textContent = label;
     mBtn.title = title;
@@ -2839,7 +2903,8 @@ function applyLanguage(lang) {
   if (authInp) authInp.placeholder = i18n('auth_placeholder');
   if (pendingImage) renderAttachPreview();
   const sbLabel = document.querySelector('.sb-label');
-  if (sbLabel) sbLabel.textContent = i18n('recent');
+  if (sbLabel) sbLabel.)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(textContent = i18n('recent');
   const expSpan = document.querySelector('#expertSwitch > span');
   if (expSpan) expSpan.textContent = i18n('expert_mode');
   const navMap = { models: 'models', tasks: 'tasks', monitor: 'monitor' };
@@ -2873,6 +2938,7 @@ let cvQuickMode = ''; // '' | 'cam' | 'audio'
 let cvPopStatusTimer = null;
 let gpuMode = 'cross';
 let gpuCount = 0;
+let modelsLoaded = false;
 let modelState = { agnes: false, strata: false, klein: false, h3Image: false, h3Video: false };
 let sessions = [];
 let activeSessionId = null;
@@ -2960,8 +3026,7 @@ function loadState() {
   renderHistory();
 }
 
-function sav)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(eSessions() {
+function saveSessions() {
   const slim = sessions.slice(0, 30);
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(slim));
@@ -2989,6 +3054,8 @@ function toggleExpertMode() {
     if (activeView === 'monitor' || activeView === 'tasks') showView('home');
   }
   updateModelSub();
+  syncLiveChrome(false);
+  if (activeView === 'models') refreshModels();
 }
 
 function toggleSidebar() {
@@ -3154,7 +3221,8 @@ const CODE_BUILTINS = Object.assign(Object.create(null), {
     'cudaError_t','threadIdx','blockIdx','blockDim','gridDim'
   ]),
   sh: new Set([
-    'echo','printf','cd','ls','grep','sed','awk','find','curl','git','python3','node','cmake','mkdir','rm','cp','mv','chmod','cat'
+    'echo','printf','cd','ls',')FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(grep','sed','awk','find','curl','git','python3','node','cmake','mkdir','rm','cp','mv','chmod','cat'
   ])
 });
 
@@ -3278,8 +3346,7 @@ function highlightHtmlTag(tagSrc) {
     i = 1;
   }
   let nameStart = i;
-  while (i < n && /[a-zA-Z0-9:_-]/.test(tagSrc[i])) i+)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(+;
+  while (i < n && /[a-zA-Z0-9:_-]/.test(tagSrc[i])) i++;
   if (i > nameStart) out += tokSpan('tok-tag', tagSrc.slice(nameStart, i));
 
   while (i < n) {
@@ -3540,7 +3607,8 @@ const MATH_SYMBOLS = Object.assign(Object.create(null), {
   alpha: '\u03B1', beta: '\u03B2', gamma: '\u03B3', delta: '\u03B4', epsilon: '\u03F5',
   varepsilon: '\u03B5', zeta: '\u03B6', eta: '\u03B7', theta: '\u03B8', vartheta: '\u03D1',
   iota: '\u03B9', kappa: '\u03BA', lambda: '\u03BB', mu: '\u03BC', nu: '\u03BD',
-  xi: '\u03BE', pi: '\u03C0', varpi: '\u03D6', rho: '\u03C1', varrho: '\u03F1',
+  xi: '\u03BE', pi: '\u03C0', varpi: '\u03D6', rh)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(o: '\u03C1', varrho: '\u03F1',
   sigma: '\u03C3', varsigma: '\u03C2', tau: '\u03C4', upsilon: '\u03C5', phi: '\u03D5',
   varphi: '\u03C6', chi: '\u03C7', psi: '\u03C8', omega: '\u03C9',
   Gamma: '\u0393', Delta: '\u0394', Theta: '\u0398', Lambda: '\u039B', Xi: '\u039E',
@@ -3611,8 +3679,7 @@ function renderLatexMathHtml(rawTex, isDisplay) {
       if (body.startsWith('\\begin{', k)) envDepth++;
       else if (body.startsWith('\\end{', k) && envDepth > 0) envDepth--;
       if (body[k] === '{' && body[k - 1] !== '\\') brace++;
-      else if (bo)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(dy[k] === '}' && body[k - 1] !== '\\' && brace > 0) brace--;
+      else if (body[k] === '}' && body[k - 1] !== '\\' && brace > 0) brace--;
       if (brace === 0 && envDepth === 0 && body.startsWith(sep, k)) {
         parts.push(cur);
         if (parts.length >= MAX_TABLE_PARTS) return parts;
@@ -3833,7 +3900,8 @@ function renderLatexMathHtml(rawTex, isDisplay) {
             out += '<span class="m-mat-wrap">' +
               (dl[0] ? '<span class="m-delim">' + escapeHtml(dl[0]) + '</span>' : '') +
               tbl +
-              (dl[1] ? '<span class="m-delim">' + escapeHtml(dl[1]) + '</span>' : '') +
+              (dl[1] ? '<span class="m-delim">' + escapeHtml(dl[1]) + '</spa)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(n>' : '') +
               '</span>';
           }
           continue;
@@ -3917,8 +3985,7 @@ function renderLatexMathHtml(rawTex, isDisplay) {
 
         if (cmd === 'hat' || cmd === 'widehat' || cmd === 'tilde' || cmd === 'widetilde' || cmd === 'vec' || cmd === 'dot' || cmd === 'ddot') {
           const arg = readArg();
-          const marks = { hat: '\u02C6', widehat: '\u02C6', tilde: '~', widetilde:)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( '~', vec: '\u2192', dot: '\u02D9', ddot: '\u00A8' };
+          const marks = { hat: '\u02C6', widehat: '\u02C6', tilde: '~', widetilde: '~', vec: '\u2192', dot: '\u02D9', ddot: '\u00A8' };
           out += attachScripts('<span class="m-accent"><span class="m-accent-mark">' + marks[cmd] + '</span><span>' +
             parseLatexSub(arg, false, depth + 1, checkLimit) + '</span></span>', false);
           continue;
@@ -4162,7 +4229,8 @@ function renderInlineMarkdown(text) {
       }
       if (end !== -1 && end > i + 1) {
         out += '<em>' + renderInlineMarkdown(s.slice(i + 1, end)) + '</em>';
-        i = end + 1;
+        i)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( = end + 1;
         continue;
       }
     }
@@ -4267,8 +4335,7 @@ function renderMarkdownToHtml(rawText, depth = 0) {
       continue;
     }
 
-    // 3. Display math block: \[...\] (standalone line or multi-line; lines with trailing pr)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ose fall through to inline)
+    // 3. Display math block: \[...\] (standalone line or multi-line; lines with trailing prose fall through to inline)
     if (isBlockMathOpener(line, '\\[', '\\]')) {
       const rest = trimmed.slice(2);
       const sameLineClose = rest.lastIndexOf('\\]');
@@ -4520,7 +4587,8 @@ function renderMediaResultCard(card, fullUrl, isVideo, mdl, elapsedMs, gpuIndex)
   const dl = document.createElement('a');
   dl.href = fullUrl;
   dl.download = isVideo ? 'felsic-video.mp4' : 'felsic-image.png';
-  dl.style.cssText = 'color:var(--cyan);text-decoration:none';
+)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(  dl.style.cssText = 'color:var(--cyan);text-decoration:none';
   dl.textContent = isVideo ? i18n('save_mp4') : i18n('save_png');
   dl.addEventListener('click', ev => { ev.preventDefault(); downloadPng(fullUrl, isVideo ? 'felsic-video.mp4' : 'felsic-image.png'); });
   metaRow.appendChild(span);
@@ -4606,8 +4674,7 @@ function pollMediaJob(session, record, card, isVideo, mdl) {
           } else {
             const errEl = document.createElement('div');
             errEl.className = 'bubble-err';
-            errEl.textContent = 'Invalid output p)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ath returned by daemon.';
+            errEl.textContent = 'Invalid output path returned by daemon.';
             card.replaceWith(errEl);
           }
           if (stream) stream.scrollTop = stream.scrollHeight;
@@ -4822,7 +4889,8 @@ function updateModelSub() {
   if (taskMode === 'image') {
     document.getElementById('modelSub').textContent = expert
       ? (selectedImageModel === 'h3-image' ? 'H3 Image UD-Q2_K_XL · Media GPU' : 'Flux.2 Q4_0 · Media GPU')
-      : i18n('sub_image');
+      : i18n('sub_image)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(');
   } else if (taskMode === 'video') {
     document.getElementById('modelSub').textContent = expert
       ? 'H3 FL2VA Q4_K_M · Media GPU'
@@ -4919,8 +4987,7 @@ function positionCvPopover() {
     drawer.style.bottom = bottomPx + 'px';
     drawer.style.maxHeight = Math.min(540, Math.max(140, Math.floor(vh - bottomPx - topLimit))) + 'px';
   } else if (availBelow >= 220) {
-    const topPx = Math.max(Math.round(topLimit), Math.round(tRect)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(.bottom + 10));
+    const topPx = Math.max(Math.round(topLimit), Math.round(tRect.bottom + 10));
     drawer.style.bottom = 'auto';
     drawer.style.top = topPx + 'px';
     drawer.style.maxHeight = Math.min(540, Math.max(140, Math.floor(vh - topPx - 12))) + 'px';
@@ -5111,7 +5178,8 @@ function renderQuickPicker(restoreFocusKey = '') {
     return;
   }
 
-  // Audio quick picker (Microphone + Headset + 1-click Test)
+  // Audio quic)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(k picker (Microphone + Headset + 1-click Test)
   if (titleEl) titleEl.textContent = i18n('voice_audio_picker_title');
   const micSel = document.getElementById('cvMicSel');
   const spkSel = document.getElementById('cvSpkSel');
@@ -5214,8 +5282,7 @@ function renderQuickPicker(restoreFocusKey = '') {
     testCvHeadset();
   });
   foot.appendChild(testBtn);
-  footTarge)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(t.appendChild(foot);
+  footTarget.appendChild(foot);
 
   if (activeKey && pop) {
     const el = Array.from(pop.querySelectorAll('[data-focus-key]')).find(n => n.dataset.focusKey === activeKey);
@@ -5286,7 +5353,13 @@ function syncLiveChrome(forceOverlay = true) {
   const compTop = document.getElementById('composerTop');
   if (compTop) compTop.classList.toggle('hidden', live);
   const splitBtn = document.getElementById('liveSplitBtn');
-  if (splitBtn) splitBtn.classList.toggle('hidden', live);
+  if (splitBtn) {
+    const expert = document.body.classList.contains('expert');
+    const ep = selectedChatEndpoint();
+    const chatReady = !!(getMiniCpmWsUrl() || modelState.agnes || modelState.strata || (ep && ep.online));
+    const showLive = !live && (expert || chatReady);
+    splitBtn.classList.toggle('hidden', !showLive);
+  }
 
   const intBtn = document.getElementById('cvInterruptBtn');
   if (intBtn) {
@@ -5404,7 +5477,8 @@ function setTaskMode(m, opts = {}) {
   const isVid = m === 'video';
   const isChat = !isImg && !isVid;
   taskMode = isImg ? 'image' : (isVid ? 'video' : 'chat');
-  document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active' : '');
+  document.getElementById('pillImage').className = 'chip ' + (isImg ? 'img-active')FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( : '');
   const pv = document.getElementById('pillVideo');
   if (pv) pv.className = 'chip ' + (isVid ? 'img-active' : '');
   document.getElementById('pillChat').className = 'chip ' + (isChat ? 'chat-active' : '');
@@ -5482,28 +5556,43 @@ function setTaskMode(m, opts = {}) {
 
 function updateModelChip() {
   const chip = document.getElementById('modelStatus');
+  let ok = false;
   if (taskMode === 'image') {
-    const ok = selectedImageModel === 'h3-image' ? modelState.h3Image : modelState.klein;
+    ok = selectedImageModel === 'h3-image' ? modelState.h3Image : modelState.klein;
     chip.textContent = ok ? i18n('st_ready') : i18n('st_setup');
-    chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off clickable');
   } else if (taskMode === 'video') {
-    chip.textContent = modelState.h3Video ? i18n('st_ready') : i18n('st_setup');
-    chip.className = 'status-chip ' + (modelState.h3Video ? 'ready' : 'off');
-  } else i)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(f (chatVoice.active) {
+    ok = modelState.h3Video;
+    chip.textContent = ok ? i18n('st_ready') : i18n('st_setup');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off clickable');
+  } else if (chatVoice.active) {
+    ok = true;
     chip.textContent = getLiveStatusText();
     chip.className = 'status-chip ready';
   } else if (isMiniCpmSelected()) {
     const isOff = miniCpmWsStatus === 'offline';
+    ok = !isOff;
     chip.textContent = isOff
       ? i18n('st_not_connected')
       : (miniCpmWsStatus === 'online' ? i18n('st_connected') : i18n('st_ready'));
-    chip.className = 'status-chip ' + (isOff ? 'off' : 'ready');
+    chip.className = 'status-chip ' + (isOff ? 'off clickable' : 'ready');
   } else {
     const ep = selectedChatEndpoint();
-    const ok = (!ep || ep.id === 'strata-local') ? (modelState.agnes || modelState.strata || !!(ep && ep.online)) : !!ep.online;
+    ok = (!ep || ep.id === 'strata-local') ? (modelState.agnes || modelState.strata || !!(ep && ep.online)) : !!ep.online;
     chip.textContent = ok ? i18n('st_connected') : i18n('st_not_connected');
-    chip.className = 'status-chip ' + (ok ? 'ready' : 'off');
+    chip.className = 'status-chip ' + (ok ? 'ready' : 'off clickable');
+  }
+  chip.title = ok ? '' : i18n('st_setup_hint');
+
+  const callout = document.getElementById('setupCallout');
+  if (callout) {
+    const showCallout = modelsLoaded && !ok && !chatVoice.active;
+    callout.classList.toggle('hidden', !showCallout);
+    if (showCallout) {
+      const msgKey = taskMode === 'image' ? 'setup_image_msg' : (taskMode === 'video' ? 'setup_video_msg' : 'setup_chat_msg');
+      setTxt('setupCalloutMsg', msgKey);
+      setTxt('setupCalloutBtn', 'setup_open_models');
+    }
   }
 }
 
@@ -5712,7 +5801,8 @@ async function runMiniCpmTurnBasedChat(session, record, b, text, attached, prior
   }
 
   const sysByLang = {
-    fr: 'Tu es Felsic Assistant. Réponds de manière claire, précise et concise dans la langue de l’utilisateur (par défaut en français).',
+    fr: 'Tu es Felsic Assistant. Réponds de manière claire, )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(précise et concise dans la langue de l’utilisateur (par défaut en français).',
     es: 'Eres Felsic Assistant. Responde de forma clara, precisa y concisa en el idioma del usuario (por defecto en español).',
     en: 'You are Felsic Assistant. Reply clearly, accurately, and concisely in the user’s language (defaulting to English).'
   };
@@ -5842,8 +5932,7 @@ async function runMiniCpmTurnBasedChat(session, record, b, text, attached, prior
         reply += ev.text;
         b.textContent = reply;
         const stream = document.getElementById('stream');
-        if )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW((b.isConnected && stream) stream.scrollTop = stream.scrollHeight;
+        if (b.isConnected && stream) stream.scrollTop = stream.scrollHeight;
       } else if (et === 'response.done') {
         if (!reply && ev.text) reply = ev.text;
         finish();
@@ -6019,7 +6108,8 @@ async function runChatTurn(session, turnEl, text) {
             friendly = 'Request failed (HTTP ' + r.status + ').';
           }
         } else if (trimmed) {
-          friendly = trimmed.slice(0, 240);
+  )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(        friendly = trimmed.slice(0, 240);
         }
       }
       cancelBotBubbleRender(b);
@@ -6133,8 +6223,7 @@ function rebuildChatModelSelect() {
     strataModels.forEach(id => {
       const opt = document.createElement('option');
       opt.value = id;
-      opt.textContent = s)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(hortModelName(id);
+      opt.textContent = shortModelName(id);
       opt.title = id;
       cmSel.appendChild(opt);
       validValues.push(id);
@@ -6214,8 +6303,8 @@ async function refreshModels() {
     modelState.klein = !!(kleinEntry && kleinEntry.status === 'ready');
     modelState.h3Image = !!(h3ImgEntry && h3ImgEntry.status === 'ready');
     modelState.h3Video = !!(h3VidEntry && h3VidEntry.status === 'ready');
-    updateModelSub();
-    updateModelChip();
+    modelsLoaded = true;
+    syncLiveChrome(false);
     refreshStrataModels();
 
     const strataAdapter = (strataEntry && strataEntry.adapter) ? strataEntry.adapter : {};
@@ -6228,11 +6317,12 @@ async function refreshModels() {
       ? i18n('strata_desc_connected')
       : (strataState === 'binary_ready' ? i18n('strata_desc_binary') : i18n('strata_desc_missing'));
 
+    const expert = document.body.classList.contains('expert');
     const labels = {
       'agnes-3.1-flash': { title: 'Agnes 3.1 Flash', desc: modelState.agnes ? i18n('sub_chat_ready') : i18n('sub_chat_off') },
       'strata-llm': { title: 'Strata Chat LLM', desc: strataDesc },
       'klein-9b': { title: i18n('klein_title'), desc: modelState.klein ? i18n('klein_desc_ready') : i18n('klein_desc_missing') },
-      'minicpm-o-5.5': { title: i18n('minicpm_title'), desc: i18n('minicpm_desc') },
+      'minicpm-o-5.5': { title: i18n('minicpm_title'), desc: expert ? i18n('minicpm_desc_expert') : i18n('minicpm_desc') },
       'h3-image': { title: i18n('h3_img_title'), desc: modelState.h3Image ? i18n('h3_img_desc_ready') : i18n('h3_img_desc_missing') },
       'h3': { title: i18n('h3_title'), desc: modelState.h3Video ? i18n('h3_desc_ready') : i18n('h3_desc_missing') }
     };
@@ -6265,16 +6355,17 @@ async function refreshModels() {
       } else if (m.id === 'minicpm-o-5.5') {
         const curUrl = savedMiniWs || (minicpmEp ? minicpmEp.url : (minicpmReady ? wsInVal : ''));
         actionHtml = `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <div class="expert-only" style="display:flex;gap:6px;flex-wrap:wrap">
             <input type="text" class="ep-input" id="minicpmUrlInput" style="flex:1;min-width:170px" value="${escapeHtml(curUrl)}" placeholder="${escapeHtml(i18n('minicpm_url_ph'))}" />
             <button type="button" class="pill-btn active" id="minicpmConnectBtn">${escapeHtml(i18n('minicpm_connect_btn'))}</button>
-            ${minicpmReady ? `<button type="button" class="pill-btn" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button>` : ''}
           </div>
-          <span id="minicpmActionMsg" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
+          ${minicpmReady ? `<div><button type="button" class="pill-btn active" id="minicpmUseBtn">${escapeHtml(i18n('minicpm_use_btn'))}</button></div>` : ''}
+          <span id="minicpmActionMsg" class="expert-only" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
         </div>`;
       }
       return `<div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center">
+        <div style=")FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(display:flex;justify-content:space-between;align-items:center">
           <h3>${escapeHtml(info.title)}</h3>
           <span class="badge ${ok ? 'completed' : ''}">${escapeHtml(pillLabel)}</span>
         </div>
@@ -6395,8 +6486,7 @@ async function launchStrataProfile(profileId, btn, msg) {
         } catch (e) {}
         if (tries < 30 && strataLaunchPoll !== null) {
           strataLaunchPoll = setTimeout(pollOnce, 2000);
-       )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( } else {
+        } else {
           strataLaunchPoll = null;
         }
       };
@@ -6442,24 +6532,50 @@ async function refreshCatalog() {
     if (!r.ok) return;
     const data = await r.json();
     const list = Array.isArray(data.data) ? data.data : [];
+    const expert = document.body.classList.contains('expert');
+    const familyCounts = Object.create(null);
+    list.forEach(m => {
+      const f = m.family || m.id;
+      familyCounts[f] = (familyCounts[f] || 0) + 1;
+    });
+    const kindLabel = k => {
+      const map = { image: 'kind_image', video: 'kind_video', chat: 'kind_chat', omni: 'kind_omni' };
+      return map[k] ? i18n(map[k]) : String(k || '');
+    };
+    const tierLabel = t => {
+      if (t === 'Compact') return i18n('tier_compact');
+      if (t === 'Balanced') return i18n('tier_balanced');
+      return String(t || '');
+    };
     grid.innerHTML = list.map(m => {
       const gib = m.estimated_bytes ? (m.estimated_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GiB' : '—';
       const fitsCls = m.fits_in_vram ? 'completed' : '';
-      const fitsTxt = m.status === 'planned_phase4' ? i18n('st_coming_soon') : (m.fits_in_vram ? i18n('fits_yes') : i18n('fits_no'));
-      const installed = m.status === 'installed';
+      const fitsTxt = m.status === 'planned_phase4'
+        ? i18n('st_coming_soon')
+        : (m.fits_in_vram
+          ? i18n(expert ? 'fits_yes' : 'fits_yes_simple')
+          : i18n(expert ? 'fits_no' : 'fits_no_simple'));
+      const installed = m.status === 'installed' || m.status === 'active';
       const stTxt = installed ? i18n('cat_installed') : (m.status === 'planned_phase4' ? i18n('st_coming_soon') : i18n('cat_not_installed'));
+      const fam = m.family || m.id;
+      const displayTitle = expert
+        ? m.id
+        : ((familyCounts[fam] > 1 && m.tier_label) ? `${fam} · ${tierLabel(m.tier_label)}` : fam);
+      const metaLine = expert
+        ? `${m.kind} · ${m.quant || ''} · ${gib} · ${stTxt}`
+        : `${kindLabel(m.kind)} · ${gib} · ${stTxt}`;
       const dlLabel = m.estimated_bytes ? `${i18n('cat_download')} · ${gib}` : i18n('cat_download');
       const actions = installed ? '' : `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <button type="button" class="pill-btn active" data-cat-dl="${escapeHtml(m.id)}">${escapeHtml(dlLabel)}</button>
-        <button type="button" class="pill-btn" data-cat-imp="${escapeHtml(m.id)}">${escapeHtml(i18n('cat_import'))}</button>
+        <button type="button" class="pill-btn expert-only" data-cat-imp="${escapeHtml(m.id)}">${escapeHtml(i18n('cat_import'))}</button>
         <span data-cat-msg="${escapeHtml(m.id)}" role="status" aria-live="polite" style="font-size:11px;color:var(--muted)"></span>
       </div>`;
       return `<div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <h3>${escapeHtml(m.id)}</h3>
+          <h3>${escapeHtml(displayTitle)}</h3>
           <span class="badge ${fitsCls}">${escapeHtml(fitsTxt)}</span>
         </div>
-        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(m.kind)} · ${escapeHtml(m.quant || '')} · ${escapeHtml(gib)} · ${escapeHtml(stTxt)}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">${escapeHtml(metaLine)}</div>
         ${actions}
       </div>`;
     }).join('');
@@ -6537,7 +6653,8 @@ async function downloadCatalogModel(id, btn, msg) {
   if (btn) btn.disabled = true;
   if (msg) msg.textContent = i18n('cat_downloading');
   try {
-    const r = await fetch(API_BASE + '/v1/models/download', {
+    const r = await fetch(API_BASE + '/v1/models/do)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(wnload', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ id })
@@ -6690,8 +6807,7 @@ async function refreshTasks() {
       const tr = document.createElement('tr');
       const cells = [
         '#' + (j.id ?? ''),
-    )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(    String(j.kind ?? ''),
+        String(j.kind ?? ''),
         String(j.model_id ?? ''),
         String(j.gpu_index ?? ''),
       ];
@@ -6871,7 +6987,8 @@ async function refreshCvMediaDevices() {
     }
     const prevM = micSel.value || saved.mic || '';
     const prevS = spkSel.value || saved.spk || '';
-    const prevLiveCam = (camSel && camSel.value) ? camSel.value : '';
+    const prevLi)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(veCam = (camSel && camSel.value) ? camSel.value : '';
     if (langSel) langSel.value = saved.lang || (['fr', 'en', 'es'].includes(currentLang) ? currentLang : 'en');
     micSel.innerHTML = '';
     spkSel.innerHTML = '';
@@ -7039,8 +7156,7 @@ function stripDataUrlBase64(dataUrl) {
 
 function maybeSendClearFrameIfNoVisual() {
   if (chatVoice.camActive || chatVoice.screenActive) return;
-  if (chatVoice.active && ch)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(atVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
+  if (chatVoice.active && chatVoice.ready && chatVoice.modelFamily === 'felsic-local-duplex' &&
       chatVoice.ws && chatVoice.ws.readyState === WebSocket.OPEN) {
     try {
       const silence = cvFloat32ToB64(new Float32Array(1600));
@@ -7219,7 +7335,8 @@ function toggleScreenShare() {
 
 function stopAllActiveVideoSources() {
   if (chatVoice.screenActive) stopScreenShare(false);
-  if (chatVoice.camActive) stopWebcam(false);
+  if (chatVoice.camActive) stopWebca)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(m(false);
 }
 
 function toggleWebcamPreviewFromPopover() {
@@ -7388,8 +7505,7 @@ async function testCvHeadset() {
     if (cvQuickMode === 'audio') {
       chatVoice.quickStatusMsg = errMsg;
       chatVoice.quickStatusErr = true;
-      renderQuickPicker(')FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(audio:test');
+      renderQuickPicker('audio:test');
     }
   }
 }
@@ -7510,8 +7626,8 @@ function getCvBridgeCfg() {
   const localMdl = localSelectedChatModel();
   return {
     chat_only: true,
-    fast_url: fastEp ? fastEp.url : 'http://127.0.0.1:8081',
-    fast_model: fastEp ? (fastEp.default_model || localMdl) : localMdl,
+    fast_url: fastEp ? fastEp.url : (modelState.agnes ? '' : 'http://127.0.0.1:8081'),
+    fast_model: fastEp ? (fastEp.default_model || localMdl) : (modelState.agnes ? 'agnes-3.1-flash' : localMdl),
     heavy_url: heavyEp ? heavyEp.url : '',
     heavy_model: heavyEp ? (heavyEp.default_model || '') : '',
     language: (langSel && langSel.value) ? langSel.value : currentLang
@@ -7566,7 +7682,8 @@ function syncMicSelectToStream(stream) {
   if (!micSel) return;
   const track = stream && stream.getAudioTracks()[0];
   const devId = (track && track.readyState === 'live' && track.getSettings && track.getSettings().deviceId) || '';
-  const hasOpt = devId && Array.from(micSel.options).some(o => o.value === devId);
+  const hasOpt)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( = devId && Array.from(micSel.options).some(o => o.value === devId);
   micSel.value = hasOpt ? devId : '';
   saveCvPrefs();
 }
@@ -7714,8 +7831,7 @@ async function startChatVoice() {
     localCtx = new AC();
     if (localCtx.state === 'suspended') await localCtx.resume();
     if (gen !== chatVoice.voiceSessionGen || !chatVoice.active || taskMode !== 'chat') {
-      try { localStream.g)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(etTracks().forEach(t => t.stop()); } catch (e) {}
+      try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
       try { if (localCtx.state !== 'closed') localCtx.close(); } catch (e) {}
       if (chatVoice.micStream === localStream) chatVoice.micStream = null;
       return;
@@ -7847,7 +7963,8 @@ async function startChatVoice() {
         } else if ((chatVoice.screenActive || chatVoice.camActive) && (Date.now() - chatVoice.lastFrameSentAt) >= 950) {
           const frameUrl = captureCompositeVisualFrameDataUrl(768, 432, 0.72);
           if (frameUrl) {
-            inp.video_frames = [stripDataUrlBase64(frameUrl)];
+            inp.video_frames =)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( [stripDataUrlBase64(frameUrl)];
             inp.max_slice_nums = chatVoice.screenActive ? 4 : 2;
             chatVoice.lastFrameSentAt = Date.now();
           }
@@ -7977,8 +8094,7 @@ function stopChatVoice(reason = 'user', skipClose = false) {
   chatVoice.micAutoSwapTimes = [];
   chatVoice.inFlightCount = 0;
   chatVoice.inFlightSince = 0;
-  chatVoice.pendin)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(gForceListen = false;
+  chatVoice.pendingForceListen = false;
   chatVoice.interruptedUntil = 0;
   clearBargeInSuppression();
   chatVoice.displayLocked = false;
@@ -8134,7 +8250,8 @@ function renderOverlayDom(st, doc = document) {
   const prevBtn = doc.getElementById('ovPreviewBtn');
   if (prevBtn) {
     prevBtn.classList.toggle('preview-on', !!st.previewOpen);
-    prevBtn.setAttribute('aria-pressed', st.previewOpen ? 'true' : 'false');
+ )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(   prevBtn.setAttribute('aria-pressed', st.previewOpen ? 'true' : 'false');
     prevBtn.title = i18n('voice_overlay_show_preview');
     prevBtn.setAttribute('aria-label', i18n('voice_overlay_show_preview'));
   }
@@ -8298,8 +8415,7 @@ function syncScreenOverlay(force = false, forcePreview = false) {
   const elapsed = Math.max(0, now - chatVoice.overlaySyncAt);
   if (!force && elapsed < 160) {
     if (!chatVoice.overlaySyncTimer) {
-      chatVoi)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(ce.overlaySyncTimer = setTimeout(() => {
+      chatVoice.overlaySyncTimer = setTimeout(() => {
         chatVoice.overlaySyncTimer = null;
         syncScreenOverlay(true);
       }, 160 - elapsed);
@@ -8488,7 +8604,8 @@ function bindOverlayButtons() {
     ovPreviewCloseBtn: 'preview',
     ovPopoutBtn: 'popout',
     ovStopShareBtn: 'stop_share',
-    ovOpenStudioBtn: 'focus_studio',
+    ovOpe)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(nStudioBtn: 'focus_studio',
     ovEndBtn: 'end',
     ovCollapseBtn: 'collapse'
   };
@@ -8659,8 +8776,7 @@ async function connectMiniCpmO55() {
           supports_vision: true,
           probe: true
         })
-      });)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(
+      });
       const d = await r.json();
       if (!r.ok) {
         if (msg) { msg.textContent = d.error || 'Failed to register MiniCPM-o 5.5'; msg.style.color = 'var(--red)'; }
@@ -8802,7 +8918,8 @@ async function addEndpoint() {
   const payload = {
     id: (document.getElementById('epId').value || '').trim(),
     name: (document.getElementById('epName').value || '').trim(),
-    url: (document.getElementById('epUrl').value || '').trim(),
+    url: (document.getElementById('epUrl').)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(value || '').trim(),
     default_model: (document.getElementById('epModel').value || '').trim(),
     role: document.getElementById('epRole').value || 'chat',
     api_key: (document.getElementById('epKey').value || '').trim(),
@@ -8871,6 +8988,11 @@ function bindEvents() {
   on('gpuModePill', 'click', toggleGpuMode);
   on('monitorModeBtn', 'click', toggleGpuMode);
   on('advBtn', 'click', toggleAdv);
+  on('setupCalloutBtn', 'click', () => showView('models'));
+  on('modelStatus', 'click', () => {
+    const chip = document.getElementById('modelStatus');
+    if (chip && chip.classList.contains('clickable')) showView('models');
+  });
   on('promptInput', 'keydown', onComposerKey);
   on('pillImage', 'click', () => setTaskMode('image'));
   on('pillVideo', 'click', () => setTaskMode('video'));
@@ -8937,8 +9059,7 @@ function bindEvents() {
     const drawer = document.getElementById('cvDrawer');
     const cfgBtn = document.getElementById('cvCfgBtn');
     const liveCfgBtn = document.getElementById('liveCfgBtn');
- )FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(   if (drawer && (drawer.contains(t) || path.includes(drawer))) return;
+    if (drawer && (drawer.contains(t) || path.includes(drawer))) return;
     if (cfgBtn && (cfgBtn.contains(t) || path.includes(cfgBtn))) return;
     if (liveCfgBtn && (liveCfgBtn.contains(t) || path.includes(liveCfgBtn))) return;
     setCvPopoverOpen(false);
@@ -9078,7 +9199,8 @@ function bindEvents() {
   const submitAuth = async () => {
     const inp = document.getElementById('authTokenInput');
     const tok = inp ? inp.value.trim() : '';
-    if (!tok) { showAuthOverlay(i18n('auth_invalid')); return; }
+    if (!tok))FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( { showAuthOverlay(i18n('auth_invalid')); return; }
     apiToken = tok;
     try {
       const r = await fetch(API_BASE + '/v1/models');
