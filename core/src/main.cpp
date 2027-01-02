@@ -8,6 +8,7 @@
 #include "felsic/json_utils.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
+#include "felsic/omni/minicpm_runner.hpp"
 #include "felsic/omni/mmproj_vision.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
@@ -71,6 +72,12 @@ void print_help() {
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
       << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
+      << "  --minicpm-model <path> Path to MiniCPM-o 5.5 GGUF (100% native 40L Zero-GGML runner)\n"
+      << "  --minicpm-ctx <n>      Max context length for native MiniCPM-o 5.5 KV cache (default: 4096)\n"
+      << "  --minicpm-kv-type <t>  KV cache format for MiniCPM-o 5.5: fp32|fp16|q8_0|q5_0|q4_0 (default: fp32)\n"
+      << "  --minicpm-cache-gb <G> VRAM expert cache cap in GiB for MiniCPM-o 5.5 (0 = auto / 100% resident)\n"
+      << "  --minicpm-device <idx> CUDA device index for native MiniCPM-o 5.5 runner (default: 0)\n"
+      << "  --minicpm-thinking     Enable <think> reasoning mode by default for MiniCPM-o 5.5\n"
       << "  --klein-dit <path>     Path to flux-2-klein-9b DiT GGUF\n"
       << "  --klein-te <path>      Path to flux2-klein-9b text encoder GGUF\n"
       << "  --klein-vae <path>     Path to ae.safetensors VAE\n"
@@ -103,6 +110,12 @@ int main(int argc, char** argv) {
   double agnes_cache_gb = 6.0;
   int agnes_device = 0;
   int agnes_device2 = -1;
+  std::string minicpm_model_path;
+  uint32_t minicpm_ctx = 4096;
+  felsic::omni::Agnes31KvType minicpm_kv_type = felsic::omni::Agnes31KvType::FP32;
+  double minicpm_cache_gb = 0.0;
+  int minicpm_device = 0;
+  bool minicpm_thinking = false;
   bool check_gpus = false;
   bool serve = false;
 
@@ -165,6 +178,22 @@ int main(int argc, char** argv) {
       agnes_device = std::atoi(argv[++i]);
     } else if (arg == "--agnes-device2" && i + 1 < argc) {
       agnes_device2 = std::atoi(argv[++i]);
+    } else if (arg == "--minicpm-model" && i + 1 < argc) {
+      minicpm_model_path = argv[++i];
+    } else if (arg == "--minicpm-ctx" && i + 1 < argc) {
+      const int v = std::atoi(argv[++i]);
+      minicpm_ctx = static_cast<uint32_t>(std::clamp(v, 256, 32768));
+    } else if (arg == "--minicpm-kv-type" && i + 1 < argc) {
+      if (!felsic::omni::parse_agnes31_kv_type(argv[++i], minicpm_kv_type)) {
+        std::cerr << "Invalid --minicpm-kv-type (expected fp32|fp16|q8_0|q5_0|q4_0)\n";
+        return 1;
+      }
+    } else if (arg == "--minicpm-cache-gb" && i + 1 < argc) {
+      minicpm_cache_gb = std::strtod(argv[++i], nullptr);
+    } else if (arg == "--minicpm-device" && i + 1 < argc) {
+      minicpm_device = std::atoi(argv[++i]);
+    } else if (arg == "--minicpm-thinking") {
+      minicpm_thinking = true;
     } else if (arg == "--sd-cli" && i + 1 < argc) {
       // Deprecated no-op kept for backward CLI compatibility (Klein 9B is now native).
       media_cfg.sd_cli_path = argv[++i];
@@ -288,8 +317,29 @@ int main(int argc, char** argv) {
         std::cerr << "Warning: failed to load Agnes mmproj: " << verr << "\n";
       }
     }
-    // Only auto-attach Strata if caller did not configure native Felsic-only Agnes chat.
-    if (!agnes.is_loaded() && !strata.is_attached()) {
+    felsic::omni::MiniCpmRunner minicpm;
+    http_cfg.minicpm_max_seq_len = minicpm_ctx;
+    http_cfg.minicpm_thinking = minicpm_thinking;
+    if (!minicpm_model_path.empty()) {
+      std::string merr;
+      const double safe_mgb = (std::isfinite(minicpm_cache_gb) && minicpm_cache_gb > 0.0)
+          ? std::min(minicpm_cache_gb, 1024.0)
+          : 0.0;
+      const uint64_t mcache_bytes =
+          static_cast<uint64_t>(safe_mgb * 1024.0 * 1024.0 * 1024.0);
+      if (minicpm.load(minicpm_model_path, minicpm_device, mcache_bytes, minicpm_ctx, merr, minicpm_kv_type)) {
+        std::cout << "Native MiniCPM5.5 : ready on GPU " << minicpm_device
+                  << " (40L Zero-GGML, trunk=" << (minicpm.trunk_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
+                  << " GiB, experts=" << (minicpm.expert_vram_bytes() / (1024.0 * 1024.0 * 1024.0))
+                  << " GiB, resident=" << (minicpm.all_experts_resident() ? "100%" : "partial")
+                  << ", ctx=" << minicpm_ctx
+                  << ", kv=" << felsic::omni::agnes31_kv_type_name(minicpm_kv_type) << ")\n";
+      } else {
+        std::cerr << "Warning: failed to load native MiniCPM-o 5.5 model: " << merr << "\n";
+      }
+    }
+    // Only auto-attach Strata if caller did not configure native Felsic-only chat.
+    if (!agnes.is_loaded() && !minicpm.is_loaded() && !strata.is_attached()) {
       strata.auto_attach_local();
     }
     felsic::EndpointRegistry endpoints;
@@ -321,7 +371,9 @@ int main(int argc, char** argv) {
 
     felsic::MediaEngine media(dm, sched, media_cfg);
     media.start();
-    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg, agnes.is_loaded() ? &agnes : nullptr);
+    felsic::HttpServer server(dm, sched, strata, endpoints, media, http_cfg,
+                              agnes.is_loaded() ? &agnes : nullptr,
+                              minicpm.is_loaded() ? &minicpm : nullptr);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);

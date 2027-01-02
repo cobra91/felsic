@@ -9,6 +9,9 @@ add_library(felsic_omni STATIC
   src/agnes31_runner.cpp
   src/dflash2_runner.cpp
   src/mmproj_vision.cpp
+  src/minicpm_loader.cpp
+  src/minicpm_tokenizer.cpp
+  src/minicpm_runner.cpp
 )
 
 target_include_directories(felsic_omni PUBLIC
@@ -32,5 +35,13 @@ add_executable(felsic_agnes_chat
 )
 
 target_link_libraries(felsic_agnes_chat PRIVATE
+  felsic_omni
+)
+
+add_executable(felsic_minicpm_chat
+  src/minicpm_chat_main.cpp
+)
+
+target_link_libraries(felsic_minicpm_chat PRIVATE
   felsic_omni
 )

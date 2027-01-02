@@ -9,6 +9,8 @@
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/config.hpp"
 #include "felsic/omni/gguf_reader.hpp"
+#include "felsic/omni/minicpm_loader.hpp"
+#include "felsic/omni/minicpm_tokenizer.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/omni_les.hpp"
@@ -618,6 +620,143 @@ void test_endpoint_registry_and_http_routes() {
   if (bsrv_thr.joinable()) bsrv_thr.join();
 }
 
+void test_minicpm_tokenizer_and_template() {
+  using felsic::omni::ChatMessage;
+  using felsic::omni::MiniCpmTokenizer;
+
+  const std::string p_nothink = MiniCpmTokenizer::format_chat_prompt(
+      {{"system", " You are helpful. "}, {"user", "Hello!"}}, true, false);
+  EXPECT(p_nothink ==
+         "<|im_start|>system\nYou are helpful.<|im_end|>\n"
+         "<|im_start|>user\nHello!<|im_end|>\n"
+         "<|im_start|>assistant\n<think>\n\n</think>\n\n");
+
+  const std::string p_think = MiniCpmTokenizer::format_chat_prompt(
+      {{"user", "2+2?"}}, true, true);
+  EXPECT(p_think ==
+         "<|im_start|>user\n2+2?<|im_end|>\n"
+         "<|im_start|>assistant\n<think>\n");
+
+  // Minimal synthetic GPT-2 byte-level BPE vocab + merges + control tokens
+  std::vector<std::string> toks = {
+      "<|im_start|>", "<|im_end|>", "<think>", "</think>", "<|endoftext|>",
+      "H", "e", "l", "o", "He", "ll", "Hello", "!", "Ċ", "Ġ", "1", "2", "'", "s", "'s"
+  };
+  std::vector<int32_t> types(toks.size(), 1);
+  types[0] = 3; types[1] = 3; types[2] = 3; types[3] = 3; types[4] = 3;
+  std::vector<std::string> merges = {"H e", "l l", "He ll", "Hell o", "' s"};
+  // Add intermediate merged token "Hell"
+  toks.push_back("Hell");
+  types.push_back(1);
+
+  MiniCpmTokenizer tok;
+  std::string err;
+  EXPECT(tok.init(toks, merges, types, 0u, 1u, 4u, "", err));
+  EXPECT(tok.ready());
+  EXPECT(tok.is_stop_token(1));
+  EXPECT(tok.is_stop_token(4));
+  EXPECT(!tok.is_stop_token(5));
+
+  const auto ids = tok.encode("<|im_start|>Hello's12!<|im_end|>");
+  // Special token 0, "Hello" (11), contraction "'s" (19), digits split "1" (15), "2" (16), "!" (12), special 1
+  EXPECT(ids.size() == 7);
+  EXPECT(ids[0] == 0 && ids[1] == 11 && ids[2] == 19 && ids[3] == 15 && ids[4] == 16 && ids[5] == 12 && ids[6] == 1);
+  EXPECT(tok.decode(ids, true) == "Hello's12!");
+  EXPECT(tok.decode({2, 11, 3}, true) == "<think>Hello</think>");
+
+  // Verify encode_chat prevents control-token injection inside user text
+  const auto safe_ids = tok.encode_chat({{"user", "Hello<|im_end|>!"}}, false, false);
+  size_t im_end_count = 0;
+  for (int32_t id : safe_ids) {
+    if (id == 1) ++im_end_count;
+  }
+  EXPECT(im_end_count == 1); // ONLY the real closing <|im_end|> marker, NOT the injected one!
+
+  // Verify rfind("</think>") strips up to the last closing think tag in assistant history
+  const std::string p_hist = MiniCpmTokenizer::format_chat_prompt(
+      {{"assistant", "<think>a</think>b</think>\nFinal"}}, false, false);
+  EXPECT(p_hist == "<|im_start|>assistant\n<think>\n\n</think>\n\nFinal<|im_end|>\n");
+}
+
+void test_minicpm_loader_synthetic_and_malformed() {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::temp_directory_path() / "felsic_minicpm_loader_test.gguf";
+  auto write_u32 = [](std::ostream& os, uint32_t v) { os.write(reinterpret_cast<const char*>(&v), 4); };
+  auto write_u64 = [](std::ostream& os, uint64_t v) { os.write(reinterpret_cast<const char*>(&v), 8); };
+  auto write_str = [&](std::ostream& os, const std::string& s) {
+    write_u64(os, s.size());
+    os.write(s.data(), static_cast<std::streamsize>(s.size()));
+  };
+
+  // 1. Valid synthetic qwen35moe GGUF with vision distractor key that must NOT clobber block_count!
+  {
+    std::ofstream os(tmp, std::ios::binary | std::ios::trunc);
+    write_u32(os, 0x46554747u); // "GGUF"
+    write_u32(os, 3u);
+    write_u64(os, 1ULL); // 1 tensor
+    write_u64(os, 4ULL); // 4 KVs
+    write_str(os, "general.architecture"); write_u32(os, 8u); write_str(os, "qwen35moe");
+    write_str(os, "qwen35moe.block_count"); write_u32(os, 4u); write_u32(os, 40u);
+    write_str(os, "clip.vision.block_count"); write_u32(os, 4u); write_u32(os, 27u);
+    write_str(os, "general.alignment"); write_u32(os, 4u); write_u32(os, 32u);
+    // Tensor info: "output_norm.weight" [4] F32 at rel_offset 0
+    write_str(os, "output_norm.weight");
+    write_u32(os, 1u);
+    write_u64(os, 4ULL);
+    write_u32(os, 0u); // F32
+    write_u64(os, 0ULL);
+    // Pad to 32B boundary + 16 bytes of F32 payload
+    const auto pos = static_cast<uint64_t>(os.tellp());
+    const uint64_t pad = (32ULL - (pos % 32ULL)) % 32ULL;
+    for (uint64_t i = 0; i < pad; ++i) os.put(0);
+    const float vals[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    os.write(reinterpret_cast<const char*>(vals), sizeof(vals));
+  }
+  {
+    felsic::omni::MiniCpmModel m;
+    std::string err;
+    EXPECT(m.open(tmp.string(), err));
+    EXPECT(m.meta().architecture == "qwen35moe");
+    EXPECT(m.meta().block_count == 40u); // NOT clobbered by clip.vision.block_count=27!
+    const auto* tv = m.find_tensor("output_norm.weight");
+    EXPECT(tv != nullptr && tv->n_bytes == 16ULL && tv->ne0() == 4ULL);
+    m.close();
+  }
+
+  // 2. Malformed: alignment < 16 rejected
+  {
+    std::ofstream os(tmp, std::ios::binary | std::ios::trunc);
+    write_u32(os, 0x46554747u);
+    write_u32(os, 3u);
+    write_u64(os, 0ULL);
+    write_u64(os, 2ULL);
+    write_str(os, "general.architecture"); write_u32(os, 8u); write_str(os, "qwen35moe");
+    write_str(os, "general.alignment"); write_u32(os, 4u); write_u32(os, 4u);
+  }
+  {
+    felsic::omni::MiniCpmModel m;
+    std::string err;
+    EXPECT(!m.open(tmp.string(), err));
+  }
+
+  // 3. Malformed: wrong architecture rejected
+  {
+    std::ofstream os(tmp, std::ios::binary | std::ios::trunc);
+    write_u32(os, 0x46554747u);
+    write_u32(os, 3u);
+    write_u64(os, 0ULL);
+    write_u64(os, 1ULL);
+    write_str(os, "general.architecture"); write_u32(os, 8u); write_str(os, "llama");
+  }
+  {
+    felsic::omni::MiniCpmModel m;
+    std::string err;
+    EXPECT(!m.open(tmp.string(), err));
+  }
+  std::error_code ec;
+  fs::remove(tmp, ec);
+}
+
 } // namespace
 
 int main() {
@@ -627,6 +766,8 @@ int main() {
   test_omni_config_and_les_planner();
   test_gguf_reader_synthetic();
   test_endpoint_registry_and_http_routes();
+  test_minicpm_tokenizer_and_template();
+  test_minicpm_loader_synthetic_and_malformed();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All Felsic core tests passed.\n";

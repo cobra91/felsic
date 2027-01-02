@@ -29,6 +29,7 @@ if(FELSIC_ENABLE_CUDA)
     src/omni_quant_dispatch.cu
     src/omni_qwen4_ops.cu
     src/omni_qwen4_moe.cu
+    src/omni_minicpm_ops.cu
     src/omni_mono_moe.cu
     src/omni_sparse_indexer.cu
     src/omni_dflash2.cu

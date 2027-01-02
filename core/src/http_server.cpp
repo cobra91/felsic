@@ -711,13 +711,15 @@ HttpServer::HttpServer(DeviceManager& dm,
                        EndpointRegistry& endpoints,
                        MediaEngine& media,
                        HttpServerConfig cfg,
-                       omni::Agnes31Runner* agnes)
+                       omni::Agnes31Runner* agnes,
+                       omni::MiniCpmRunner* minicpm)
     : dm_(dm),
       sched_(sched),
       strata_(strata),
       endpoints_(endpoints),
       media_(media),
       agnes_(agnes),
+      minicpm_(minicpm),
       cfg_(std::move(cfg)),
       csrf_token_(generate_boot_token()),
       duplex_ws_url_(cfg_.duplex_ws_url) {}
@@ -756,9 +758,10 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
 
   const std::string model = json::get_string(body, "model", "strata-llm");
   const std::string endpoint_id = json::get_string(body, "endpoint_id");
+  const bool is_minicpm_id = (model == "minicpm-o-5.5" || model == "minicpm-o-5.5-q3");
   const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
                          (model == "agnes-3.1-flash" ||
-                          (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+                          (!is_minicpm_id && !strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
   if (!use_agnes) return false;
 
   const auto msgs = parse_chat_messages(body);
@@ -850,6 +853,124 @@ bool HttpServer::try_stream_agnes_chat(intptr_t client_sock,
           << "\"timings\":{\"prompt_ms\":" << ares.prefill_ms
           << ",\"predicted_ms\":" << ares.decode_ms
           << ",\"predicted_per_second\":" << ares.tokens_per_sec << "}}\n\n"
+          << "data: [DONE]\n\n";
+      send_all(cs, fin.str());
+    }
+  }
+  return true;
+}
+
+bool HttpServer::try_stream_minicpm_chat(intptr_t client_sock,
+                                         const std::string& body,
+                                         const std::string& auth_header,
+                                         const std::string& allowed_origin) {
+  if (!check_bearer_auth(cfg_.api_token, auth_header)) return false;
+  if (!json::get_bool(body, "stream", false)) return false;
+
+  const std::string content = extract_last_user_message_content(body);
+  const bool is_slash_cmd =
+      (content.rfind("/image ", 0) == 0 || content.rfind("/h3-image ", 0) == 0 ||
+       content.rfind("/video ", 0) == 0 || content.rfind("/h3-video ", 0) == 0);
+  if (is_slash_cmd) return false;
+
+  const std::string model = json::get_string(body, "model", "strata-llm");
+  const std::string endpoint_id = json::get_string(body, "endpoint_id");
+  const bool is_minicpm_id = (model == "minicpm-o-5.5" || model == "minicpm-o-5.5-q3");
+  const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
+  const bool use_minicpm = (minicpm_ != nullptr && minicpm_->is_loaded()) &&
+                           (is_minicpm_id ||
+                            (!agnes_ready && !strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+  if (!use_minicpm) return false;
+
+  const auto msgs = parse_chat_messages(body);
+  if (msgs.empty()) return false;
+
+  const socket_t cs = static_cast<socket_t>(client_sock);
+  const JobRecord rec = sched_.submit({0, JobKind::Chat, "minicpm-o-5.5", body});
+  if (rec.status == JobStatus::Rejected) {
+    const std::string wire = build_http_response(
+        409, "Conflict", "application/json", Scheduler::record_to_json(rec), allowed_origin);
+    send_all(cs, wire);
+    return true;
+  }
+
+  const int nodelay = 1;
+  setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+
+  std::ostringstream hdr;
+  hdr << "HTTP/1.1 200 OK\r\n"
+      << "Content-Type: text/event-stream; charset=utf-8\r\n"
+      << "Cache-Control: no-cache, no-store\r\n"
+      << "X-Accel-Buffering: no\r\n"
+      << "Connection: close\r\n"
+      << "X-Felsic-Attribution: " << kAttributionHeader << "\r\n";
+  if (!allowed_origin.empty()) {
+    hdr << "Access-Control-Allow-Origin: " << allowed_origin << "\r\n";
+    if (allowed_origin != "*") {
+      hdr << "Vary: Origin\r\n";
+    }
+    hdr << "Access-Control-Allow-Headers: Content-Type, Authorization, X-Felsic-Token\r\n"
+        << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n";
+  }
+  hdr << "\r\n";
+  if (!send_all(cs, hdr.str())) {
+    sched_.update_job(rec.id, JobStatus::Failed, "client_disconnected");
+    return true;
+  }
+
+  const uint32_t max_tok =
+      static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 512), 1, 4096));
+  sched_.update_job(rec.id, JobStatus::Running, "streaming_native_minicpm");
+
+  omni::MiniCpmGenerateParams params;
+  params.max_new_tokens = max_tok;
+  params.max_seq_len = cfg_.minicpm_max_seq_len;
+  params.enable_thinking = json::get_bool(body, "enable_thinking", cfg_.minicpm_thinking);
+
+  const std::string cmpl_id = "chatcmpl-minicpm-" + std::to_string(rec.id);
+  bool client_aborted = false;
+  params.on_token = [&](const std::string& piece) -> bool {
+    if (!running_.load()) {
+      client_aborted = true;
+      return false;
+    }
+    std::ostringstream ev;
+    ev << "data: {\"id\":\"" << cmpl_id << "\",\"object\":\"chat.completion.chunk\","
+       << "\"model\":\"minicpm-o-5.5\","
+       << "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" << json::escape(piece)
+       << "\"},\"finish_reason\":null}]}\n\n";
+    if (!send_all(cs, ev.str())) {
+      client_aborted = true;
+      return false;
+    }
+    return true;
+  };
+
+  omni::MiniCpmGenerateResult mres;
+  {
+    std::lock_guard<std::mutex> lock(minicpm_mu_);
+    mres = minicpm_->generate_chat(msgs, params);
+  }
+  sched_.update_job(rec.id,
+                    (mres.ok && !client_aborted) ? JobStatus::Completed : JobStatus::Failed,
+                    client_aborted ? "client_disconnected" : (mres.ok ? "minicpm_completed" : mres.error));
+
+  if (!client_aborted) {
+    if (!mres.ok) {
+      std::ostringstream err_ev;
+      err_ev << "data: {\"error\":\"" << json::escape(mres.error) << "\"}\n\n";
+      send_all(cs, err_ev.str());
+    } else {
+      std::ostringstream fin;
+      fin << "data: {\"id\":\"" << cmpl_id << "\",\"object\":\"chat.completion.chunk\","
+          << "\"model\":\"minicpm-o-5.5\","
+          << "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
+          << "\"usage\":{\"prompt_tokens\":" << mres.prompt_tokens
+          << ",\"completion_tokens\":" << mres.generated_tokens
+          << ",\"total_tokens\":" << (mres.prompt_tokens + mres.generated_tokens) << "},"
+          << "\"timings\":{\"prompt_ms\":" << mres.prefill_ms
+          << ",\"predicted_ms\":" << mres.decode_ms
+          << ",\"predicted_per_second\":" << mres.tokens_per_sec << "}}\n\n"
           << "data: [DONE]\n\n";
       send_all(cs, fin.str());
     }
@@ -1055,7 +1176,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << "{\"id\":\"minicpm-o-5.5\",\"family\":\"MiniCPM-o 5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":24663487968,\"fits_in_vram\":" << fits(24663487968ULL)
-       << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5") ? "installed" : "not_installed") << "\"},"
+       << ",\"status\":\"" << ((minicpm_ != nullptr && minicpm_->is_loaded()) ? "active" : (media_.is_catalog_id_installed("minicpm-o-5.5") ? "installed" : "not_installed")) << "\"},"
        << "{\"id\":\"h3-image\",\"family\":\"H3 Image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\",\"tier_label\":\"Compact\",\"role\":\"best-fit\","
        << "\"repo\":\"MiniMaxAI/H3-Image\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-image") ? "installed" : "not_installed") << "\"},"
@@ -1104,6 +1225,7 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
   if (method == "GET" && path == "/v1/models") {
     const auto eps = endpoints_.list();
     const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
+    const bool minicpm_ready = (minicpm_ != nullptr && minicpm_->is_loaded());
     std::ostringstream os;
     os << "{\"object\":\"list\",\"data\":["
        << "{\"id\":\"agnes-3.1-flash\",\"kind\":\"chat\",\"status\":\""
@@ -1113,7 +1235,9 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
        << (strata_.is_attached() ? "attached" : "unattached") << "\",\"adapter\":" << strata_.status_json() << "},"
        << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"status\":\""
        << (media_.is_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.status_json() << "},"
-       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"status\":\"planned_phase2\"},"
+       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"status\":\""
+       << (minicpm_ready ? "ready" : "unconfigured")
+       << "\",\"backend\":\"felsic-omni-native\"},"
        << "{\"id\":\"h3-image\",\"kind\":\"image\",\"status\":\""
        << (media_.is_h3_image_configured() ? "ready" : "unconfigured") << "\",\"adapter\":" << media_.h3_status_json() << "},"
        << "{\"id\":\"h3\",\"kind\":\"video\",\"status\":\""
@@ -1359,11 +1483,63 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
 
     const std::string model = json::get_string(body, "model", "strata-llm");
     const std::string endpoint_id = json::get_string(body, "endpoint_id");
-    const bool use_agnes = (agnes_ != nullptr && agnes_->is_loaded()) &&
-                           (model == "agnes-3.1-flash" || (!strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
-    const JobRecord rec = sched_.submit({0, JobKind::Chat, use_agnes ? "agnes-3.1-flash" : model, body});
+    const bool minicpm_ready = (minicpm_ != nullptr && minicpm_->is_loaded());
+    const bool agnes_ready = (agnes_ != nullptr && agnes_->is_loaded());
+    const bool is_minicpm_id = (model == "minicpm-o-5.5" || model == "minicpm-o-5.5-q3");
+    if (is_minicpm_id && !minicpm_ready && !strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()) {
+      return {503, "Service Unavailable", "application/json",
+              "{\"error\":\"minicpm_model_not_loaded\",\"hint\":\"Start felsicd with --minicpm-model <path.gguf>\"}"};
+    }
+    const bool use_minicpm = minicpm_ready &&
+                             (is_minicpm_id || (!agnes_ready && !strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+    const bool use_agnes = !use_minicpm && agnes_ready &&
+                           (model == "agnes-3.1-flash" ||
+                            (!is_minicpm_id && !strata_.is_attached() && endpoints_.empty() && endpoint_id.empty()));
+    const JobRecord rec = sched_.submit({0, JobKind::Chat,
+                                         use_minicpm ? "minicpm-o-5.5" : (use_agnes ? "agnes-3.1-flash" : model), body});
     if (rec.status == JobStatus::Rejected) {
       return {409, "Conflict", "application/json", Scheduler::record_to_json(rec)};
+    }
+    if (use_minicpm) {
+      const auto msgs = parse_chat_messages(body);
+      if (msgs.empty()) {
+        sched_.update_job(rec.id, JobStatus::Failed, "empty_messages");
+        return {400, "Bad Request", "application/json", "{\"error\":\"messages_required\"}"};
+      }
+      const uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(json::get_int(body, "max_tokens", 512), 1, 4096));
+      sched_.update_job(rec.id, JobStatus::Running, "generating_native_minicpm");
+      omni::MiniCpmGenerateParams params;
+      params.max_new_tokens = max_tok;
+      params.max_seq_len = cfg_.minicpm_max_seq_len;
+      params.enable_thinking = json::get_bool(body, "enable_thinking", cfg_.minicpm_thinking);
+      params.on_token_id = [this](int32_t) -> bool { return running_.load(); };
+      omni::MiniCpmGenerateResult mres;
+      {
+        std::lock_guard<std::mutex> lock(minicpm_mu_);
+        mres = minicpm_->generate_chat(msgs, params);
+      }
+      sched_.update_job(rec.id,
+                        mres.ok ? JobStatus::Completed : JobStatus::Failed,
+                        mres.ok ? "minicpm_completed" : mres.error);
+      if (!mres.ok) {
+        const bool bad_req = (mres.error == "prompt_exceeds_max_seq" || mres.error == "empty_prompt_tokens");
+        return {bad_req ? 400 : 500,
+                bad_req ? "Bad Request" : "Internal Server Error",
+                "application/json",
+                "{\"error\":\"" + json::escape(mres.error) + "\"}"};
+      }
+      std::ostringstream os;
+      os << "{\"id\":\"chatcmpl-minicpm-" << rec.id << "\",\"object\":\"chat.completion\","
+         << "\"model\":\"minicpm-o-5.5\","
+         << "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
+         << json::escape(mres.text) << "\"},\"finish_reason\":\"stop\"}],"
+         << "\"usage\":{\"prompt_tokens\":" << mres.prompt_tokens
+         << ",\"completion_tokens\":" << mres.generated_tokens
+         << ",\"total_tokens\":" << (mres.prompt_tokens + mres.generated_tokens) << "},"
+         << "\"timings\":{\"prompt_ms\":" << mres.prefill_ms
+         << ",\"predicted_ms\":" << mres.decode_ms
+         << ",\"predicted_per_second\":" << mres.tokens_per_sec << "}}";
+      return {200, "OK", "application/json", os.str()};
     }
     if (use_agnes) {
       const auto msgs = parse_chat_messages(body);
@@ -1657,7 +1833,8 @@ bool HttpServer::run() {
                     403, "Forbidden", "application/json", "{\"error\":\"origin_not_allowed\"}");
                 send_all(cs, wire);
               } else if (method == "POST" && path == "/v1/chat/completions" && !forwarded_hop &&
-                         try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, allowed_origin)) {
+                         (try_stream_minicpm_chat(static_cast<intptr_t>(cs), body, auth_header, allowed_origin) ||
+                          try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, allowed_origin))) {
                 // Streamed SSE directly on client socket.
               } else {
                 const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
@@ -1667,7 +1844,8 @@ bool HttpServer::run() {
               }
             } else {
               if (method == "POST" && path == "/v1/chat/completions" && !forwarded_hop &&
-                  try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, "*")) {
+                  (try_stream_minicpm_chat(static_cast<intptr_t>(cs), body, auth_header, "*") ||
+                   try_stream_agnes_chat(static_cast<intptr_t>(cs), body, auth_header, "*"))) {
                 // Streamed SSE directly on client socket.
               } else {
                 const HttpResponse resp = handle_request(method, path, body, auth_header, csrf_ok, forwarded_hop);
