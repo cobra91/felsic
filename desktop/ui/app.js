@@ -235,6 +235,7 @@ const IMG_MODEL_KEY = 'felsic_studio_img_model_v1';
 const MINICPM_CHAT_MODEL_ID = '__minicpm_ws__';
 let strataModels = [];
 let studioDuplexWsUrl = '';
+let studioDuplexConfigured = false;
 let duplexEngineExplicitCustom = false;
 let miniCpmWsStatus = 'unknown'; // 'unknown' | 'online' | 'offline'
 let activeMiniCpmTurnAbort = null;
@@ -2998,7 +2999,8 @@ function syncLiveChrome(forceOverlay = true) {
   if (splitBtn) {
     const expert = document.body.classList.contains('expert');
     const ep = selectedChatEndpoint();
-    const chatReady = !!(getMiniCpmWsUrl() || modelState.agnes || modelState.strata || (ep && ep.online));
+    const duplexReady = !!(studioDuplexConfigured || getMiniCpmWsUrl());
+    const chatReady = !!(duplexReady || modelState.agnes || modelState.strata || (ep && ep.online));
     const showLive = !live && (expert || chatReady);
     splitBtn.classList.toggle('hidden', !showLive);
   }
@@ -4469,7 +4471,17 @@ async function downloadCatalogModel(id, btn, msg) {
 }
 
 async function importCatalogModel(id, btn, msg) {
-  const localPath = window.prompt(i18n('cat_import_prompt'), '');
+  let localPath = '';
+  if (isTauriRuntime() && window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
+    try {
+      const picked = await window.__TAURI__.core.invoke('pick_model_file');
+      localPath = typeof picked === 'string' ? picked : '';
+    } catch (e) {
+      localPath = window.prompt(i18n('cat_import_prompt'), '') || '';
+    }
+  } else {
+    localPath = window.prompt(i18n('cat_import_prompt'), '') || '';
+  }
   if (!localPath || !localPath.trim()) return;
   if (btn) btn.disabled = true;
   try {
@@ -5316,7 +5328,7 @@ function interruptChatVoice(source = 'user') {
       chatVoice.suppressPendingCommits = Math.max(1, chatVoice.inFlightCount + 1);
       try { chatVoice.ws.send(JSON.stringify({ type: 'input.interrupt', source })); } catch (e) {}
     } else {
-      // Official MiniCPM-o 5.5 barge-in: clear output buffer + send immediate force_listen unit bypassing timer gate
+      // MiniCPM-o 5.5 barge-in: send immediate force_listen unit (llama-omni-server rejects output_audio_buffer.clear).
       const forceInputId = 'cv_' + (++chatVoice.unitSeq);
       chatVoice.pendingForceListen = false;
       chatVoice.inFlightCount++;
@@ -5324,7 +5336,6 @@ function interruptChatVoice(source = 'user') {
       chatVoice.suppressTargetInputId = forceInputId;
       chatVoice.suppressPendingCommits = chatVoice.inFlightCount;
       try {
-        chatVoice.ws.send(JSON.stringify({ type: 'output_audio_buffer.clear' }));
         chatVoice.ws.send(JSON.stringify({
           type: 'input.append',
           input: {
@@ -5511,6 +5522,7 @@ async function startChatVoice() {
   chatVoice.modelFamily = '';
   chatVoice.unitSeq = 0;
   chatVoice.inFlightCount = 0;
+  chatVoice.lastAckedInputId = '';
   chatVoice.inFlightSince = 0;
   chatVoice.pendingForceListen = false;
   clearBargeInSuppression();
@@ -5679,6 +5691,7 @@ async function startChatVoice() {
         if (chatVoice.inFlightCount > 0) {
           if (chatVoice.inFlightSince > 0 && (Date.now() - chatVoice.inFlightSince) > 7000) {
             chatVoice.inFlightCount = 0;
+  chatVoice.lastAckedInputId = '';
             chatVoice.inFlightSince = 0;
           } else {
             return;
@@ -5740,6 +5753,13 @@ async function startChatVoice() {
       }
     } else if (t === 'response.output.delta') {
       if (ev.kind === 'listen') {
+        if (!(typeof ev.input_id === 'string' && (ev.input_id.startsWith('cv_clear_') || ev.input_id.startsWith('cv_tx_')))) {
+          if (!ev.input_id || ev.input_id !== chatVoice.lastAckedInputId) {
+            if (ev.input_id) chatVoice.lastAckedInputId = ev.input_id;
+            chatVoice.inFlightCount = Math.max(0, chatVoice.inFlightCount - 1);
+            if (chatVoice.inFlightCount === 0) chatVoice.inFlightSince = 0;
+          }
+        }
         chatVoice.activeBotBubble = null;
         chatVoice.displayLocked = false;
         if (chatVoice.suppressActive && chatVoice.suppressPendingCommits <= 1) {
@@ -5770,8 +5790,11 @@ async function startChatVoice() {
       chatVoice.displayLocked = false;
     } else if (t === 'response.unit.committed' || t === 'response.done') {
       if (typeof ev.input_id === 'string' && (ev.input_id.startsWith('cv_clear_') || ev.input_id.startsWith('cv_tx_'))) return;
-      chatVoice.inFlightCount = Math.max(0, chatVoice.inFlightCount - 1);
-      if (chatVoice.inFlightCount === 0) chatVoice.inFlightSince = 0;
+      if (!ev.input_id || ev.input_id !== chatVoice.lastAckedInputId) {
+        if (ev.input_id) chatVoice.lastAckedInputId = ev.input_id;
+        chatVoice.inFlightCount = Math.max(0, chatVoice.inFlightCount - 1);
+        if (chatVoice.inFlightCount === 0) chatVoice.inFlightSince = 0;
+      }
       if (chatVoice.suppressActive) {
         if (ev.input_id && chatVoice.suppressTargetInputId) {
           if (ev.input_id === chatVoice.suppressTargetInputId) {
@@ -5800,7 +5823,10 @@ async function startChatVoice() {
       miniCpmWsStatus = 'offline';
       updateModelChip();
     }
-    if (gen === chatVoice.voiceSessionGen) showCvNotice('Voice WS unreachable: ' + rawWsUrl);
+    if (gen === chatVoice.voiceSessionGen) {
+      const expert = document.body.classList.contains('expert');
+      showCvNotice(expert ? ('Voice WS unreachable: ' + rawWsUrl) : i18n('voice_not_ready'));
+    }
   };
   ws.onclose = () => {
     if (gen === chatVoice.voiceSessionGen && chatVoice.active) stopChatVoice('closed', true);
@@ -5822,6 +5848,7 @@ function stopChatVoice(reason = 'user', skipClose = false) {
   chatVoice.micMuted = false;
   chatVoice.micAutoSwapTimes = [];
   chatVoice.inFlightCount = 0;
+  chatVoice.lastAckedInputId = '';
   chatVoice.inFlightSince = 0;
   chatVoice.pendingForceListen = false;
   chatVoice.interruptedUntil = 0;
@@ -6413,13 +6440,15 @@ async function loadStudioDuplexUrl() {
     const r = await fetch(API_BASE + '/v1/duplex/config');
     if (!r.ok) return;
     const d = await r.json();
-    const rawU = (d && d.ws_url) ? d.ws_url : '';
+    const rawU = (d && d.ws_url) ? d.ws_url.trim() : '';
+    studioDuplexConfigured = !!rawU;
     const u = isDefaultLocalWsUrl(rawU) ? getDefaultProxyWsUrl() : rawU;
     studioDuplexWsUrl = u;
     const cvIn = document.getElementById('cvWsUrl');
     if (cvIn && (!cvIn.value || isDefaultLocalWsUrl(cvIn.value))) cvIn.value = u;
     syncCvEngineFromUrl();
     rebuildChatModelSelect();
+    syncLiveChrome(false);
   } catch (e) {}
 }
 
