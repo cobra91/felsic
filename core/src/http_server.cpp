@@ -111,25 +111,46 @@ std::string to_lower(std::string s) {
   return s;
 }
 
-bool is_allowed_host_header(const std::string& host_hdr, const std::string& bind_host, uint16_t port) {
+bool is_trycloudflare_host(const std::string& h) {
+  static const std::string kSuffix = ".trycloudflare.com";
+  return h.size() > kSuffix.size() &&
+         h.compare(h.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0;
+}
+
+bool is_allowed_host_header(const std::string& host_hdr,
+                            const std::string& bind_host,
+                            uint16_t port,
+                            bool allow_tunnel) {
   if (host_hdr.empty()) return true;
   const std::string h = to_lower(host_hdr);
   const std::string p = std::to_string(port);
-  return h == ("127.0.0.1:" + p) ||
-         h == ("localhost:" + p) ||
-         h == (to_lower(bind_host) + ":" + p) ||
-         (port == 80 && (h == "127.0.0.1" || h == "localhost"));
+  if (h == ("127.0.0.1:" + p) ||
+      h == ("localhost:" + p) ||
+      h == (to_lower(bind_host) + ":" + p) ||
+      (port == 80 && (h == "127.0.0.1" || h == "localhost"))) {
+    return true;
+  }
+  return allow_tunnel && is_trycloudflare_host(h);
 }
 
-bool is_allowed_loopback_origin(const std::string& origin, const std::string& bind_host, uint16_t port) {
+bool is_allowed_loopback_origin(const std::string& origin,
+                                const std::string& bind_host,
+                                uint16_t port,
+                                bool allow_tunnel) {
   if (origin.empty()) return false;
   const std::string p = std::to_string(port);
-  return origin == ("http://127.0.0.1:" + p) ||
-         origin == ("http://localhost:" + p) ||
-         origin == ("http://" + bind_host + ":" + p) ||
-         origin == "tauri://localhost" ||
-         origin == "http://tauri.localhost" ||
-         origin == "https://tauri.localhost";
+  if (origin == ("http://127.0.0.1:" + p) ||
+      origin == ("http://localhost:" + p) ||
+      origin == ("http://" + bind_host + ":" + p) ||
+      origin == "tauri://localhost" ||
+      origin == "http://tauri.localhost" ||
+      origin == "https://tauri.localhost") {
+    return true;
+  }
+  static const std::string kHttpsPrefix = "https://";
+  return allow_tunnel &&
+         origin.rfind(kHttpsPrefix, 0) == 0 &&
+         is_trycloudflare_host(to_lower(origin.substr(kHttpsPrefix.size())));
 }
 
 std::string inject_hud_token_meta(const std::string& html, const std::string& token) {
@@ -621,22 +642,26 @@ HttpServer::HttpResponse HttpServer::handle_request(const std::string& method,
     std::ostringstream os;
     os << "{\"object\":\"list\",\"mode\":\"" << DeviceManager::mode_to_string(dm_.mode())
        << "\",\"available_vram_bytes\":" << avail_bytes << ",\"data\":["
-       << "{\"id\":\"klein-9b\",\"kind\":\"image\",\"quant\":\"Q4_0\","
+       << "{\"id\":\"klein-9b\",\"family\":\"Klein 9B\",\"kind\":\"image\",\"quant\":\"Q4_0\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"black-forest-labs/FLUX.2-klein-9B\","
        << "\"estimated_bytes\":10980202972,\"fits_in_vram\":" << fits(10980202972ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("klein-9b") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"minicpm-o-5.5-q3\",\"kind\":\"omni\",\"quant\":\"mix_q3gud_im\","
+       << "{\"id\":\"agnes-3.1-flash\",\"family\":\"Agnes 3.1 Flash\",\"kind\":\"chat\",\"quant\":\"IQ4_XS\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
+       << "\"repo\":\"numaro/Agnes-3.1-Flash-GGUF\","
+       << "\"estimated_bytes\":23410000000,\"fits_in_vram\":" << fits(14000000000ULL)
+       << ",\"status\":\"" << ((agnes_ != nullptr && agnes_->is_loaded()) ? "active" : (media_.is_catalog_id_installed("agnes-3.1-flash") ? "installed" : "not_installed")) << "\"},"
+       << "{\"id\":\"minicpm-o-5.5-q3\",\"family\":\"MiniCPM-o 5.5\",\"kind\":\"omni\",\"quant\":\"mix_q3gud_im\",\"tier_label\":\"Compact\",\"role\":\"option\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":19001177984,\"fits_in_vram\":" << fits(19001177984ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5-q3") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"minicpm-o-5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\","
+       << "{\"id\":\"minicpm-o-5.5\",\"family\":\"MiniCPM-o 5.5\",\"kind\":\"omni\",\"quant\":\"Q4_K_M\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"openbmb/MiniCPM-o-5_5-gguf\","
        << "\"estimated_bytes\":24663487968,\"fits_in_vram\":" << fits(24663487968ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("minicpm-o-5.5") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"h3-image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\","
+       << "{\"id\":\"h3-image\",\"family\":\"H3 Image\",\"kind\":\"image\",\"quant\":\"UD-Q2_K_XL\",\"tier_label\":\"Compact\",\"role\":\"best-fit\","
        << "\"repo\":\"MiniMaxAI/H3-Image\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-image") ? "installed" : "not_installed") << "\"},"
-       << "{\"id\":\"h3-video\",\"kind\":\"video\",\"quant\":\"Q4_K_M\","
+       << "{\"id\":\"h3-video\",\"family\":\"H3 Video\",\"kind\":\"video\",\"quant\":\"Q4_K_M\",\"tier_label\":\"Balanced\",\"role\":\"best-fit\","
        << "\"repo\":\"MiniMaxAI/H3-FL2VA\",\"estimated_bytes\":12884901888,\"fits_in_vram\":" << fits(12884901888ULL)
        << ",\"status\":\"" << (media_.is_catalog_id_installed("h3-video") ? "installed" : "not_installed") << "\"}"
        << "]}";
@@ -1160,9 +1185,10 @@ bool HttpServer::run() {
             const bool csrf_ok = constant_time_equal(csrf_header, csrf_token_);
 
             if (loopback_only) {
+              const bool allow_tunnel = !cfg_.api_token.empty();
               const std::string allowed_origin =
-                  is_allowed_loopback_origin(req_origin, cfg_.host, actual_port) ? req_origin : "";
-              if (!is_allowed_host_header(host_hdr, cfg_.host, actual_port)) {
+                  is_allowed_loopback_origin(req_origin, cfg_.host, actual_port, allow_tunnel) ? req_origin : "";
+              if (!is_allowed_host_header(host_hdr, cfg_.host, actual_port, allow_tunnel)) {
                 const std::string wire = build_http_response(
                     403, "Forbidden", "application/json", "{\"error\":\"host_not_allowed\"}");
                 send_all(cs, wire);

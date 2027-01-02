@@ -47,7 +47,7 @@ __device__ __forceinline__ float warp_allreduce_sum(float v) {
 }
 
 // ============================================================================
-// CUDA Kernels - Zero-Smem, Zero-Spill Warp-Vectorized GDN Path
+// CUDA Kernels - Zero-Spill Warp/Block-Vectorized GDN Path
 // ============================================================================
 
 __global__ void gdn_causal_conv1d_silu_decode_k4_kernel(const float* __restrict__ x,
@@ -103,20 +103,92 @@ __global__ void gdn_causal_conv1d_silu_decode_generic_kernel(const float* __rest
   y[c] = dev_silu(acc);
 }
 
-// One thread per channel streams across seq_len tokens keeping the K=4 shift register in registers.
-__global__ void gdn_causal_conv1d_silu_prefill_k4_kernel(const float* __restrict__ x,
+// 2D-tiled Causal Conv1D+SiLU Prefill (K=4, read-only conv_state) for 82-SM saturation.
+// Grid: (ceil(C/128), ceil(T/8)), Block: 128 threads. Each thread computes 8 consecutive tokens.
+__global__ void __launch_bounds__(128) gdn_causal_conv1d_silu_prefill_k4_tiled_kernel(
+    const float* __restrict__ x,
+    const float* __restrict__ conv_state,
+    const float* __restrict__ weight,
+    const float* __restrict__ bias,
+    float* __restrict__ y,
+    uint32_t seq_len,
+    uint32_t channels) {
+  const uint32_t c = blockIdx.x * 128u + threadIdx.x;
+  if (c >= channels) return;
+  const uint32_t t0 = blockIdx.y * 8u;
+  if (t0 >= seq_len) return;
+
+  const float4 w = __ldg(reinterpret_cast<const float4*>(weight + static_cast<size_t>(c) * 4ULL));
+  const float b = bias ? __ldg(bias + c) : 0.0f;
+
+  // Prime the 3-element shift history [x(t0-3), x(t0-2), x(t0-1)] from x or initial conv_state.
+  // Because t0 = blockIdx.y * 8u, t0 is always 0 or >= 8 (>= 3).
+  float s0, s1, s2;
+  if (t0 == 0u) {
+    const float4 init_st = __ldg(reinterpret_cast<const float4*>(conv_state + static_cast<size_t>(c) * 4ULL));
+    s0 = init_st.y;
+    s1 = init_st.z;
+    s2 = init_st.w;
+  } else {
+    s0 = __ldg(x + static_cast<size_t>(t0 - 3u) * channels + c);
+    s1 = __ldg(x + static_cast<size_t>(t0 - 2u) * channels + c);
+    s2 = __ldg(x + static_cast<size_t>(t0 - 1u) * channels + c);
+  }
+
+  const uint32_t t_end = (t0 + 8u < seq_len) ? (t0 + 8u) : seq_len;
+  for (uint32_t t = t0; t < t_end; ++t) {
+    const size_t idx = static_cast<size_t>(t) * channels + c;
+    const float s3 = __ldg(x + idx);
+    const float acc = fmaf(s3, w.w, fmaf(s2, w.z, fmaf(s1, w.y, fmaf(s0, w.x, b))));
+    y[idx] = dev_silu(acc);
+    s0 = s1;
+    s1 = s2;
+    s2 = s3;
+  }
+}
+
+// Race-free epilogue updating K=4 conv_state to the final 4 input tokens after tiled prefill.
+__global__ void __launch_bounds__(256) gdn_causal_conv1d_update_state_k4_kernel(
+    const float* __restrict__ x,
+    float* __restrict__ conv_state,
+    uint32_t seq_len,
+    uint32_t channels) {
+  const uint32_t c = blockIdx.x * 256u + threadIdx.x;
+  if (c >= channels) return;
+  float4 st;
+  if (seq_len >= 4u) {
+    const size_t base = static_cast<size_t>(seq_len - 4u) * channels + c;
+    st.x = __ldg(x + base);
+    st.y = __ldg(x + base + channels);
+    st.z = __ldg(x + base + 2ULL * channels);
+    st.w = __ldg(x + base + 3ULL * channels);
+  } else {
+    float4 prev = *reinterpret_cast<const float4*>(conv_state + static_cast<size_t>(c) * 4ULL);
+    for (uint32_t t = 0; t < seq_len; ++t) {
+      prev.x = prev.y;
+      prev.y = prev.z;
+      prev.z = prev.w;
+      prev.w = __ldg(x + static_cast<size_t>(t) * channels + c);
+    }
+    st = prev;
+  }
+  *reinterpret_cast<float4*>(conv_state + static_cast<size_t>(c) * 4ULL) = st;
+}
+
+// One thread per channel streams across seq_len tokens keeping the K=4 shift register in registers (small T or alias fallback; no __restrict__ on x/y).
+__global__ void gdn_causal_conv1d_silu_prefill_k4_kernel(const float* x,
                                                          float* __restrict__ conv_state,
                                                          const float* __restrict__ weight,
                                                          const float* __restrict__ bias,
-                                                         float* __restrict__ y,
+                                                         float* y,
                                                          uint32_t seq_len,
                                                          uint32_t channels) {
   const uint32_t c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= channels) return;
 
   float4 st = *reinterpret_cast<const float4*>(conv_state + static_cast<size_t>(c) * 4ULL);
-  const float4 w = *reinterpret_cast<const float4*>(weight + static_cast<size_t>(c) * 4ULL);
-  const float b = bias ? bias[c] : 0.0f;
+  const float4 w = __ldg(reinterpret_cast<const float4*>(weight + static_cast<size_t>(c) * 4ULL));
+  const float b = bias ? __ldg(bias + c) : 0.0f;
 
   for (uint32_t t = 0; t < seq_len; ++t) {
     const size_t idx = static_cast<size_t>(t) * channels + c;
@@ -135,11 +207,11 @@ __global__ void gdn_causal_conv1d_silu_prefill_k4_kernel(const float* __restrict
   *reinterpret_cast<float4*>(conv_state + static_cast<size_t>(c) * 4ULL) = st;
 }
 
-__global__ void gdn_causal_conv1d_silu_prefill_generic_kernel(const float* __restrict__ x,
+__global__ void gdn_causal_conv1d_silu_prefill_generic_kernel(const float* x,
                                                               float* __restrict__ conv_state,
                                                               const float* __restrict__ weight,
                                                               const float* __restrict__ bias,
-                                                              float* __restrict__ y,
+                                                              float* y,
                                                               uint32_t seq_len,
                                                               uint32_t channels,
                                                               uint32_t kernel_size) {
@@ -166,47 +238,68 @@ __global__ void gdn_causal_conv1d_silu_prefill_generic_kernel(const float* __res
 }
 
 // ============================================================================
-// Zero-Smem Warp-Vectorized GDN Recurrence (d_k = 128 specialized fast path)
+// Register-Resident 4-Warp GDN Recurrence (d_k = 128 specialized fast path)
 //
-// Grid:  (num_v_heads, (head_v_dim + 31) / 32)  -> 32 x 4 = 128 warps for MiniCPM-o 5.5
-// Block: 32 threads (1 warp)
-// Shared memory: 0 bytes (full 128 KB L1 cache reserved for state tiles S[h, :, iv])
+// Grid:  (num_v_heads, (head_v_dim + 31) / 32)  -> 32 x 4 = 128 blocks = 512 warps on RTX 3090
+// Block: 128 threads (4 warps; each warp owns 32 k-rows x 32 v-cols in registers s_reg[32])
+// Shared memory: 2 KiB (s_q[128], s_k[128], s_kv[4][32], s_out[4][32]), zero bank conflicts!
 //
-// Each lane holds 4 elements of Q and K (float4) and broadcasts via __shfl_sync,
-// while owning 1 contiguous column iv = v_tile * 32 + lane of S[h, 0..127, iv].
-// Every global read/write across the warp is a coalesced 128-byte cache line.
+// State S is read ONCE from GMEM into registers before the token loop and written ONCE
+// after the token loop: cuts Decode GMEM state traffic by 33% (2 vs 3 passes) and Prefill
+// (T=64) GMEM state traffic by 96x (2 vs 192 passes)!
 // ============================================================================
 template <bool kPrefill>
-__global__ void gdn_recurrence_dk128_warp_kernel(const float* __restrict__ q,
-                                                 const float* __restrict__ k,
-                                                 const float* __restrict__ v,
-                                                 const float* __restrict__ a,
-                                                 const float* __restrict__ b,
-                                                 const float* __restrict__ a_log,
-                                                 const float* __restrict__ dt_bias,
-                                                 float* __restrict__ state,
-                                                 float* __restrict__ out,
-                                                 uint32_t seq_len,
-                                                 uint32_t num_k_heads,
-                                                 uint32_t num_v_heads,
-                                                 uint32_t head_v_dim,
-                                                 bool use_qk_l2norm,
-                                                 float l2_eps) {
+__global__ void __launch_bounds__(128) gdn_recurrence_dk128_warp_kernel(
+    const float* __restrict__ q,
+    const float* __restrict__ k,
+    const float* __restrict__ v,
+    const float* __restrict__ a,
+    const float* __restrict__ b,
+    const float* __restrict__ a_log,
+    const float* __restrict__ dt_bias,
+    float* __restrict__ state,
+    float* __restrict__ out,
+    uint32_t seq_len,
+    uint32_t num_k_heads,
+    uint32_t num_v_heads,
+    uint32_t head_v_dim,
+    bool use_qk_l2norm,
+    float l2_eps) {
+  __shared__ float4 s_q4[32];
+  __shared__ float4 s_k4[32];
+  __shared__ float s_kv[4][32];
+  __shared__ float s_out[4][32];
+
   const uint32_t vh = blockIdx.x;
   const uint32_t v_tile = blockIdx.y;
-  const uint32_t lane = threadIdx.x; // 0..31
+  const uint32_t warp = threadIdx.x >> 5;  // 0..3 (owns k rows [warp*32 .. warp*32+31])
+  const uint32_t lane = threadIdx.x & 31u; // 0..31 (owns column iv = v_tile*32 + lane)
   const uint32_t iv = v_tile * 32u + lane;
   const bool active_v = (iv < head_v_dim);
 
   const uint32_t group_ratio = num_v_heads / num_k_heads;
   const uint32_t kh = vh / group_ratio;
 
-  const float a_exp = __expf(a_log[vh]);
-  const float dt_b = dt_bias[vh];
+  const float a_exp = __expf(__ldg(a_log + vh));
+  const float dt_b = __ldg(dt_bias + vh);
   constexpr float kQScale = 0.08838834764831844f; // 1.0 / sqrt(128.0)
 
+  const uint32_t k_base = warp * 32u;
+  const uint32_t k4_base = warp * 8u;
   float* __restrict__ s_col =
-      state + (static_cast<size_t>(vh) * 128ULL * head_v_dim) + iv;
+      state + (static_cast<size_t>(vh) * 128ULL + k_base) * head_v_dim + iv;
+
+  // Load this warp's 32x32 slice of S ONCE into registers (coalesced 128B transactions across lanes).
+  float s_reg[32];
+  if (active_v) {
+    #pragma unroll
+    for (int r = 0; r < 32; ++r) {
+      s_reg[r] = s_col[static_cast<size_t>(r) * head_v_dim];
+    }
+  } else {
+    #pragma unroll
+    for (int r = 0; r < 32; ++r) s_reg[r] = 0.0f;
+  }
 
   const uint32_t steps = kPrefill ? seq_len : 1u;
   const size_t qk_token_stride = static_cast<size_t>(num_k_heads) * 128ULL;
@@ -218,78 +311,78 @@ __global__ void gdn_recurrence_dk128_warp_kernel(const float* __restrict__ q,
     const float* v_ptr = v + static_cast<size_t>(t) * v_token_stride + static_cast<size_t>(vh) * head_v_dim;
     float* out_ptr = out + static_cast<size_t>(t) * v_token_stride + static_cast<size_t>(vh) * head_v_dim;
 
-    // 1. Coalesced float4 load of Q and K (32 lanes x 4 floats = 128 dims)
-    float4 q4 = *reinterpret_cast<const float4*>(q_ptr + lane * 4u);
-    float4 k4 = *reinterpret_cast<const float4*>(k_ptr + lane * 4u);
-
-    if (use_qk_l2norm) {
-      float q_ss = fmaf(q4.x, q4.x, fmaf(q4.y, q4.y, fmaf(q4.z, q4.z, q4.w * q4.w)));
-      float k_ss = fmaf(k4.x, k4.x, fmaf(k4.y, k4.y, fmaf(k4.z, k4.z, k4.w * k4.w)));
-      q_ss = warp_allreduce_sum(q_ss);
-      k_ss = warp_allreduce_sum(k_ss);
-      const float q_inv = rsqrtf(q_ss + l2_eps) * kQScale;
-      const float k_inv = rsqrtf(k_ss + l2_eps);
-      q4.x *= q_inv; q4.y *= q_inv; q4.z *= q_inv; q4.w *= q_inv;
-      k4.x *= k_inv; k4.y *= k_inv; k4.z *= k_inv; k4.w *= k_inv;
-    } else {
-      q4.x *= kQScale; q4.y *= kQScale; q4.z *= kQScale; q4.w *= kQScale;
-    }
-
+    // Overlap beta/decay/v loads across all warps with Warp 0's Q/K L2-norm!
     const size_t ab_idx = static_cast<size_t>(t) * num_v_heads + vh;
-    const float beta = dev_sigmoid(b[ab_idx]);
-    const float g = -a_exp * dev_softplus(a[ab_idx] + dt_b);
-    const float decay = __expf(g);
-    const float v_val = active_v ? v_ptr[iv] : 0.0f;
+    const float beta = dev_sigmoid(__ldg(b + ab_idx));
+    const float decay = __expf(-a_exp * dev_softplus(__ldg(a + ab_idx) + dt_b));
+    const float v_val = active_v ? __ldg(v_ptr + iv) : 0.0f;
 
-    // 2. Pass 1 (read-only S): kv_mem = decay * sum_ik S[ik, iv] * k[ik]
-    float kv_raw = 0.0f;
-    #pragma unroll 4
-    for (int src = 0; src < 32; ++src) {
-      const float k0 = __shfl_sync(0xffffffffu, k4.x, src);
-      const float k1 = __shfl_sync(0xffffffffu, k4.y, src);
-      const float k2 = __shfl_sync(0xffffffffu, k4.z, src);
-      const float k3 = __shfl_sync(0xffffffffu, k4.w, src);
-      if (active_v) {
-        const size_t base = static_cast<size_t>(src * 4) * head_v_dim;
-        kv_raw = fmaf(s_col[base + 0ULL * head_v_dim], k0, kv_raw);
-        kv_raw = fmaf(s_col[base + 1ULL * head_v_dim], k1, kv_raw);
-        kv_raw = fmaf(s_col[base + 2ULL * head_v_dim], k2, kv_raw);
-        kv_raw = fmaf(s_col[base + 3ULL * head_v_dim], k3, kv_raw);
+    // 1. Warp 0 loads & L2-normalizes Q, K into shared memory (32 float4s each).
+    if (warp == 0u) {
+      float4 q4 = __ldg(reinterpret_cast<const float4*>(q_ptr + lane * 4u));
+      float4 k4 = __ldg(reinterpret_cast<const float4*>(k_ptr + lane * 4u));
+      if (use_qk_l2norm) {
+        float q_ss = fmaf(q4.x, q4.x, fmaf(q4.y, q4.y, fmaf(q4.z, q4.z, q4.w * q4.w)));
+        float k_ss = fmaf(k4.x, k4.x, fmaf(k4.y, k4.y, fmaf(k4.z, k4.z, k4.w * k4.w)));
+        q_ss = warp_allreduce_sum(q_ss);
+        k_ss = warp_allreduce_sum(k_ss);
+        const float q_inv = rsqrtf(q_ss + l2_eps) * kQScale;
+        const float k_inv = rsqrtf(k_ss + l2_eps);
+        q4.x *= q_inv; q4.y *= q_inv; q4.z *= q_inv; q4.w *= q_inv;
+        k4.x *= k_inv; k4.y *= k_inv; k4.z *= k_inv; k4.w *= k_inv;
+      } else {
+        q4.x *= kQScale; q4.y *= kQScale; q4.z *= kQScale; q4.w *= kQScale;
       }
+      s_q4[lane] = q4;
+      s_k4[lane] = k4;
     }
+    __syncthreads();
+
+    // 2. Pass 1 (100% in registers, 8x LDS.128 broadcast instead of 32x scalar LDS).
+    float kv_part = 0.0f;
+    #pragma unroll
+    for (int g = 0; g < 8; ++g) {
+      const float4 kv = s_k4[k4_base + static_cast<uint32_t>(g)];
+      kv_part = fmaf(s_reg[g * 4 + 0], kv.x, kv_part);
+      kv_part = fmaf(s_reg[g * 4 + 1], kv.y, kv_part);
+      kv_part = fmaf(s_reg[g * 4 + 2], kv.z, kv_part);
+      kv_part = fmaf(s_reg[g * 4 + 3], kv.w, kv_part);
+    }
+    s_kv[warp][lane] = kv_part;
+    __syncthreads();
+
+    const float kv_raw = (s_kv[0][lane] + s_kv[1][lane]) + (s_kv[2][lane] + s_kv[3][lane]);
     const float delta = (v_val - kv_raw * decay) * beta;
 
-    // 3. Pass 2 (single fused L2/L1 read-modify-write S + query dot product)
-    float out_acc = 0.0f;
-    #pragma unroll 4
-    for (int src = 0; src < 32; ++src) {
-      const float k0 = __shfl_sync(0xffffffffu, k4.x, src);
-      const float k1 = __shfl_sync(0xffffffffu, k4.y, src);
-      const float k2 = __shfl_sync(0xffffffffu, k4.z, src);
-      const float k3 = __shfl_sync(0xffffffffu, k4.w, src);
-      const float q0 = __shfl_sync(0xffffffffu, q4.x, src);
-      const float q1 = __shfl_sync(0xffffffffu, q4.y, src);
-      const float q2 = __shfl_sync(0xffffffffu, q4.z, src);
-      const float q3 = __shfl_sync(0xffffffffu, q4.w, src);
-      if (active_v) {
-        const size_t base = static_cast<size_t>(src * 4) * head_v_dim;
-        const float s0 = fmaf(s_col[base + 0ULL * head_v_dim], decay, k0 * delta);
-        const float s1 = fmaf(s_col[base + 1ULL * head_v_dim], decay, k1 * delta);
-        const float s2 = fmaf(s_col[base + 2ULL * head_v_dim], decay, k2 * delta);
-        const float s3 = fmaf(s_col[base + 3ULL * head_v_dim], decay, k3 * delta);
-        s_col[base + 0ULL * head_v_dim] = s0;
-        s_col[base + 1ULL * head_v_dim] = s1;
-        s_col[base + 2ULL * head_v_dim] = s2;
-        s_col[base + 3ULL * head_v_dim] = s3;
-        out_acc = fmaf(s0, q0, out_acc);
-        out_acc = fmaf(s1, q1, out_acc);
-        out_acc = fmaf(s2, q2, out_acc);
-        out_acc = fmaf(s3, q3, out_acc);
-      }
+    // 3. Pass 2 (100% in registers, 16x LDS.128 broadcast instead of 64x scalar LDS).
+    float out_part = 0.0f;
+    #pragma unroll
+    for (int g = 0; g < 8; ++g) {
+      const float4 kv = s_k4[k4_base + static_cast<uint32_t>(g)];
+      const float4 qv = s_q4[k4_base + static_cast<uint32_t>(g)];
+      const float s0 = fmaf(s_reg[g * 4 + 0], decay, kv.x * delta);
+      const float s1 = fmaf(s_reg[g * 4 + 1], decay, kv.y * delta);
+      const float s2 = fmaf(s_reg[g * 4 + 2], decay, kv.z * delta);
+      const float s3 = fmaf(s_reg[g * 4 + 3], decay, kv.w * delta);
+      s_reg[g * 4 + 0] = s0;
+      s_reg[g * 4 + 1] = s1;
+      s_reg[g * 4 + 2] = s2;
+      s_reg[g * 4 + 3] = s3;
+      out_part = fmaf(s0, qv.x, fmaf(s1, qv.y, fmaf(s2, qv.z, fmaf(s3, qv.w, out_part))));
     }
+    s_out[warp][lane] = out_part;
+    __syncthreads();
 
-    if (active_v) {
-      out_ptr[iv] = out_acc;
+    if (warp == 0u && active_v) {
+      out_ptr[iv] = (s_out[0][lane] + s_out[1][lane]) + (s_out[2][lane] + s_out[3][lane]);
+    }
+  }
+
+  // Write final updated S ONCE back to global memory.
+  if (active_v) {
+    #pragma unroll
+    for (int r = 0; r < 32; ++r) {
+      s_col[static_cast<size_t>(r) * head_v_dim] = s_reg[r];
     }
   }
 }
@@ -374,19 +467,21 @@ __global__ void gdn_recurrence_generic_warp_kernel(const float* __restrict__ q,
   }
 }
 
-// Zero-smem warp-vectorized Gated RMSNorm (dim = 128 fast path: 1 warp x float4 = 128 dims).
-__global__ void gdn_rms_norm_gated_d128_warp_kernel(const float* __restrict__ x,
-                                                    const float* __restrict__ z,
-                                                    const float* __restrict__ weight,
-                                                    float* __restrict__ y,
-                                                    float eps) {
-  const uint32_t row = blockIdx.x;
-  const uint32_t lane = threadIdx.x;
+// Zero-smem 4-warp/block vectorized Gated RMSNorm (dim = 128 fast path: 100% occupancy on sm_86).
+__global__ void __launch_bounds__(128) gdn_rms_norm_gated_d128_warp_kernel(const float* x,
+                                                                           const float* z,
+                                                                           const float* __restrict__ weight,
+                                                                           float* y,
+                                                                           uint32_t rows,
+                                                                           float eps) {
+  const uint32_t row = blockIdx.x * 4u + (threadIdx.x >> 5);
+  if (row >= rows) return;
+  const uint32_t lane = threadIdx.x & 31u;
   const size_t off = static_cast<size_t>(row) * 128ULL + lane * 4u;
 
   const float4 x4 = *reinterpret_cast<const float4*>(x + off);
   const float4 z4 = *reinterpret_cast<const float4*>(z + off);
-  const float4 w4 = *reinterpret_cast<const float4*>(weight + lane * 4u);
+  const float4 w4 = __ldg(reinterpret_cast<const float4*>(weight + lane * 4u));
 
   float ss = fmaf(x4.x, x4.x, fmaf(x4.y, x4.y, fmaf(x4.z, x4.z, x4.w * x4.w)));
   ss = warp_allreduce_sum(ss);
@@ -669,13 +764,27 @@ int launch_gdn_causal_conv1d_silu_prefill_f32(const float* d_x,
   if (!d_x || !d_conv_state || !d_weight || !d_y || seq_len == 0 || channels == 0 || kernel_size == 0) {
     return static_cast<int>(cudaErrorInvalidValue);
   }
-  constexpr uint32_t threads = 256u;
-  const uint32_t blocks = (channels - 1u) / threads + 1u;
   cudaStream_t s = static_cast<cudaStream_t>(stream);
   if (kernel_size == 4u && is_aligned_16(d_conv_state) && is_aligned_16(d_weight)) {
-    gdn_causal_conv1d_silu_prefill_k4_kernel<<<blocks, threads, 0, s>>>(
-        d_x, d_conv_state, d_weight, d_bias, d_y, seq_len, channels);
+    const uint32_t t_tiles = (seq_len - 1u) / 8u + 1u;
+    if (d_x != d_y && seq_len >= 16u && t_tiles <= 65535u) {
+      const uint32_t c_blocks = (channels - 1u) / 128u + 1u;
+      gdn_causal_conv1d_silu_prefill_k4_tiled_kernel<<<dim3(c_blocks, t_tiles), 128u, 0, s>>>(
+          d_x, d_conv_state, d_weight, d_bias, d_y, seq_len, channels);
+      cudaError_t err = cudaGetLastError();
+      if (err != cudaSuccess) return static_cast<int>(err);
+      const uint32_t upd_blocks = (channels - 1u) / 256u + 1u;
+      gdn_causal_conv1d_update_state_k4_kernel<<<upd_blocks, 256u, 0, s>>>(
+          d_x, d_conv_state, seq_len, channels);
+    } else {
+      constexpr uint32_t threads = 256u;
+      const uint32_t blocks = (channels - 1u) / threads + 1u;
+      gdn_causal_conv1d_silu_prefill_k4_kernel<<<blocks, threads, 0, s>>>(
+          d_x, d_conv_state, d_weight, d_bias, d_y, seq_len, channels);
+    }
   } else {
+    constexpr uint32_t threads = 256u;
+    const uint32_t blocks = (channels - 1u) / threads + 1u;
     gdn_causal_conv1d_silu_prefill_generic_kernel<<<blocks, threads, 0, s>>>(
         d_x, d_conv_state, d_weight, d_bias, d_y, seq_len, channels, kernel_size);
   }
@@ -711,14 +820,13 @@ int launch_gdn_decode_step_f32(const float* d_q,
   }
 
   const dim3 grid(num_v_heads, v_tiles);
-  const dim3 block(32u);
   cudaStream_t s = static_cast<cudaStream_t>(stream);
   if (head_k_dim == 128u && is_aligned_16(d_q) && is_aligned_16(d_k)) {
-    gdn_recurrence_dk128_warp_kernel<false><<<grid, block, 0, s>>>(
+    gdn_recurrence_dk128_warp_kernel<false><<<grid, dim3(128u), 0, s>>>(
         d_q, d_k, d_v, d_a, d_b, d_a_log, d_dt_bias, d_state, d_out,
         1u, num_k_heads, num_v_heads, head_v_dim, use_qk_l2norm, l2_eps);
   } else {
-    gdn_recurrence_generic_warp_kernel<<<grid, block, 0, s>>>(
+    gdn_recurrence_generic_warp_kernel<<<grid, dim3(32u), 0, s>>>(
         d_q, d_k, d_v, d_a, d_b, d_a_log, d_dt_bias, d_state, d_out,
         1u, num_k_heads, num_v_heads, head_k_dim, head_v_dim, use_qk_l2norm, l2_eps);
   }
@@ -755,14 +863,13 @@ int launch_gdn_prefill_f32(const float* d_q,
   }
 
   const dim3 grid(num_v_heads, v_tiles);
-  const dim3 block(32u);
   cudaStream_t s = static_cast<cudaStream_t>(stream);
   if (head_k_dim == 128u && is_aligned_16(d_q) && is_aligned_16(d_k)) {
-    gdn_recurrence_dk128_warp_kernel<true><<<grid, block, 0, s>>>(
+    gdn_recurrence_dk128_warp_kernel<true><<<grid, dim3(128u), 0, s>>>(
         d_q, d_k, d_v, d_a, d_b, d_a_log, d_dt_bias, d_state, d_out,
         seq_len, num_k_heads, num_v_heads, head_v_dim, use_qk_l2norm, l2_eps);
   } else {
-    gdn_recurrence_generic_warp_kernel<<<grid, block, 0, s>>>(
+    gdn_recurrence_generic_warp_kernel<<<grid, dim3(32u), 0, s>>>(
         d_q, d_k, d_v, d_a, d_b, d_a_log, d_dt_bias, d_state, d_out,
         seq_len, num_k_heads, num_v_heads, head_k_dim, head_v_dim, use_qk_l2norm, l2_eps);
   }
@@ -782,7 +889,8 @@ int launch_gdn_rms_norm_gated_f32(const float* d_x,
   }
   cudaStream_t s = static_cast<cudaStream_t>(stream);
   if (dim == 128u && is_aligned_16(d_x) && is_aligned_16(d_z) && is_aligned_16(d_weight) && is_aligned_16(d_y)) {
-    gdn_rms_norm_gated_d128_warp_kernel<<<rows, 32u, 0, s>>>(d_x, d_z, d_weight, d_y, eps);
+    const uint32_t grid = (rows - 1u) / 4u + 1u;
+    gdn_rms_norm_gated_d128_warp_kernel<<<grid, 128u, 0, s>>>(d_x, d_z, d_weight, d_y, rows, eps);
   } else {
     gdn_rms_norm_gated_generic_warp_kernel<<<rows, 32u, 0, s>>>(d_x, d_z, d_weight, d_y, dim, eps);
   }

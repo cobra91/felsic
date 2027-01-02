@@ -4134,6 +4134,43 @@ async function refreshCatalog() {
         importCatalogModel(id, btn, msg);
       });
     });
+    // Auto-resume polling for any in-progress catalog download jobs (survives page reload)
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs');
+      if (jr.ok) {
+        const jd = await jr.json();
+        const jobs = Array.isArray(jd.jobs) ? jd.jobs : (Array.isArray(jd) ? jd : []);
+        jobs.forEach(j => {
+          if (!j || (j.status !== 'running' && j.status !== 'queued')) return;
+          if (typeof j.model !== 'string' || !j.model.startsWith('download:')) return;
+          const id = j.model.slice('download:'.length);
+          const btn = grid.querySelector(`button[data-cat-dl="${CSS.escape(id)}"]`);
+          const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+          if (!msg) return;
+          if (btn) btn.disabled = true;
+          msg.textContent = formatDownloadMessage(j.message);
+          const resumePoll = async () => {
+            try {
+              const pr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(j.id));
+              if (!pr.ok) return;
+              const pj = await pr.json();
+              if (pj.status === 'running' || pj.status === 'queued') {
+                msg.textContent = formatDownloadMessage(pj.message);
+                setTimeout(resumePoll, 1500);
+              } else if (pj.status === 'completed') {
+                msg.textContent = i18n('cat_download_done');
+                await refreshModels();
+              } else {
+                const detail = (pj && typeof pj.message === 'string' && pj.message) ? ` (${pj.message})` : '';
+                msg.textContent = i18n('cat_download_err') + detail;
+                if (btn) btn.disabled = false;
+              }
+            } catch (e) {}
+          };
+          setTimeout(resumePoll, 1500);
+        });
+      }
+    } catch (e) {}
   } catch (e) {}
 }
 

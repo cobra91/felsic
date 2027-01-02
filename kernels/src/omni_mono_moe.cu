@@ -138,6 +138,68 @@ __global__ void mono_moe_pull_zero_copy_3_kernel(const uint8_t* const* __restric
   }
 }
 
+__global__ void mono_moe_route_dedup_3_kernel(const int32_t* __restrict__ topk_idx,
+                                              const uint8_t* const* __restrict__ res_g,
+                                              const uint8_t* const* __restrict__ res_u,
+                                              const uint8_t* const* __restrict__ res_d,
+                                              const uint8_t* __restrict__ host_g,
+                                              const uint8_t* __restrict__ host_u,
+                                              const uint8_t* __restrict__ host_d,
+                                              uint8_t* __restrict__ stage_g,
+                                              uint8_t* __restrict__ stage_u,
+                                              uint8_t* __restrict__ stage_d,
+                                              uint64_t bytes_g,
+                                              uint64_t bytes_u,
+                                              uint64_t bytes_d,
+                                              uint32_t num_experts,
+                                              uint32_t total_picks,
+                                              const uint8_t** __restrict__ out_g,
+                                              const uint8_t** __restrict__ out_u,
+                                              const uint8_t** __restrict__ out_d,
+                                              const uint8_t** __restrict__ miss_g,
+                                              const uint8_t** __restrict__ miss_u,
+                                              const uint8_t** __restrict__ miss_d) {
+  __shared__ int32_t s_eids[64];
+  const uint32_t m = blockIdx.x; // 0=gate, 1=up, 2=down
+  const uint32_t p = threadIdx.x;
+  if (p < total_picks) {
+    int32_t eid = topk_idx[p];
+    if (eid < 0) eid = 0;
+    if (static_cast<uint32_t>(eid) >= num_experts) eid = static_cast<int32_t>(num_experts - 1u);
+    s_eids[p] = eid;
+  }
+  __syncthreads();
+  if (p >= total_picks) return;
+
+  const int32_t eid = s_eids[p];
+  uint32_t first = p;
+  for (uint32_t q = 0u; q < p; ++q) {
+    if (s_eids[q] == eid) {
+      first = q;
+      break;
+    }
+  }
+
+  const uint8_t* const* res = (m == 0u) ? res_g : (m == 1u ? res_u : res_d);
+  const uint8_t* host = (m == 0u) ? host_g : (m == 1u ? host_u : host_d);
+  uint8_t* stage = (m == 0u) ? stage_g : (m == 1u ? stage_u : stage_d);
+  const uint64_t ebytes = (m == 0u) ? bytes_g : (m == 1u ? bytes_u : bytes_d);
+  const uint8_t** out = (m == 0u) ? out_g : (m == 1u ? out_u : out_d);
+  const uint8_t** miss = (m == 0u) ? miss_g : (m == 1u ? miss_u : miss_d);
+
+  const uint8_t* rp = res[eid];
+  if (rp != nullptr) {
+    out[p] = rp;
+    miss[p] = nullptr;
+  } else if (first < p) {
+    out[p] = stage + static_cast<uint64_t>(first) * ebytes;
+    miss[p] = nullptr;
+  } else {
+    out[p] = stage + static_cast<uint64_t>(p) * ebytes;
+    miss[p] = host + static_cast<uint64_t>(eid) * ebytes;
+  }
+}
+
 } // namespace
 
 bool launch_mono_moe_route_split(const int32_t* d_topk_idx,
@@ -245,6 +307,48 @@ bool launch_mono_moe_pull_zero_copy_3(const uint8_t* const* d_miss_src_g,
       d_miss_src_g, d_miss_src_u, d_miss_src_d,
       d_stage_g, d_stage_u, d_stage_d,
       bytes_g, bytes_u, bytes_d, top_k);
+  return (cudaGetLastError() == cudaSuccess);
+}
+
+bool launch_mono_moe_route_dedup_3(const int32_t* d_topk_idx,
+                                   const uint8_t* const* d_res_g,
+                                   const uint8_t* const* d_res_u,
+                                   const uint8_t* const* d_res_d,
+                                   const uint8_t* d_host_g,
+                                   const uint8_t* d_host_u,
+                                   const uint8_t* d_host_d,
+                                   uint8_t* d_stage_g,
+                                   uint8_t* d_stage_u,
+                                   uint8_t* d_stage_d,
+                                   uint64_t bytes_g,
+                                   uint64_t bytes_u,
+                                   uint64_t bytes_d,
+                                   uint32_t num_experts,
+                                   uint32_t total_picks,
+                                   const uint8_t** d_out_ptrs_g,
+                                   const uint8_t** d_out_ptrs_u,
+                                   const uint8_t** d_out_ptrs_d,
+                                   const uint8_t** d_miss_src_g,
+                                   const uint8_t** d_miss_src_u,
+                                   const uint8_t** d_miss_src_d,
+                                   void* stream) noexcept {
+  if (!d_topk_idx || !d_res_g || !d_res_u || !d_res_d ||
+      !d_host_g || !d_host_u || !d_host_d ||
+      !d_stage_g || !d_stage_u || !d_stage_d ||
+      !d_out_ptrs_g || !d_out_ptrs_u || !d_out_ptrs_d ||
+      !d_miss_src_g || !d_miss_src_u || !d_miss_src_d ||
+      total_picks == 0u || total_picks > 64u || num_experts == 0u) {
+    return false;
+  }
+  const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+  mono_moe_route_dedup_3_kernel<<<3u, 64u, 0, cs>>>(
+      d_topk_idx, d_res_g, d_res_u, d_res_d,
+      d_host_g, d_host_u, d_host_d,
+      d_stage_g, d_stage_u, d_stage_d,
+      bytes_g, bytes_u, bytes_d,
+      num_experts, total_picks,
+      d_out_ptrs_g, d_out_ptrs_u, d_out_ptrs_d,
+      d_miss_src_g, d_miss_src_u, d_miss_src_d);
   return (cudaGetLastError() == cudaSuccess);
 }
 

@@ -6450,6 +6450,43 @@ async function refreshCatalog() {
         importCatalogModel(id, btn, msg);
       });
     });
+    // Auto-resume polling for any in-progress catalog download jobs (survives page reload)
+    try {
+      const jr = await fetch(API_BASE + '/v1/jobs');
+      if (jr.ok) {
+        const jd = await jr.json();
+        const jobs = Array.isArray(jd.jobs) ? jd.jobs : (Array.isArray(jd) ? jd : []);
+        jobs.forEach(j => {
+          if (!j || (j.status !== 'running' && j.status !== 'queued')) return;
+          if (typeof j.model !== 'string' || !j.model.startsWith('download:')) return;
+          const id = j.model.slice('download:'.length);
+          const btn = grid.querySelector(`button[data-cat-dl="${CSS.escape(id)}"]`);
+          const msg = grid.querySelector(`span[data-cat-msg="${CSS.escape(id)}"]`);
+          if (!msg) return;
+          if (btn) btn.disabled = true;
+          msg.textContent = formatDownloadMessage(j.message);
+          const resumePoll = async () => {
+            try {
+              const pr = await fetch(API_BASE + '/v1/jobs/' + encodeURIComponent(j.id));
+              if (!pr.ok) return;
+              const pj = await pr.json();
+              if (pj.status === 'running' || pj.status === 'queued') {
+                msg.textContent = formatDownloadMessage(pj.message);
+                setTimeout(resumePoll, 1500);
+              } else if (pj.status === 'completed') {
+                msg.textContent = i18n('cat_download_done');
+                await refreshModels();
+              } else {
+                const detail = (pj && typeof pj.message === 'string' && pj.message) ? ` (${pj.message})` : '';
+                msg.textContent = i18n('cat_download_err') + detail;
+                if (btn) btn.disabled = false;
+              }
+            } catch (e) {}
+          };
+          setTimeout(resumePoll, 1500);
+        });
+      }
+    } catch (e) {}
   } catch (e) {}
 }
 
@@ -6649,7 +6686,8 @@ async function refreshTasks() {
       tr.appendChild(tdTime);
 
       const tdMsg = document.createElement('td');
-      tdMsg.textContent = formatDownloadMessage(j.message);
+      tdMsg.textContent = formatDownloadMessage(j.m)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(essage);
       tr.appendChild(tdMsg);
 
       body.appendChild(tr);
@@ -6703,8 +6741,7 @@ function appendVoiceBubble(role, text, imageDataUrl = '') {
     stream.appendChild(turnEl);
   }
   const b = document.createElement('div');
-  b.cl)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(assName = 'bubble-bot';
+  b.className = 'bubble-bot';
   b.textContent = text;
   turnEl.appendChild(b);
   if (chatVoice.activeTurnRecord) {
@@ -6997,7 +7034,8 @@ async function acquireCamStream(camId) {
       });
     } catch (err) {
       if (err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
-        return await navigator.mediaDevices.getUserMedia({ video: base, audio: false });
+        return await navigator.mediaDevices.getUserMedia({ video:)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( base, audio: false });
       }
       throw err;
     }
@@ -7047,8 +7085,7 @@ async function startWebcam() {
     updateWebcamUi();
     if (cvPopoverOpen && !chatVoice.active) showCvPopStatus(i18n('voice_cam_preview'));
   } catch (e) {
-    if (gen !== c)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(hatVoice.camSessionGen) {
+    if (gen !== chatVoice.camSessionGen) {
       if (stream) try { stream.getTracks().forEach(t => t.stop()); } catch (err) {}
       return;
     }
@@ -7351,7 +7388,8 @@ function scheduleCvPcm(f32, sr = 24000) {
   const startAt = Math.max(chatVoice.spkCtx.currentTime + 0.02, chatVoice.nextPlayTime);
   chatVoice.nextPlayTime = startAt + buf.duration;
   chatVoice.activeSources.add(src);
-  chatVoice.aiSpeaking = true;
+  chatVoice.aiSpeaking =)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( true;
   syncLiveChrome(false);
   src.onended = () => {
     chatVoice.activeSources.delete(src);
@@ -7401,8 +7439,7 @@ function interruptChatVoice(source = 'user') {
       // Bridge handles input.interrupt immediately; do not queue a delayed duplicate force_listen
       chatVoice.pendingForceListen = false;
       chatVoice.suppressTargetInputId = '';
-      chatVoice.suppressPendingCommits = Math.max(1, chatVoice.inFlightCount + 1)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW();
+      chatVoice.suppressPendingCommits = Math.max(1, chatVoice.inFlightCount + 1);
       try { chatVoice.ws.send(JSON.stringify({ type: 'input.interrupt', source })); } catch (e) {}
     } else {
       // Official MiniCPM-o 5.5 barge-in: clear output buffer + send immediate force_listen unit bypassing timer gate
@@ -7667,7 +7704,8 @@ async function startChatVoice() {
       let s = 0;
       for (let i = 0; i < ch.length; i++) s += ch[i] * ch[i];
       const rms = Math.sqrt(s / Math.max(1, ch.length));
-      const level = chatVoice.micMuted ? 0 : Math.min(1, rms * 13);
+      const level = chatVoice.micMuted ? 0 : Math.min(1)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(, rms * 13);
       chatVoice.lastEqLevel = level;
       updateEqBars(document.getElementById('cvEq'), level);
       updateEqBars(document.getElementById('ovEq'), level);
@@ -7716,8 +7754,7 @@ async function startChatVoice() {
   }
 
   let ws;
-  try)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW( {
+  try {
     ws = new WebSocket(wsUrl);
   } catch (e) {
     stopChatVoice('ws_err', true);
@@ -7934,7 +7971,8 @@ function stopChatVoice(reason = 'user', skipClose = false) {
   try { if (chatVoice.micCtx && chatVoice.micCtx.state !== 'closed') chatVoice.micCtx.close(); } catch (e) {}
   chatVoice.micNode = chatVoice.micSource = chatVoice.micStream = chatVoice.micCtx = null;
   if (chatVoice.camActive) stopWebcam(true);
-  if (chatVoice.screenActive) stopScreenShare(true);
+  if (chatVoice.screenActive) stopScreen)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(Share(true);
   else hideScreenOverlay();
   syncLiveChrome();
 }
@@ -7984,8 +8022,7 @@ function clampOverlayPosition() {
 
 function buildOverlayStatePayload(forcePreview = false) {
   const now = Date.now();
-  const capAge = chat)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(Voice.overlayCaptionAt > 0 ? (now - chatVoice.overlayCaptionAt) : 0;
+  const capAge = chatVoice.overlayCaptionAt > 0 ? (now - chatVoice.overlayCaptionAt) : 0;
   const showCap = !!(chatVoice.overlayCaption && capAge < 12000);
   const st = {
     active: !!chatVoice.active,
@@ -8262,7 +8299,8 @@ function syncScreenOverlay(force = false, forcePreview = false) {
 
   if (chatVoice.pipWin && !chatVoice.pipWin.closed) {
     const sizeKey = sz.w + 'x' + sz.h;
-    if (sizeKey !== chatVoice.lastOverlaySizeKey) {
+    if (sizeKey !== chatVoice.lastOverlay)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(SizeKey) {
       chatVoice.lastOverlaySizeKey = sizeKey;
       try {
         if (typeof chatVoice.pipWin.resizeTo === 'function') {
@@ -8318,8 +8356,7 @@ async function openOverlayPip() {
     bar.style.left = '';
     bar.style.top = '';
     pipWin.document.body.appendChild(bar);
-    bar.classLi)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(st.remove('hidden');
+    bar.classList.remove('hidden');
     chatVoice.pipWin = pipWin;
     chatVoice.lastOverlaySizeKey = sz.w + 'x' + sz.h;
     syncScreenOverlay(true, true);
@@ -8617,7 +8654,8 @@ function useMiniCpmO55InChat() {
   const epSel = document.getElementById('chatEndpointSelect');
   if (epSel && endpointsCache.some(e => e.id === 'minicpm-o-5.5')) {
     epSel.value = 'minicpm-o-5.5';
-    selectedChatModel = '';
+   )FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW( selectedChatModel = '';
     savedChatModelPref = '';
     try { localStorage.removeItem(CHAT_MODEL_KEY); } catch (e) {}
     syncEndpointSelectors();
@@ -8670,8 +8708,7 @@ function syncEndpointSelectors() {
   }
   if (cvHeavy) {
     cvHeavy.innerHTML = '';
-    const noneO)FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW(pt = document.createElement('option');
+    const noneOpt = document.createElement('option');
     noneOpt.value = '';
     noneOpt.textContent = i18n('voice_heavy_none');
     cvHeavy.appendChild(noneOpt);
@@ -8893,7 +8930,8 @@ function bindEvents() {
   }
   if (isTauriRuntime() && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
     window.__TAURI__.event.listen('duplex:action', (ev) => {
-      if (typeof ev.payload === 'string') dispatchOverlayAction(ev.payload);
+      if (typeof ev.payload === 'string') dispatchOver)FELSIC_UI_RAW")
+  + std::string(R"FELSIC_UI_RAW(layAction(ev.payload);
     }).catch(() => {});
   }
   on('cvTestSpkBtn', 'click', testCvHeadset);
@@ -8935,8 +8973,7 @@ function bindEvents() {
   on('attachImgBtn', 'click', () => {
     const input = document.getElementById('imgFileInput');
     if (input) input.click();
-  })FELSIC_UI_RAW")
-  + std::string(R"FELSIC_UI_RAW();
+  });
   on('imgFileInput', 'change', e => {
     const f = e.target && e.target.files ? e.target.files[0] : null;
     handleAttachFile(f);

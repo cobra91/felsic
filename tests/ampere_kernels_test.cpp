@@ -47,6 +47,10 @@ namespace {
 
 template <typename Fn>
 float bench_median_ms(Fn&& fn, int warmup = 12, int iters = 100) {
+  if (std::getenv("FELSIC_QUICK_BENCH") != nullptr) {
+    warmup = 1;
+    iters = 1;
+  }
   for (int i = 0; i < warmup; ++i) {
     fn();
     CUDA_ABORT(cudaGetLastError());
@@ -75,13 +79,17 @@ float bench_median_ms(Fn&& fn, int warmup = 12, int iters = 100) {
 
 float max_abs_diff(const std::vector<float>& a, const std::vector<float>& b) {
   float m = 0.0f;
-  for (size_t i = 0; i < a.size(); ++i) m = (std::max)(m, std::fabs(a[i] - b[i]));
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return std::numeric_limits<float>::infinity();
+    m = (std::max)(m, std::fabs(a[i] - b[i]));
+  }
   return m;
 }
 
 float rel_l2_diff(const std::vector<float>& a, const std::vector<float>& b) {
   double num = 0.0, den = 0.0;
   for (size_t i = 0; i < a.size(); ++i) {
+    if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return std::numeric_limits<float>::infinity();
     const double d = static_cast<double>(a[i]) - static_cast<double>(b[i]);
     num += d * d;
     den += static_cast<double>(b[i]) * static_cast<double>(b[i]);
@@ -1362,6 +1370,201 @@ int main() {
       }
 
       std::cout << "  [Edge: Review Regressions (k-m)] int8_i32_gt2p22 + imma_odd_nb + radix_p1/ties/top_p -> PASS\n";
+
+      // (n) Track 6 RTX 3090 82-SM Edge Parity Suite (with explicit std::isfinite guards!):
+      //     - Q8_0 cp.async path (odd rows=37, C={256, 1280}, n_cols={1,2,3,8}) + unaligned & non-mult-256 fallback
+      //     - SplitQ8_0 (dp4a n_cols=2 + IMMA Direct-L1 odd rows=37, C={32,96,160,224,288}, n_cols={1,3,7,9})
+      //     - Q4_K & Split-NVFP4 odd rows=37 across n_cols={1,2,3,8} + Split-NVFP4 unaligned d_x guard
+      //     - FlashAttn2 D=128 & D=256: true kv_begin>=kv_end zero-skip + low-CTA & high-CTA odd seq_len parity
+      {
+        auto all_finite = [](const std::vector<float>& v) {
+          for (float x : v) if (!std::isfinite(x)) return false;
+          return true;
+        };
+
+        // Q8_0 cp.async partial & multi-stage tail + odd rows + unaligned & nb%8!=0 fallback
+        for (uint32_t C_q8 : {256u, 288u, 1280u}) {
+          const uint32_t R_o = 37u, nb_o = C_q8 / 32u;
+          std::vector<BlockQ8_0> w8o(R_o * nb_o + 1u);
+          for (auto& b : w8o) {
+            b.d = f32_to_fp16(pos_dist(rng));
+            for (int i = 0; i < 32; ++i) b.qs[i] = static_cast<int8_t>(i8_dist(rng));
+          }
+          DevBuf<BlockQ8_0> dw8o(w8o);
+          for (uint32_t Tc : {1u, 2u, 3u, 8u}) {
+            std::vector<float> xfo(Tc * C_q8);
+            for (auto& v : xfo) v = dist(rng);
+            std::vector<BlockQ8_1> xqo(Tc * nb_o);
+            quantize_f32_to_q8_1_ref(xfo.data(), xqo.data(), Tc, C_q8);
+            std::vector<float> r8o(Tc * R_o), g8o;
+            mmvq_q8_0_q8_1_ref(w8o.data(), xqo.data(), r8o.data(), R_o, C_q8, Tc);
+            DevBuf<BlockQ8_1> dxqo(xqo);
+            DevBuf<float> dyo(Tc * R_o);
+            if (launch_mmvq_q8_0_q8_1(dw8o.ptr, dxqo.ptr, dyo.ptr, R_o, C_q8, Tc) != 0) return 1;
+            dyo.to_host(g8o);
+            const float err = rel_l2_diff(g8o, r8o);
+            if (!all_finite(g8o) || !std::isfinite(err) || err > 1e-5f) return 1;
+
+            // Unaligned d_w fallback (BlockQ8_0 is 34B -> ptr+1 is 2 mod 16, forces scalar fallback!)
+            if (C_q8 == 256u && Tc == 2u) {
+              std::vector<float> r8u(Tc * R_o), g8u;
+              mmvq_q8_0_q8_1_ref(w8o.data() + 1u, xqo.data(), r8u.data(), R_o, C_q8, Tc);
+              if (launch_mmvq_q8_0_q8_1(dw8o.ptr + 1u, dxqo.ptr, dyo.ptr, R_o, C_q8, Tc) != 0) return 1;
+              dyo.to_host(g8u);
+              const float eu = rel_l2_diff(g8u, r8u);
+              if (!all_finite(g8u) || !std::isfinite(eu) || eu > 1e-5f) return 1;
+            }
+          }
+        }
+
+        // SplitQ8_0 dp4a (n_cols=2) & IMMA odd rows=37 across all mod-8 block tails & multi-chunk n_cols=9
+        for (uint32_t C_im : {32u, 96u, 160u, 224u, 288u}) {
+          const uint32_t R_o = 37u, nb_o = C_im / 32u;
+          std::vector<int8_t> wqo(R_o * C_im);
+          std::vector<uint16_t> wdo(R_o * nb_o);
+          for (auto& v : wqo) v = static_cast<int8_t>(i8_dist(rng));
+          for (auto& v : wdo) v = f32_to_fp16(pos_dist(rng));
+          DevBuf<int8_t> dwqo(wqo);
+          DevBuf<uint16_t> dwdo(wdo);
+          for (uint32_t Tc : {1u, 2u, 3u, 9u}) {
+            std::vector<float> xfo(Tc * C_im);
+            for (auto& v : xfo) v = dist(rng);
+            std::vector<BlockQ8_1> xqo(Tc * nb_o);
+            quantize_f32_to_q8_1_ref(xfo.data(), xqo.data(), Tc, C_im);
+            std::vector<float> rimo(Tc * R_o), gimo;
+            mmvq_split_q8_0_q8_1_ref(wqo.data(), wdo.data(), xqo.data(), rimo.data(), R_o, C_im, Tc);
+            DevBuf<BlockQ8_1> dxqo(xqo);
+            DevBuf<float> dyo(Tc * R_o);
+            if (launch_mmvq_split_q8_0_imma(dwqo.ptr, dwdo.ptr, dxqo.ptr, dyo.ptr, R_o, C_im, Tc) != 0) return 1;
+            dyo.to_host(gimo);
+            const float err = rel_l2_diff(gimo, rimo);
+            if (!all_finite(gimo) || !std::isfinite(err) || err > 1e-5f) return 1;
+            if (Tc == 2u) {
+              if (launch_mmvq_split_q8_0_q8_1(dwqo.ptr, dwdo.ptr, dxqo.ptr, dyo.ptr, R_o, C_im, Tc) != 0) return 1;
+              dyo.to_host(gimo);
+              const float esq = rel_l2_diff(gimo, rimo);
+              if (!all_finite(gimo) || !std::isfinite(esq) || esq > 1e-5f) return 1;
+            }
+          }
+        }
+
+        // Q4_K & Split-NVFP4 odd rows=37 across n_cols={1, 2, 3, 8} + Split-NVFP4 unaligned d_x guard
+        {
+          const uint32_t R_o = 37u, C_o = 512u, nb_o = C_o / 32u, nsb_o = C_o / 256u;
+          std::vector<BlockQ4K> w4ko(R_o * nsb_o);
+          for (auto& b : w4ko) {
+            b.d = f32_to_fp16(pos_dist(rng));
+            b.dmin = f32_to_fp16(pos_dist(rng) * 0.5f);
+            for (int i = 0; i < 12; ++i) b.scales[i] = static_cast<uint8_t>(byte_dist(rng));
+            for (int i = 0; i < 128; ++i) b.qs[i] = static_cast<uint8_t>(byte_dist(rng));
+          }
+          std::vector<BlockNVFP4> wnvo(R_o * (C_o / 64u));
+          for (auto& b : wnvo) {
+            for (int i = 0; i < 4; ++i) b.scales[i] = static_cast<uint8_t>(24 + (byte_dist(rng) % 40));
+            for (int i = 0; i < 32; ++i) b.qs[i] = static_cast<uint8_t>(byte_dist(rng));
+          }
+          DevBuf<BlockQ4K> dw4ko(w4ko);
+          DevBuf<BlockNVFP4> dwnvo(wnvo);
+          DevBuf<uint8_t> dnvqo(R_o * (C_o / 2u)), dnvso(R_o * (C_o / 16u));
+          if (launch_split_repack_nvfp4(dwnvo.ptr, dnvqo.ptr, dnvso.ptr, R_o, C_o) != 0) return 1;
+          for (uint32_t Tc : {1u, 2u, 3u, 8u}) {
+            std::vector<float> xfo(Tc * C_o);
+            for (auto& v : xfo) v = dist(rng);
+            std::vector<BlockQ8_1> xqo(Tc * nb_o);
+            quantize_f32_to_q8_1_ref(xfo.data(), xqo.data(), Tc, C_o);
+            DevBuf<BlockQ8_1> dxqo(xqo);
+            DevBuf<float> dyo(Tc * R_o);
+            std::vector<float> r4ko(Tc * R_o), rnvo(Tc * R_o), go;
+            mmvq_q4_k_q8_1_ref(w4ko.data(), xqo.data(), r4ko.data(), R_o, C_o, Tc);
+            mmvq_nvfp4_q8_1_ref(wnvo.data(), xqo.data(), rnvo.data(), R_o, C_o, Tc);
+            if (launch_mmvq_q4_k_q8_1(dw4ko.ptr, dxqo.ptr, dyo.ptr, R_o, C_o, Tc) != 0) return 1;
+            dyo.to_host(go);
+            const float e4k = rel_l2_diff(go, r4ko);
+            if (!all_finite(go) || !std::isfinite(e4k) || e4k > 1e-4f) return 1;
+            if (launch_mmvq_split_nvfp4_q8_1(dnvqo.ptr, dnvso.ptr, dxqo.ptr, dyo.ptr, R_o, C_o, Tc) != 0) return 1;
+            dyo.to_host(go);
+            const float env = rel_l2_diff(go, rnvo);
+            if (!all_finite(go) || !std::isfinite(env) || env > 1e-4f) return 1;
+            if (Tc == 1u) {
+              const auto* bad_x = reinterpret_cast<const BlockQ8_1*>(
+                  reinterpret_cast<const uint8_t*>(dxqo.ptr) + 1u);
+              if (launch_mmvq_split_nvfp4_q8_1(dnvqo.ptr, dnvso.ptr, bad_x, dyo.ptr, R_o, C_o, 1u) == 0) return 1;
+            }
+          }
+        }
+
+        // FlashAttn2 D=128 & D=256: small-CTA, true kv_begin>=kv_end skip, and dynamic high-CTA parity!
+        {
+          // Small-CTA D=256 (<16,32,4>): odd seq_len=19, past=13, SWA=16, gated
+          const uint32_t S1 = 19u, P1 = 13u, KV1 = S1 + P1, Hq1 = 8u, Hkv1 = 2u, D256 = 256u;
+          std::vector<uint16_t> q1(S1 * Hq1 * D256), k1(KV1 * Hkv1 * D256), v1(KV1 * Hkv1 * D256), g1(S1 * Hq1 * D256);
+          for (auto& x : q1) x = f32_to_fp16(dist(rng) * 0.4f);
+          for (auto& x : k1) x = f32_to_fp16(dist(rng) * 0.4f);
+          for (auto& x : v1) x = f32_to_fp16(dist(rng) * 0.4f);
+          for (auto& x : g1) x = f32_to_fp16(dist(rng));
+          std::vector<float> r1(S1 * Hq1 * D256), o1;
+          flash_attn_gqa_f16_ref(q1.data(), k1.data(), v1.data(), g1.data(), r1.data(), S1, KV1, P1, Hq1, Hkv1, D256, 16u);
+          DevBuf<uint16_t> dq1(q1), dk1(k1), dv1(v1), dg1(g1);
+          DevBuf<float> do1(S1 * Hq1 * D256);
+          if (launch_flash_attn_gqa_f16_tc(dq1.ptr, dk1.ptr, dv1.ptr, dg1.ptr, do1.ptr,
+                                           S1, KV1, P1, Hq1, Hkv1, D256, 16u) != 0) return 1;
+          do1.to_host(o1);
+          const float e_fa1 = max_abs_diff(o1, r1);
+          if (!all_finite(o1) || !std::isfinite(e_fa1) || e_fa1 > 2e-3f) return 1;
+
+          // True kv_begin >= kv_end zero-iteration skip (past=40, kv_len=4, swa=4 -> kv_begin=32 >= kv_end=4) for D=128 & D=256!
+          for (uint32_t Dm_skip : {128u, 256u}) {
+            std::vector<uint16_t> qm2(2u * 2u * Dm_skip, f32_to_fp16(0.5f)), km2(4u * 2u * Dm_skip, f32_to_fp16(0.5f));
+            DevBuf<uint16_t> dqm2(qm2), dkm2(km2);
+            DevBuf<float> dom2(2u * 2u * Dm_skip);
+            if (launch_flash_attn_gqa_f16_tc(dqm2.ptr, dkm2.ptr, dkm2.ptr, nullptr, dom2.ptr,
+                                             2u, 4u, 40u, 2u, 2u, Dm_skip, 4u) != 0) return 1;
+            std::vector<float> om2; dom2.to_host(om2);
+            for (float v : om2) if (v != 0.0f || !std::isfinite(v)) return 1;
+          }
+
+          // Dynamic high-CTA D=128 (<128,64,32>): Hq >= sm_cnt, odd seq_len=67, SWA=24, gated
+          const uint32_t sm_u = static_cast<uint32_t>(prop.multiProcessorCount);
+          const uint32_t Hq_d128 = ((sm_u + 3u) / 4u) * 4u;  // mult of 4, >= sm_u -> 2*Hq >= 2*sm_u!
+          const uint32_t Hkv_d128 = Hq_d128 / 4u;
+          const uint32_t S_d128 = 67u, P_d128 = 5u, KV_d128 = S_d128 + P_d128, D128_hi = 128u;
+          std::vector<uint16_t> q128(S_d128 * Hq_d128 * D128_hi), k128(KV_d128 * Hkv_d128 * D128_hi),
+              v128(KV_d128 * Hkv_d128 * D128_hi), g128(S_d128 * Hq_d128 * D128_hi);
+          for (auto& x : q128) x = f32_to_fp16(dist(rng) * 0.35f);
+          for (auto& x : k128) x = f32_to_fp16(dist(rng) * 0.35f);
+          for (auto& x : v128) x = f32_to_fp16(dist(rng) * 0.35f);
+          for (auto& x : g128) x = f32_to_fp16(dist(rng));
+          std::vector<float> r128(S_d128 * Hq_d128 * D128_hi), o128;
+          flash_attn_gqa_f16_ref(q128.data(), k128.data(), v128.data(), g128.data(), r128.data(),
+                                 S_d128, KV_d128, P_d128, Hq_d128, Hkv_d128, D128_hi, 24u);
+          DevBuf<uint16_t> dq128(q128), dk128(k128), dv128(v128), dg128(g128);
+          DevBuf<float> do128_hi(S_d128 * Hq_d128 * D128_hi);
+          if (launch_flash_attn_gqa_f16_tc(dq128.ptr, dk128.ptr, dv128.ptr, dg128.ptr, do128_hi.ptr,
+                                           S_d128, KV_d128, P_d128, Hq_d128, Hkv_d128, D128_hi, 24u) != 0) return 1;
+          do128_hi.to_host(o128);
+          const float e_fa128_hi = max_abs_diff(o128, r128);
+          if (!all_finite(o128) || !std::isfinite(e_fa128_hi) || e_fa128_hi > 2e-3f) return 1;
+
+          // Dynamic high-CTA D=256 (<32,16,2>): Hq2 >= sm_u (2 tiles -> >= 2*sm_u CTAs on ANY GPU!), odd seq_len=35, SWA=20, gated
+          const uint32_t S2 = 35u, P2 = 5u, KV2 = S2 + P2;
+          const uint32_t Hq2 = ((sm_u * 2u + 3u) / 4u) * 4u, Hkv2 = Hq2 / 4u;
+          std::vector<uint16_t> q2(S2 * Hq2 * D256), k2(KV2 * Hkv2 * D256), v2(KV2 * Hkv2 * D256), g2(S2 * Hq2 * D256);
+          for (auto& x : q2) x = f32_to_fp16(dist(rng) * 0.35f);
+          for (auto& x : k2) x = f32_to_fp16(dist(rng) * 0.35f);
+          for (auto& x : v2) x = f32_to_fp16(dist(rng) * 0.35f);
+          for (auto& x : g2) x = f32_to_fp16(dist(rng));
+          std::vector<float> r2(S2 * Hq2 * D256), o2;
+          flash_attn_gqa_f16_ref(q2.data(), k2.data(), v2.data(), g2.data(), r2.data(), S2, KV2, P2, Hq2, Hkv2, D256, 20u);
+          DevBuf<uint16_t> dq2(q2), dk2(k2), dv2(v2), dg2(g2);
+          DevBuf<float> do2(S2 * Hq2 * D256);
+          if (launch_flash_attn_gqa_f16_tc(dq2.ptr, dk2.ptr, dv2.ptr, dg2.ptr, do2.ptr,
+                                           S2, KV2, P2, Hq2, Hkv2, D256, 20u) != 0) return 1;
+          do2.to_host(o2);
+          const float e_fa2 = max_abs_diff(o2, r2);
+          if (!all_finite(o2) || !std::isfinite(e_fa2) || e_fa2 > 2e-3f) return 1;
+        }
+        std::cout << "  [Edge: Track 6 82-SM Parity (n)] q8_cpasync/unaligned + imma_mod8 + q4k/nvfp4_t2 + fa128/256_all -> PASS\n";
+      }
     }
   }
 

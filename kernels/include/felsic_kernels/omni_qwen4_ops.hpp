@@ -117,11 +117,45 @@ int launch_ple_mix_f32(float* d_H,
                        void* stream = nullptr) noexcept;
 
 // GPU greedy argmax over FP32 logits[n]. Writes winning index to *d_out_idx.
+// When caller-owned d_work_vals / d_work_idxs (work_cap >= 128) are provided, uses a fast
+// 2-stage 128-block -> 1-block reduction; otherwise falls back to a race-free 1-block kernel.
 int launch_argmax_f32(const float* d_logits, uint32_t n, int32_t* d_out_idx,
-                      void* stream = nullptr) noexcept;
+                      void* stream = nullptr,
+                      float* d_work_vals = nullptr,
+                      int32_t* d_work_idxs = nullptr,
+                      uint32_t work_cap = 0) noexcept;
 
 // Applies sigmoid in-place: x[i] = 1 / (1 + exp(-x[i])).
 int launch_sigmoid_scalar_f32(float* d_x, void* stream = nullptr) noexcept;
+
+// Batched M-token Hyper-Connections helpers (eliminates (M-1)*5*2*48 serial CUDA Graph nodes!).
+int launch_hc_norm_streams_batch_f32(const float* d_H, const float* d_w, float* d_N,
+                                     uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                                     float eps = 1e-6f, void* stream = nullptr) noexcept;
+int launch_hc_low_and_inject_batch_f32(const float* d_down_out, float* d_low, float* d_inject,
+                                       uint32_t m_tokens, uint32_t rank, uint32_t streams,
+                                       void* stream = nullptr) noexcept;
+int launch_hc_mix_batch_f32(const float* d_up_out, const float* d_N, float* d_x,
+                            uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                            void* stream = nullptr) noexcept;
+int launch_hc_inject_add_batch_f32(float* d_H, const float* d_inject,
+                                   const float* d_y, const float* d_y2, const float* d_y2_gate,
+                                   uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                                   void* stream = nullptr) noexcept;
+int launch_hc_inject_add_and_norm_batch_f32(float* d_H, const float* d_inject,
+                                            const float* d_y, const float* d_norm_w, float* d_N,
+                                            uint32_t m_tokens, uint32_t streams, uint32_t dim,
+                                            float eps = 1e-6f, void* stream = nullptr) noexcept;
+// Batched F32 router [num_experts, hidden] + shexp_gate_inp [1, hidden] + sigmoid in ONE launch!
+int launch_qwen4_router_shexp_gate_batch_f32(const float* d_router_f32,
+                                             const float* d_shexp_gate_inp_f32,
+                                             const float* d_x,
+                                             float* d_router_logits,
+                                             float* d_shexp_gate_out,
+                                             uint32_t m_tokens,
+                                             uint32_t num_experts,
+                                             uint32_t hidden,
+                                             void* stream = nullptr) noexcept;
 
 #endif
 

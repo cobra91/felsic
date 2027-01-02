@@ -48,6 +48,10 @@ int launch_qwen4_grouped_moe_down_sum_f32(uint32_t down_type,
 // Indirect-pointer variants for mono-GPU zero-copy MoE (reads per-expert device pointers from
 // d_gate_ptrs[k] / d_up_ptrs[k] / d_down_ptrs[k] produced by mono_moe_route_split_kernel).
 // 100% CUDA-Graph capturable, zero host sync, supports Q8_0 / Q4_K / IQ3_S / IQ4_XS.
+// Optional miss_mask/up_miss_mask/filter_mode enables true hits // misses overlap across streams:
+//   filter_mode == 0: process all experts (default)
+//   filter_mode == 1: process hits only   (miss_mask[k] == nullptr && up_miss_mask[k] == nullptr)
+//   filter_mode == 2: process misses only (miss_mask[k] != nullptr || up_miss_mask[k] != nullptr)
 int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
                                                          const uint8_t* const* d_gate_ptrs,
                                                          uint32_t up_type,
@@ -57,7 +61,10 @@ int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(uint32_t gate_type,
                                                          float* d_act,
                                                          uint32_t hidden,
                                                          uint32_t inter,
-                                                         void* stream = nullptr) noexcept;
+                                                         void* stream = nullptr,
+                                                         const uint8_t* const* d_miss_mask = nullptr,
+                                                         const uint8_t* const* d_up_miss_mask = nullptr,
+                                                         int32_t filter_mode = 0) noexcept;
 
 int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
                                                    const uint8_t* const* d_down_ptrs,
@@ -68,6 +75,31 @@ int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
                                                    uint32_t hidden,
                                                    uint32_t inter,
                                                    void* stream = nullptr) noexcept;
+
+// Batched M-token indirect MoE kernels (ONE launch for all M tokens x top_k experts!).
+// Used by DFlash2 speculative verify to saturate all SMs and eliminate (M-1)*2*48 kernel launches.
+int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_batch_f32(uint32_t gate_type,
+                                                               const uint8_t* const* d_gate_ptrs,
+                                                               uint32_t up_type,
+                                                               const uint8_t* const* d_up_ptrs,
+                                                               uint32_t m_tokens,
+                                                               uint32_t top_k,
+                                                               const float* d_x,
+                                                               float* d_act,
+                                                               uint32_t hidden,
+                                                               uint32_t inter,
+                                                               void* stream = nullptr) noexcept;
+
+int launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(uint32_t down_type,
+                                                         const uint8_t* const* d_down_ptrs,
+                                                         const float* d_topk_w,
+                                                         uint32_t m_tokens,
+                                                         uint32_t top_k,
+                                                         const float* d_act,
+                                                         float* d_out,
+                                                         uint32_t hidden,
+                                                         uint32_t inter,
+                                                         void* stream = nullptr) noexcept;
 
 // Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
@@ -130,6 +162,40 @@ int launch_hc_inject_add_and_norm_f32(float* d_H,
                                       uint32_t dim,
                                       float eps = 1e-6f,
                                       void* stream = nullptr) noexcept;
+
+// Fused HC down projection (Q8_0, Q8_1 __dp4a) + SiLU low / 2*sigmoid inject epilogue.
+int launch_qwen4_hc_down_low_inject_q8_f32(const uint8_t* d_w_q8,
+                                           const float* d_N,
+                                           float* d_low,
+                                           float* d_inject,
+                                           uint32_t rank,
+                                           uint32_t streams,
+                                           uint32_t cols,
+                                           void* stream = nullptr) noexcept;
+
+// Fused HC up projection (Q8_0, Q8_1 __dp4a) + 4-stream sigmoid mix epilogue (eliminates up_out round-trip).
+int launch_qwen4_hc_up_mix_q8_f32(const uint8_t* d_w_q8,
+                                  const float* d_low,
+                                  const float* d_N,
+                                  float* d_x,
+                                  uint32_t streams,
+                                  uint32_t dim,
+                                  uint32_t rank,
+                                  void* stream = nullptr) noexcept;
+
+// Fused Q8_0 multi-projection GEMV sharing x[cols] quantized once in SMEM (bit-exact with separate launches).
+// Pair: e.g. GDN attn_qkv_gate [12288,2048] + ssm_beta_alpha [64,2048].
+int launch_q8_0_gemv_pair_f32(const uint8_t* d_w0, uint32_t rows0, float* d_y0,
+                              const uint8_t* d_w1, uint32_t rows1, float* d_y1,
+                              const float* d_x, uint32_t cols,
+                              void* stream = nullptr) noexcept;
+
+// Triple: e.g. Full-Attn Q [8192,2048] + K [512,2048] + V [512,2048].
+int launch_q8_0_gemv_triple_f32(const uint8_t* d_w0, uint32_t rows0, float* d_y0,
+                                const uint8_t* d_w1, uint32_t rows1, float* d_y1,
+                                const uint8_t* d_w2, uint32_t rows2, float* d_y2,
+                                const float* d_x, uint32_t cols,
+                                void* stream = nullptr) noexcept;
 
 #endif
 

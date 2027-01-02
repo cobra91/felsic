@@ -101,9 +101,10 @@ void test_device_manager_and_scheduler() {
     felsic::Scheduler sched(dm);
     const auto img_cross = sched.submit({0, felsic::JobKind::Image, "klein-9b", "{}"});
     EXPECT(img_cross.status == felsic::JobStatus::Queued);
-    if (dm.devices().size() >= 2) {
-      const auto& d0 = dm.devices()[0];
-      const auto& d1 = dm.devices()[1];
+    const auto devs = dm.devices();
+    if (devs.size() >= 2) {
+      const auto& d0 = devs[0];
+      const auto& d1 = devs[1];
       const bool d0_idle_room =
           d0.leased_vram_bytes == 0 && d0.total_vram_bytes > 0 &&
           d0.free_vram_bytes >= (d0.total_vram_bytes * 75ULL) / 100ULL &&

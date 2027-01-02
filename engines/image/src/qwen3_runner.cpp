@@ -281,6 +281,17 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
     ~PoolGuard() { fn(); }
   } pool_guard{free_all};
 
+  uint8_t* h_pin = nullptr;
+  size_t h_pin_cap = 0;
+  struct PinGuard {
+    uint8_t*& p;
+    ~PinGuard() {
+#ifdef FELSIC_KERNELS_CUDA
+      if (p) { cudaFreeHost(p); p = nullptr; }
+#endif
+    }
+  } pin_guard{h_pin};
+
   auto load_w = [&](const std::string& name, uint32_t out_rows, uint32_t in_cols, RawWeight& rw) -> bool {
     const auto it = loader_.tensors().find(name);
     if (it == loader_.tensors().end()) { error = "missing_tensor:" + name; return false; }
@@ -292,7 +303,6 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
     if (rw.ggml_type == 12u) expected_bytes = nb * sizeof(kernels::BlockQ4K);
     else if (rw.ggml_type == 14u) expected_bytes = nb * sizeof(kernels::BlockQ6K);
     else { error = "unsupported_qwen3_linear_type:" + name; return false; }
-    if (!read_from_open(name, expected_bytes, rw.bytes)) return false;
 #ifdef FELSIC_KERNELS_CUDA
     if (cuda_ok) {
       const size_t need = static_cast<size_t>(expected_bytes);
@@ -301,11 +311,37 @@ bool Qwen3Runner::encode_conditioning_f32(const std::vector<int32_t>& token_ids,
         if (cudaMalloc(&rw.d_ptr, need) != cudaSuccess) {
           (void)cudaGetLastError();
           rw.d_ptr = nullptr;
-          return true; // CPU fallback
+        } else {
+          rw.d_cap = need;
         }
-        rw.d_cap = need;
       }
-      if (cudaMemcpy(rw.d_ptr, rw.bytes.data(), need, cudaMemcpyHostToDevice) != cudaSuccess) {
+      if (rw.d_ptr) {
+        if (need > h_pin_cap) {
+          if (h_pin) { cudaFreeHost(h_pin); h_pin = nullptr; h_pin_cap = 0; }
+          if (cudaHostAlloc(&h_pin, need, cudaHostAllocPortable) == cudaSuccess) {
+            h_pin_cap = need;
+          } else {
+            (void)cudaGetLastError();
+          }
+        }
+        if (h_pin && h_pin_cap >= need) {
+          gf.clear();
+          gf.seekg(static_cast<std::streamoff>(it->second.abs_offset), std::ios::beg);
+          gf.read(reinterpret_cast<char*>(h_pin), static_cast<std::streamsize>(expected_bytes));
+          if (static_cast<uint64_t>(gf.gcount()) != expected_bytes) { error = "short_read:" + name; return false; }
+          if (cudaMemcpy(rw.d_ptr, h_pin, need, cudaMemcpyHostToDevice) != cudaSuccess) {
+            (void)cudaGetLastError();
+            free_dev(rw);
+          }
+          return true;
+        }
+      }
+    }
+#endif
+    if (!read_from_open(name, expected_bytes, rw.bytes)) return false;
+#ifdef FELSIC_KERNELS_CUDA
+    if (cuda_ok && rw.d_ptr) {
+      if (cudaMemcpy(rw.d_ptr, rw.bytes.data(), static_cast<size_t>(expected_bytes), cudaMemcpyHostToDevice) != cudaSuccess) {
         (void)cudaGetLastError();
         free_dev(rw);
       }

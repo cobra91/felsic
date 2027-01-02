@@ -30,6 +30,8 @@ if(FELSIC_ENABLE_CUDA)
     src/omni_qwen4_ops.cu
     src/omni_qwen4_moe.cu
     src/omni_mono_moe.cu
+    src/omni_sparse_indexer.cu
+    src/omni_dflash2.cu
     src/h3_ops.cu
   )
 endif()
