@@ -251,35 +251,8 @@ int main(int argc, char** argv) {
     felsic::omni::Agnes31Runner agnes;
     http_cfg.agnes_dflash2_drafts = agnes_dflash2_path.empty() ? 0u : agnes_drafts;
     http_cfg.agnes_max_seq_len = agnes_ctx;
-    if (agnes_model_path.empty()) {
-      std::error_code aec;
-      const std::filesystem::path agnes_dir = std::filesystem::path(media_cfg.models_dir) / "agnes-3.1-flash";
-      const std::filesystem::path marker = agnes_dir / "imported.json";
-      if (std::filesystem::is_regular_file(marker, aec) && !aec) {
-        std::ifstream mf(marker);
-        if (mf.is_open()) {
-          std::string raw((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
-          const std::string p = felsic::json::get_string(raw, "path", "");
-          if (!p.empty() && std::filesystem::is_regular_file(p, aec) && !aec) {
-            agnes_model_path = p;
-          }
-        }
-      }
-      if (agnes_model_path.empty() && std::filesystem::is_directory(agnes_dir, aec) && !aec) {
-        std::vector<std::string> ggufs;
-        for (const auto& de : std::filesystem::recursive_directory_iterator(
-                 agnes_dir, std::filesystem::directory_options::skip_permission_denied, aec)) {
-          if (aec) break;
-          std::error_code fec;
-          if (!de.is_regular_file(fec) || fec) continue;
-          std::string ext = de.path().extension().string();
-          for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-          if (ext == ".gguf") ggufs.push_back(de.path().string());
-        }
-        std::sort(ggufs.begin(), ggufs.end());
-        if (!ggufs.empty()) agnes_model_path = ggufs.front();
-      }
-    }
+    // Only load Agnes eagerly when explicitly requested via --agnes-model
+    // (never silently preload ~9 GiB of VRAM at daemon startup).
     if (!agnes_model_path.empty()) {
       std::string aerr;
       const double safe_gb = (std::isfinite(agnes_cache_gb) && agnes_cache_gb > 0.0)
