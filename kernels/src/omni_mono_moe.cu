@@ -200,6 +200,83 @@ __global__ void mono_moe_route_dedup_3_kernel(const int32_t* __restrict__ topk_i
   }
 }
 
+__global__ void mono_moe_route_by_eid_3_kernel(const uint32_t* __restrict__ offsets,
+                                               const uint8_t* const* __restrict__ res_g,
+                                               const uint8_t* const* __restrict__ res_u,
+                                               const uint8_t* const* __restrict__ res_d,
+                                               const uint8_t* __restrict__ host_g,
+                                               const uint8_t* __restrict__ host_u,
+                                               const uint8_t* __restrict__ host_d,
+                                               uint8_t* __restrict__ stage_g,
+                                               uint8_t* __restrict__ stage_u,
+                                               uint8_t* __restrict__ stage_d,
+                                               uint64_t bytes_g,
+                                               uint64_t bytes_u,
+                                               uint64_t bytes_d,
+                                               uint32_t num_experts,
+                                               uint32_t stage_slots,
+                                               uint32_t* __restrict__ miss_counter,
+                                               const uint8_t** __restrict__ out_g,
+                                               const uint8_t** __restrict__ out_u,
+                                               const uint8_t** __restrict__ out_d,
+                                               const uint8_t** __restrict__ miss_g,
+                                               const uint8_t** __restrict__ miss_u,
+                                               const uint8_t** __restrict__ miss_d) {
+  const uint32_t e = blockIdx.x * blockDim.x + threadIdx.x;
+  if (e >= num_experts) return;
+
+  if (offsets[e] == offsets[e + 1u]) {
+    out_g[e] = nullptr;
+    out_u[e] = nullptr;
+    out_d[e] = nullptr;
+    return;
+  }
+
+  const uint8_t* rg = res_g[e];
+  const uint8_t* ru = res_u[e];
+  const uint8_t* rd = res_d[e];
+  const uint8_t* hg = host_g + static_cast<uint64_t>(e) * bytes_g;
+  const uint8_t* hu = host_u + static_cast<uint64_t>(e) * bytes_u;
+  const uint8_t* hd = host_d + static_cast<uint64_t>(e) * bytes_d;
+
+  if (rg != nullptr && ru != nullptr && rd != nullptr) {
+    out_g[e] = rg;
+    out_u[e] = ru;
+    out_d[e] = rd;
+    return;
+  }
+
+  const uint32_t slot = atomicAdd(miss_counter, 1u);
+  if (slot < stage_slots) {
+    if (rg != nullptr) {
+      out_g[e] = rg;
+      miss_g[slot] = nullptr;
+    } else {
+      out_g[e] = stage_g + static_cast<uint64_t>(slot) * bytes_g;
+      miss_g[slot] = hg;
+    }
+    if (ru != nullptr) {
+      out_u[e] = ru;
+      miss_u[slot] = nullptr;
+    } else {
+      out_u[e] = stage_u + static_cast<uint64_t>(slot) * bytes_u;
+      miss_u[slot] = hu;
+    }
+    if (rd != nullptr) {
+      out_d[e] = rd;
+      miss_d[slot] = nullptr;
+    } else {
+      out_d[e] = stage_d + static_cast<uint64_t>(slot) * bytes_d;
+      miss_d[slot] = hd;
+    }
+  } else {
+    // Stage full: read missing matrices directly over mapped zero-copy PCIe (zero overflow!).
+    out_g[e] = (rg != nullptr) ? rg : hg;
+    out_u[e] = (ru != nullptr) ? ru : hu;
+    out_d[e] = (rd != nullptr) ? rd : hd;
+  }
+}
+
 } // namespace
 
 bool launch_mono_moe_route_split(const int32_t* d_topk_idx,
@@ -347,6 +424,56 @@ bool launch_mono_moe_route_dedup_3(const int32_t* d_topk_idx,
       d_stage_g, d_stage_u, d_stage_d,
       bytes_g, bytes_u, bytes_d,
       num_experts, total_picks,
+      d_out_ptrs_g, d_out_ptrs_u, d_out_ptrs_d,
+      d_miss_src_g, d_miss_src_u, d_miss_src_d);
+  return (cudaGetLastError() == cudaSuccess);
+}
+
+bool launch_mono_moe_route_by_eid_3(const uint32_t* d_offsets,
+                                    const uint8_t* const* d_res_g,
+                                    const uint8_t* const* d_res_u,
+                                    const uint8_t* const* d_res_d,
+                                    const uint8_t* d_host_g,
+                                    const uint8_t* d_host_u,
+                                    const uint8_t* d_host_d,
+                                    uint8_t* d_stage_g,
+                                    uint8_t* d_stage_u,
+                                    uint8_t* d_stage_d,
+                                    uint64_t bytes_g,
+                                    uint64_t bytes_u,
+                                    uint64_t bytes_d,
+                                    uint32_t num_experts,
+                                    uint32_t stage_slots,
+                                    uint32_t* d_miss_counter,
+                                    const uint8_t** d_out_ptrs_g,
+                                    const uint8_t** d_out_ptrs_u,
+                                    const uint8_t** d_out_ptrs_d,
+                                    const uint8_t** d_miss_src_g,
+                                    const uint8_t** d_miss_src_u,
+                                    const uint8_t** d_miss_src_d,
+                                    void* stream) noexcept {
+  if (!d_offsets || !d_res_g || !d_res_u || !d_res_d ||
+      !d_host_g || !d_host_u || !d_host_d ||
+      !d_stage_g || !d_stage_u || !d_stage_d ||
+      !d_miss_counter ||
+      !d_out_ptrs_g || !d_out_ptrs_u || !d_out_ptrs_d ||
+      !d_miss_src_g || !d_miss_src_u || !d_miss_src_d ||
+      num_experts == 0u || stage_slots == 0u) {
+    return false;
+  }
+  const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+  cudaMemsetAsync(d_miss_counter, 0, sizeof(uint32_t), cs);
+  const size_t miss_bytes = static_cast<size_t>(stage_slots) * sizeof(const uint8_t*);
+  cudaMemsetAsync(d_miss_src_g, 0, miss_bytes, cs);
+  cudaMemsetAsync(d_miss_src_u, 0, miss_bytes, cs);
+  cudaMemsetAsync(d_miss_src_d, 0, miss_bytes, cs);
+  const uint32_t blocks = (num_experts + 255u) / 256u;
+  mono_moe_route_by_eid_3_kernel<<<blocks, 256u, 0, cs>>>(
+      d_offsets, d_res_g, d_res_u, d_res_d,
+      d_host_g, d_host_u, d_host_d,
+      d_stage_g, d_stage_u, d_stage_d,
+      bytes_g, bytes_u, bytes_d,
+      num_experts, stage_slots, d_miss_counter,
       d_out_ptrs_g, d_out_ptrs_u, d_out_ptrs_d,
       d_miss_src_g, d_miss_src_u, d_miss_src_d);
   return (cudaGetLastError() == cudaSuccess);

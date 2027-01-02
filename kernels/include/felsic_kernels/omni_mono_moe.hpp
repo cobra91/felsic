@@ -92,6 +92,37 @@ bool launch_mono_moe_route_dedup_3(const int32_t* d_topk_idx,
                                    const uint8_t** d_miss_src_d,
                                    void* stream = nullptr) noexcept;
 
+// CSR-driven per-expert routing for arbitrary batch sizes (e.g. M=64 IMMA prefill).
+// Reads d_offsets[num_experts+1] built by launch_qwen4_moe_block_list_build.
+// Active experts (d_offsets[e+1] > d_offsets[e]):
+//   - cache hit  -> d_out_ptrs[e] = d_res[e]
+//   - cache miss -> if slot < stage_slots: stage slot + enqueue d_miss_src[slot] = d_host[e]
+//                   else: direct mapped zero-copy pointer d_host[e] (zero overflow!)
+// Inactive experts: d_out_ptrs[e] = nullptr.
+bool launch_mono_moe_route_by_eid_3(const uint32_t* d_offsets,
+                                    const uint8_t* const* d_res_g,
+                                    const uint8_t* const* d_res_u,
+                                    const uint8_t* const* d_res_d,
+                                    const uint8_t* d_host_g,
+                                    const uint8_t* d_host_u,
+                                    const uint8_t* d_host_d,
+                                    uint8_t* d_stage_g,
+                                    uint8_t* d_stage_u,
+                                    uint8_t* d_stage_d,
+                                    uint64_t bytes_g,
+                                    uint64_t bytes_u,
+                                    uint64_t bytes_d,
+                                    uint32_t num_experts,
+                                    uint32_t stage_slots,
+                                    uint32_t* d_miss_counter,
+                                    const uint8_t** d_out_ptrs_g,
+                                    const uint8_t** d_out_ptrs_u,
+                                    const uint8_t** d_out_ptrs_d,
+                                    const uint8_t** d_miss_src_g,
+                                    const uint8_t** d_miss_src_u,
+                                    const uint8_t** d_miss_src_d,
+                                    void* stream = nullptr) noexcept;
+
 #endif // FELSIC_KERNELS_CUDA
 
 } // namespace felsic::kernels

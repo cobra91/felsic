@@ -117,6 +117,35 @@ int launch_qwen4_moe_block_list_build(const int32_t* d_topk_idx,
                                       float* d_weights,
                                       void* stream = nullptr) noexcept;
 
+// CSR-grouped indirect MoE for arbitrary batch sizes (e.g. M=64 IMMA prefill).
+// Reads each active expert's weight matrix ONCE per chunk of up to 8 tokens sharing that expert.
+// d_gate_ptrs_e / d_up_ptrs_e / d_down_ptrs_e are indexed by expert ID [0..num_experts-1] (nullptr = inactive).
+int launch_qwen4_grouped_moe_gate_up_swiglu_csr_f32(uint32_t gate_type,
+                                                    const uint8_t* const* d_gate_ptrs_e,
+                                                    uint32_t up_type,
+                                                    const uint8_t* const* d_up_ptrs_e,
+                                                    const uint32_t* d_offsets,
+                                                    const uint32_t* d_tokens,
+                                                    uint32_t num_experts,
+                                                    const float* d_x,
+                                                    float* d_act_csr,
+                                                    uint32_t hidden,
+                                                    uint32_t inter,
+                                                    void* stream = nullptr) noexcept;
+
+int launch_qwen4_grouped_moe_down_sum_csr_f32(uint32_t down_type,
+                                              const uint8_t* const* d_down_ptrs_e,
+                                              const uint32_t* d_offsets,
+                                              const uint32_t* d_tokens,
+                                              const float* d_weights,
+                                              uint32_t num_experts,
+                                              uint32_t m_tokens,
+                                              const float* d_act_csr,
+                                              float* d_out,
+                                              uint32_t hidden,
+                                              uint32_t inter,
+                                              void* stream = nullptr) noexcept;
+
 // Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               const float* d_x,

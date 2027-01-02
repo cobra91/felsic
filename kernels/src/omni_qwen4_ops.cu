@@ -1285,6 +1285,16 @@ __global__ void gdn_qwen4_recurrence_chunk_kernel(const float* __restrict__ qkv_
   const float dt_val = ssm_dt[vh];
   const float nw = ssm_norm[tid];
   float* st_vh = state + static_cast<size_t>(vh) * kDim * kDim;
+  float4* s_row4 = reinterpret_cast<float4*>(st_vh + static_cast<size_t>(tid) * kDim);
+  const float4* k4 = reinterpret_cast<const float4*>(s_k);
+  const float4* q4 = reinterpret_cast<const float4*>(s_q);
+
+  // Keep the entire 128-element state row in registers across all m_tokens (bit-exact FMA order!).
+  float4 sr[kDim >> 2];
+#pragma unroll
+  for (uint32_t j = 0u; j < (kDim >> 2); ++j) {
+    sr[j] = s_row4[j];
+  }
 
   for (uint32_t t = 0u; t < m_tokens; ++t) {
     const float* qkv = qkv_m + static_cast<size_t>(t) * 8192u;
@@ -1303,33 +1313,30 @@ __global__ void gdn_qwen4_recurrence_chunk_kernel(const float* __restrict__ qkv_
     const float g = expf(a_val * softplus_f(alpha_in));
 
     // Match gdn_qwen4_recurrence_kernel float4 reduction order bit-for-bit.
-    float4* s_row4 = reinterpret_cast<float4*>(st_vh + static_cast<size_t>(tid) * kDim);
-    const float4* k4 = reinterpret_cast<const float4*>(s_k);
-    const float4* q4 = reinterpret_cast<const float4*>(s_q);
     float sk = 0.0f;
-#pragma unroll 4
+#pragma unroll
     for (uint32_t j = 0u; j < (kDim >> 2); ++j) {
-      float4 sv = s_row4[j];
+      float4 sv = sr[j];
       sv.x *= g;
       sv.y *= g;
       sv.z *= g;
       sv.w *= g;
-      s_row4[j] = sv;
+      sr[j] = sv;
       const float4 kv = k4[j];
       sk = fmaf(sv.x, kv.x, fmaf(sv.y, kv.y, fmaf(sv.z, kv.z, fmaf(sv.w, kv.w, sk))));
     }
     const float delta = beta * (s_v[tid] - sk);
     float o = 0.0f;
-#pragma unroll 4
+#pragma unroll
     for (uint32_t j = 0u; j < (kDim >> 2); ++j) {
-      float4 sv = s_row4[j];
+      float4 sv = sr[j];
       const float4 kv = k4[j];
       const float4 qv = q4[j];
       sv.x = fmaf(delta, kv.x, sv.x);
       sv.y = fmaf(delta, kv.y, sv.y);
       sv.z = fmaf(delta, kv.z, sv.z);
       sv.w = fmaf(delta, kv.w, sv.w);
-      s_row4[j] = sv;
+      sr[j] = sv;
       o = fmaf(sv.x, qv.x, fmaf(sv.y, qv.y, fmaf(sv.z, qv.z, fmaf(sv.w, qv.w, o))));
     }
     s_o[tid] = o;
@@ -1339,6 +1346,11 @@ __global__ void gdn_qwen4_recurrence_chunk_kernel(const float* __restrict__ qkv_
     const float z = qkv_gate_m[static_cast<size_t>(t) * 12288u + 8192u + vh * kDim + tid];
     out_m[static_cast<size_t>(t) * 4096u + vh * kDim + tid] = (s_o[tid] * o_inv * nw) * sigmoid_f(z);
     __syncthreads();
+  }
+
+#pragma unroll
+  for (uint32_t j = 0u; j < (kDim >> 2); ++j) {
+    s_row4[j] = sr[j];
   }
 }
 
