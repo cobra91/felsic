@@ -366,6 +366,7 @@ struct Agnes31Runner::Impl {
   float* d_v_ffn_gate = nullptr;     // [M * 512]
   float* d_v_ffn_up = nullptr;       // [M * 512]
   float* d_v_ffn_act = nullptr;      // [M * 512]
+  float* d_v_ffn_act_all = nullptr;  // [M * 8 * 512]
   float* d_v_moe_sum = nullptr;      // [M * 2048]
   float* d_v_shexp_gate = nullptr;   // [M]
   float* d_v_router_logits = nullptr;// [M * 256]
@@ -411,6 +412,7 @@ struct Agnes31Runner::Impl {
         alloc_scratch(&d_v_ffn_gate, M * 512u, dummy, error) &&
         alloc_scratch(&d_v_ffn_up, M * 512u, dummy, error) &&
         alloc_scratch(&d_v_ffn_act, M * 512u, dummy, error) &&
+        alloc_scratch(&d_v_ffn_act_all, M * 8u * 512u, dummy, error) &&
         alloc_scratch(&d_v_moe_sum, M * 2048u, dummy, error) &&
         alloc_scratch(&d_v_shexp_gate, M, dummy, error) &&
         alloc_scratch(&d_v_router_logits, M * 256u, dummy, error) &&
@@ -657,14 +659,14 @@ struct Agnes31Runner::Impl {
           d_v_mono_stage[0], d_v_mono_stage[1], d_v_mono_stage[2],
           ly.gate_exps.expert_bytes, ly.up_exps.expert_bytes, ly.down_exps.expert_bytes,
           m * 8u, st);
+      launch_qwen4_grouped_moe_gate_up_swiglu_indirect_batch_f32(
+          ly.gate_exps.type, d_v_moe_ptrs[0],
+          ly.up_exps.type, d_v_moe_ptrs[1],
+          m, 8u, d_v_x, d_v_ffn_act_all, 2048u, 512u, st);
+      launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(
+          ly.down_exps.type, d_v_moe_ptrs[2],
+          d_v_topk_w, m, 8u, d_v_ffn_act_all, d_v_moe_sum, 2048u, 512u, st);
       for (uint32_t t = 0; t < m; ++t) {
-        launch_qwen4_grouped_moe_gate_up_swiglu_indirect_f32(
-            ly.gate_exps.type, d_v_moe_ptrs[0] + t * 8u,
-            ly.up_exps.type, d_v_moe_ptrs[1] + t * 8u,
-            8u, d_v_x + t * 2048u, S.d_ffn_act_all, 2048u, 512u, st);
-        launch_qwen4_grouped_moe_down_sum_indirect_f32(
-            ly.down_exps.type, d_v_moe_ptrs[2] + t * 8u,
-            d_v_topk_w + t * 8u, 8u, S.d_ffn_act_all, d_v_moe_sum + t * 2048u, 2048u, 512u, st);
         launch_hc_inject_add_f32(d_v_H + t * 8192u, d_v_inject + t * 4u,
                                  d_v_moe_sum + t * 2048u, d_v_y + t * 2048u, d_v_shexp_gate + t,
                                  4u, 2048u, st);
@@ -2418,7 +2420,7 @@ void Agnes31Runner::unload() noexcept {
     vf(impl_->d_v_inject); vf(impl_->d_v_up_out); vf(impl_->d_v_x); vf(impl_->d_v_y);
     vf(impl_->d_v_qkv_gate); vf(impl_->d_v_beta_alpha); vf(impl_->d_v_attn_out);
     vf(impl_->d_v_q_gate); vf(impl_->d_v_kv); vf(impl_->d_v_ffn_gate); vf(impl_->d_v_ffn_up);
-    vf(impl_->d_v_ffn_act); vf(impl_->d_v_moe_sum); vf(impl_->d_v_shexp_gate);
+    vf(impl_->d_v_ffn_act); vf(impl_->d_v_ffn_act_all); vf(impl_->d_v_moe_sum); vf(impl_->d_v_shexp_gate);
     vf(impl_->d_v_logits); vf(impl_->d_v_taps); vf(impl_->d_v_q8);
     vf(impl_->d_v_router_logits); vf(impl_->d_v_topk_idx); vf(impl_->d_v_topk_log); vf(impl_->d_v_topk_w);
     for (int k = 0; k < 3; ++k) {

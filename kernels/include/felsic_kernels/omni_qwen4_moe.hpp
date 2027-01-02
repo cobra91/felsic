@@ -76,6 +76,31 @@ int launch_qwen4_grouped_moe_down_sum_indirect_f32(uint32_t down_type,
                                                    uint32_t inter,
                                                    void* stream = nullptr) noexcept;
 
+// Batched M-token indirect MoE kernels (ONE launch for all M tokens x top_k experts!).
+// Used by DFlash2 speculative verify to saturate all SMs and eliminate (M-1)*2*48 kernel launches.
+int launch_qwen4_grouped_moe_gate_up_swiglu_indirect_batch_f32(uint32_t gate_type,
+                                                               const uint8_t* const* d_gate_ptrs,
+                                                               uint32_t up_type,
+                                                               const uint8_t* const* d_up_ptrs,
+                                                               uint32_t m_tokens,
+                                                               uint32_t top_k,
+                                                               const float* d_x,
+                                                               float* d_act,
+                                                               uint32_t hidden,
+                                                               uint32_t inter,
+                                                               void* stream = nullptr) noexcept;
+
+int launch_qwen4_grouped_moe_down_sum_indirect_batch_f32(uint32_t down_type,
+                                                         const uint8_t* const* d_down_ptrs,
+                                                         const float* d_topk_w,
+                                                         uint32_t m_tokens,
+                                                         uint32_t top_k,
+                                                         const float* d_act,
+                                                         float* d_out,
+                                                         uint32_t hidden,
+                                                         uint32_t inter,
+                                                         void* stream = nullptr) noexcept;
+
 // Fast SMEM-cached multi-row Q8_0 GEMV using Strata-inspired __byte_perm IEEE-754 decoding.
 int launch_q8_0_gemv_fast_f32(const uint8_t* d_w,
                               const float* d_x,
