@@ -8,6 +8,7 @@
 #include "felsic/json_utils.hpp"
 #include "felsic/media_engine.hpp"
 #include "felsic/omni/agnes31_runner.hpp"
+#include "felsic/omni/mmproj_vision.hpp"
 #include "felsic/scheduler.hpp"
 #include "felsic/strata_bridge.hpp"
 #include "felsic_kernels/version.hpp"
@@ -66,6 +67,7 @@ void print_help() {
       << "  --agnes-drafts <k>     DFlash2 draft tokens per step (0..7, default: 5; 0 disables speculative decode)\n"
       << "  --agnes-ctx <n>        Max context length for native Agnes KV cache (default: 4096)\n"
       << "  --agnes-kv-type <t>    Dynamic KV cache format: fp32|fp16|q8_0|q5_0|q4_0 (default: q8_0)\n"
+      << "  --agnes-mmproj <path>  Optional Agnes mmproj GGUF vision encoder (qwen3vl_merger)\n"
       << "  --agnes-cache-gb <G>   VRAM LRU cache size in GiB for Agnes routed experts (default: 6.0)\n"
       << "  --agnes-device <idx>   CUDA device index for native Agnes runner (default: 0)\n"
       << "  --agnes-device2 <idx>  Optional 2nd GPU for Dual-GPU Split (100% resident, zero PCIe misses)\n"
@@ -94,6 +96,7 @@ int main(int argc, char** argv) {
   std::vector<std::pair<std::string, std::string>> cli_endpoints;
   std::string agnes_model_path;
   std::string agnes_dflash2_path;
+  std::string agnes_mmproj_path;
   uint32_t agnes_drafts = 5;
   uint32_t agnes_ctx = 4096;
   felsic::omni::Agnes31KvType agnes_kv_type = felsic::omni::Agnes31KvType::Q8_0;
@@ -143,6 +146,8 @@ int main(int argc, char** argv) {
       agnes_model_path = argv[++i];
     } else if (arg == "--agnes-dflash2" && i + 1 < argc) {
       agnes_dflash2_path = argv[++i];
+    } else if (arg == "--agnes-mmproj" && i + 1 < argc) {
+      agnes_mmproj_path = argv[++i];
     } else if (arg == "--agnes-drafts" && i + 1 < argc) {
       const int v = std::atoi(argv[++i]);
       agnes_drafts = static_cast<uint32_t>(std::clamp(v, 0, 7));
@@ -294,6 +299,20 @@ int main(int argc, char** argv) {
                   << ", kv=" << felsic::omni::agnes31_kv_type_name(agnes_kv_type) << ")\n";
       } else {
         std::cerr << "Warning: failed to load native Agnes model: " << aerr << "\n";
+      }
+    }
+    felsic::omni::MmprojVisionEncoder agnes_vision;
+    if (!agnes_mmproj_path.empty()) {
+      std::string verr;
+      if (agnes_vision.load(agnes_mmproj_path, verr)) {
+        const auto& vc = agnes_vision.config();
+        std::cout << "Agnes Vision      : ready (" << vc.projector_type
+                  << ", " << vc.num_layers << "L, embed=" << vc.embed_dim
+                  << ", proj=" << vc.projection_dim
+                  << ", tensors=" << agnes_vision.tensor_count()
+                  << ", size=" << (agnes_vision.file_size_bytes() / (1024.0 * 1024.0)) << " MiB)\n";
+      } else {
+        std::cerr << "Warning: failed to load Agnes mmproj: " << verr << "\n";
       }
     }
     // Only auto-attach Strata if caller did not configure native Felsic-only Agnes chat.

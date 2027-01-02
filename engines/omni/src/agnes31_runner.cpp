@@ -392,7 +392,13 @@ struct Agnes31Runner::Impl {
   float* d_ple_H_bak = nullptr;      // [M * 8192]
   float* d_ple_k_bak = nullptr;      // [M * 8192]
   float* d_ple_v_bak = nullptr;      // [M * 2048]
-  float* d_ple_in_batch = nullptr;   // [M * 2048]
+  float* d_ple_in_batch = nullptr;
+  float* d_p_qkv_scratch = nullptr;
+  uint32_t* d_bl_counts = nullptr;
+  uint32_t* d_bl_offsets = nullptr;
+  uint32_t* d_bl_cursors = nullptr;
+  uint32_t* d_bl_tokens = nullptr;
+  float* d_bl_weights = nullptr;   // [M * 2048]
   std::vector<float> h_ple_batch;    // [M * 2048]
   std::vector<const uint8_t*> h_res_ptr_stage; // persistent host staging for async d_res_ptr updates
   uint32_t* d_v_pos = nullptr;       // [M] device-side positions for CUDA-Graphed verify
@@ -437,7 +443,9 @@ struct Agnes31Runner::Impl {
         alloc_scratch(&d_ple_H_bak, M * 8192u, dummy, error) &&
         alloc_scratch(&d_ple_k_bak, M * 8192u, dummy, error) &&
         alloc_scratch(&d_ple_v_bak, M * 2048u, dummy, error) &&
-        alloc_scratch(&d_ple_in_batch, M * 2048u, dummy, error);
+        alloc_scratch(&d_ple_in_batch, M * 2048u, dummy, error) &&
+        alloc_scratch(&d_p_qkv_scratch, M * 8192u, dummy, error) &&
+        alloc_scratch(&d_bl_weights, M * 8u, dummy, error);
     h_ple_batch.resize(static_cast<size_t>(M) * 2048u);
     h_res_ptr_stage.reserve(Agnes31Config::kTrunkLayers * 48u);
     if (!ok) return false;
@@ -464,6 +472,22 @@ struct Agnes31Runner::Impl {
     }
     d_v_pos = static_cast<uint32_t*>(pp);
     h_v_pos.resize(M);
+    void* bl1 = nullptr; void* bl2 = nullptr; void* bl3 = nullptr; void* bl4 = nullptr;
+    if (cudaMalloc(&bl1, 256u * sizeof(uint32_t)) != cudaSuccess ||
+        cudaMalloc(&bl2, 257u * sizeof(uint32_t)) != cudaSuccess ||
+        cudaMalloc(&bl3, 256u * sizeof(uint32_t)) != cudaSuccess ||
+        cudaMalloc(&bl4, M * 8u * sizeof(uint32_t)) != cudaSuccess) {
+      if (bl1) cudaFree(bl1);
+      if (bl2) cudaFree(bl2);
+      if (bl3) cudaFree(bl3);
+      if (bl4) cudaFree(bl4);
+      (void)cudaGetLastError();
+      error = "verify_block_list_alloc_failed"; return false;
+    }
+    d_bl_counts = static_cast<uint32_t*>(bl1);
+    d_bl_offsets = static_cast<uint32_t*>(bl2);
+    d_bl_cursors = static_cast<uint32_t*>(bl3);
+    d_bl_tokens = static_cast<uint32_t*>(bl4);
     const size_t max_picks = static_cast<size_t>(M) * 8u;
     uint64_t bsz[3] = {0, 0, 0};
     for (uint32_t l = 0; l < Agnes31Config::kTrunkLayers; ++l) {
@@ -639,12 +663,11 @@ struct Agnes31Runner::Impl {
           }
           cudaMemcpyAsync(gdn_qkv_bak[l], d_v_qkv_gate, static_cast<size_t>(m) * 12288u * sizeof(float), cudaMemcpyDeviceToDevice, st);
           cudaMemcpyAsync(gdn_beta_bak[l], d_v_beta_alpha, static_cast<size_t>(m) * 64u * sizeof(float), cudaMemcpyDeviceToDevice, st);
-          for (uint32_t t = 0; t < m; ++t) {
-            launch_gdn_qwen4_step_f32(d_v_qkv_gate + t * 12288u, d_v_beta_alpha + t * 64u,
-                                      ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt, ly.ssm_norm,
-                                      gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
-                                      d_v_attn_out + t * 4096u, Agnes31Config::kRmsEps, st);
-          }
+          launch_gdn_qwen4_prefill_chunked_f32(
+              d_v_qkv_gate, d_v_beta_alpha,
+              ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt, ly.ssm_norm,
+              gdn_conv_states[l], gdn_states[l], d_p_qkv_scratch,
+              d_v_attn_out, m, Agnes31Config::kRmsEps, st);
           q8_gemm(ly.ssm_out, d_v_attn_out, d_v_y);
         } else {
           q8_gemm(ly.attn_q, d_v_x, d_v_q_gate);
@@ -700,6 +723,11 @@ struct Agnes31Runner::Impl {
           }
         }
         launch_moe_topk_softmax_f32(d_v_router_logits, m, 256u, 8u, d_v_topk_idx, d_v_topk_w, st);
+        if (d_bl_counts && d_bl_offsets && d_bl_cursors && d_bl_tokens && d_bl_weights) {
+          launch_qwen4_moe_block_list_build(
+              d_v_topk_idx, d_v_topk_w, 256u, m, 8u,
+              d_bl_counts, d_bl_offsets, d_bl_cursors, d_bl_tokens, d_bl_weights, st);
+        }
         if (d_v_topk_log) {
           cudaMemcpyAsync(d_v_topk_log + l * 8u, d_v_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToDevice, st);
         }
@@ -977,12 +1005,11 @@ struct Agnes31Runner::Impl {
           } else {
             q8_gemm(ly.ssm_beta_alpha, d_v_x, d_v_beta_alpha);
           }
-          for (uint32_t t = 0; t < m; ++t) {
-            launch_gdn_qwen4_step_f32(d_v_qkv_gate + t * 12288u, d_v_beta_alpha + t * 64u,
-                                      ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt, ly.ssm_norm,
-                                      gdn_conv_states[l], gdn_states[l], S.d_qkv_scratch,
-                                      d_v_attn_out + t * 4096u, Agnes31Config::kRmsEps, st);
-          }
+          launch_gdn_qwen4_prefill_chunked_f32(
+              d_v_qkv_gate, d_v_beta_alpha,
+              ly.ssm_conv1d, ly.ssm_a, ly.ssm_dt, ly.ssm_norm,
+              gdn_conv_states[l], gdn_states[l], d_p_qkv_scratch,
+              d_v_attn_out, m, Agnes31Config::kRmsEps, st);
           q8_gemm(ly.ssm_out, d_v_attn_out, d_v_y);
         } else {
           q8_gemm(ly.attn_q, d_v_x, d_v_q_gate);
@@ -1038,6 +1065,11 @@ struct Agnes31Runner::Impl {
           }
         }
         launch_moe_topk_softmax_f32(d_v_router_logits, m, 256u, 8u, d_v_topk_idx, d_v_topk_w, st);
+        if (d_bl_counts && d_bl_offsets && d_bl_cursors && d_bl_tokens && d_bl_weights) {
+          launch_qwen4_moe_block_list_build(
+              d_v_topk_idx, d_v_topk_w, 256u, m, 8u,
+              d_bl_counts, d_bl_offsets, d_bl_cursors, d_bl_tokens, d_bl_weights, st);
+        }
         if (d_v_topk_log) {
           cudaMemcpyAsync(d_v_topk_log + l * 8u, d_v_topk_idx, 8u * sizeof(int32_t), cudaMemcpyDeviceToDevice, st);
         }
@@ -2936,6 +2968,8 @@ void Agnes31Runner::unload() noexcept {
       vf(impl_->d_v_moe_ptrs[k]); vf(impl_->d_v_moe_miss[k]); vf(impl_->d_v_mono_stage[k]);
     }
     vf(impl_->d_ple_b_bak); vf(impl_->d_ple_H_bak); vf(impl_->d_ple_k_bak); vf(impl_->d_ple_v_bak); vf(impl_->d_ple_in_batch);
+    vf(impl_->d_p_qkv_scratch); vf(impl_->d_bl_counts); vf(impl_->d_bl_offsets);
+    vf(impl_->d_bl_cursors); vf(impl_->d_bl_tokens); vf(impl_->d_bl_weights);
     vf(impl_->d_v_pos);
     if (impl_->verify_graph_exec) {
       cudaGraphExecDestroy(impl_->verify_graph_exec);
